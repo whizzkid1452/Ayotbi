@@ -1,0 +1,9 @@
+{
+  "name": "@ayotbi/protocol",
+  "private": true,
+  "type": "module",
+  "exports": "./src/bridge-protocol.ts",
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

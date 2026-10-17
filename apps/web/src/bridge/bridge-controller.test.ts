@@ -1,0 +1,233 @@
+import { describe, expect, test, vi } from "vitest";
+import type { BridgeSnapshot } from "@ayotbi/protocol";
+import { createBridgeController } from "./bridge-controller";
+import {
+  BridgeRequestError,
+  type BridgeRemotes,
+} from "./remotes/bridge-remotes";
+import {
+  createBridgeSessionStorage,
+  type BridgeSessionStorage,
+} from "./bridge-session-storage";
+
+const initialSnapshot: BridgeSnapshot = {
+  protocolVersion: 1,
+  projectId: "phase0",
+  revision: 0,
+  playing: false,
+  outputGain: 0.2,
+  sample: null,
+  plugin: null,
+  canUndo: false,
+  audioDevice: "device",
+  lastError: "",
+};
+
+function createFixture() {
+  let snapshot = initialSnapshot;
+  const values = new Map<string, string>();
+  const storage = createBridgeSessionStorage({
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value);
+    },
+    removeItem: (key) => {
+      values.delete(key);
+    },
+  });
+  const remotes: BridgeRemotes = {
+    checkVersion: vi.fn(async () => {}),
+    pair: vi.fn(async () => ({
+      token: "a".repeat(64),
+      protocolVersion: 1 as const,
+      expiresInSeconds: 1800,
+    })),
+    readSnapshot: vi.fn(async () => snapshot),
+    applyCommand: vi.fn(async ({ command }) => {
+      snapshot = {
+        ...snapshot,
+        revision: snapshot.revision + 1,
+        outputGain: 0.5,
+      };
+      return {
+        commandId: command.commandId,
+        status: "applied" as const,
+        revision: snapshot.revision,
+      };
+    }),
+    readCommandResult: vi.fn(async ({ commandId }) => ({
+      commandId,
+      status: "applied" as const,
+      revision: 1,
+    })),
+  };
+  const createController = (sessionStorage: BridgeSessionStorage = storage) =>
+    createBridgeController({
+      remotes,
+      sessionStorage,
+      createCommandId: () => "command-1",
+    });
+  return {
+    remotes,
+    storage,
+    createController,
+    setSnapshot: (next: BridgeSnapshot) => {
+      snapshot = next;
+    },
+  };
+}
+
+describe("웹 브리지 제어와 복구", () => {
+  test("브리지 리비전으로 편집하고 새로고침한 컨트롤러가 서버 상태를 복구한다", async () => {
+    const fixture = createFixture();
+    const first = fixture.createController();
+    await first.pair({ code: "12345678" });
+    await first.execute({ type: "output.setGain", value: 0.5 });
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledWith({
+      token: "a".repeat(64),
+      command: {
+        protocolVersion: 1,
+        commandId: "command-1",
+        expectedRevision: 0,
+        operation: { type: "output.setGain", value: 0.5 },
+      },
+    });
+    first.dispose();
+    const reloaded = fixture.createController();
+    await reloaded.reconnect();
+    expect(reloaded.getSnapshot().snapshot?.revision).toBe(1);
+    expect(reloaded.getSnapshot().snapshot?.outputGain).toBe(0.5);
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+  });
+
+  test("응답 유실 후 새 명령을 실행하지 않고 같은 ID의 결과부터 조회한다", async () => {
+    const fixture = createFixture();
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      throw new TypeError("network lost");
+    });
+    const first = fixture.createController();
+    await first.pair({ code: "12345678" });
+    await first.execute({ type: "output.setGain", value: 0.5 });
+    await first.execute({ type: "output.setGain", value: 0.9 });
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+    expect(first.getSnapshot().pendingCommand?.commandId).toBe("command-1");
+    fixture.setSnapshot({ ...initialSnapshot, revision: 3, outputGain: 0.7 });
+    const reloaded = fixture.createController();
+    await reloaded.reconnect();
+    expect(fixture.remotes.readCommandResult).toHaveBeenCalledWith({
+      token: "a".repeat(64),
+      commandId: "command-1",
+    });
+    expect(reloaded.getSnapshot().pendingCommand).toBeNull();
+    expect(reloaded.getSnapshot().snapshot?.revision).toBe(3);
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+  });
+
+  test("리비전 충돌은 서버의 최신 상태와 거절 이유를 표시한다", async () => {
+    const fixture = createFixture();
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      throw new BridgeRequestError(
+        409,
+        "REVISION_CONFLICT",
+        "최신 상태를 확인해 주세요.",
+      );
+    });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    fixture.setSnapshot({ ...initialSnapshot, revision: 4 });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    expect(controller.getSnapshot().snapshot?.revision).toBe(4);
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+    expect(controller.getSnapshot().error).toContain("최신 상태");
+  });
+
+  test("복구 정보를 저장할 수 없으면 서버 편집을 실행하지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.storage.write({ token: "a".repeat(64), pendingCommand: null });
+    const controller = fixture.createController({
+      ...fixture.storage,
+      write: () => {
+        throw new Error("quota");
+      },
+    });
+    await controller.reconnect();
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().error).toContain("보내지 않았습니다");
+  });
+
+  test("세션 만료와 버전 불일치를 편집 가능한 연결로 표시하지 않는다", async () => {
+    const fixture = createFixture();
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    fixture.remotes.readSnapshot = vi.fn(async () => {
+      throw new BridgeRequestError(
+        401,
+        "SESSION_EXPIRED",
+        "다시 승인해 주세요.",
+      );
+    });
+    await controller.poll();
+    expect(controller.getSnapshot().status).toBe("reauthorize");
+    fixture.remotes.checkVersion = vi.fn(async () => {
+      throw new BridgeRequestError(409, "VERSION_MISMATCH", "버전이 다릅니다.");
+    });
+    await controller.reconnect();
+    await controller.execute({ type: "transport.stop" });
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().error).toContain("버전");
+  });
+
+  test.each(["success", "failure"])(
+    "늦은 폴링 %s는 편집 후 최신 상태를 덮어쓰지 않는다",
+    async (outcome) => {
+      const fixture = createFixture();
+      const controller = fixture.createController();
+      await controller.pair({ code: "12345678" });
+      let resolveLate!: (snapshot: BridgeSnapshot) => void;
+      let rejectLate!: (reason: Error) => void;
+      vi.mocked(fixture.remotes.readSnapshot).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveLate = resolve;
+            rejectLate = reject;
+          }),
+      );
+      const polling = controller.poll();
+      await controller.execute({ type: "output.setGain", value: 0.5 });
+      if (outcome === "success") resolveLate(initialSnapshot);
+      else rejectLate(new TypeError("old request failed"));
+      await polling;
+      expect(controller.getSnapshot().snapshot?.revision).toBe(1);
+      expect(controller.getSnapshot().snapshot?.outputGain).toBe(0.5);
+      expect(controller.getSnapshot().status).toBe("connected");
+    },
+  );
+
+  test("완료 기록이 없는 명령은 같은 ID로만 재전송한다", async () => {
+    const fixture = createFixture();
+    const first = fixture.createController();
+    await first.pair({ code: "12345678" });
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      throw new TypeError("lost");
+    });
+    await first.execute({ type: "transport.stop" });
+    fixture.remotes.readCommandResult = vi.fn(async () => {
+      throw new BridgeRequestError(404, "COMMAND_UNKNOWN", "기록 없음");
+    });
+    await first.reconnect();
+    expect(first.getSnapshot().pendingCommand?.commandId).toBe("command-1");
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => ({
+      commandId: command.commandId,
+      status: "applied" as const,
+      revision: 1,
+    }));
+    await first.retryPending();
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: expect.objectContaining({ commandId: "command-1" }),
+      }),
+    );
+    expect(first.getSnapshot().pendingCommand).toBeNull();
+  });
+});

@@ -8,7 +8,7 @@ class AudioEngine final : public juce::AudioSource {
 public:
   AudioEngine();
   ~AudioEngine() override;
-  juce::String startDevice();
+  juce::String startDevice(const juce::String &outputDevice = {});
   juce::String loadSample(const juce::File &file);
   juce::String loadPlugin(const juce::File &file);
   void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;

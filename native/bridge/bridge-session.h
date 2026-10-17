@@ -10,7 +10,9 @@ struct Reply {
 };
 class BridgeSession {
 public:
-  BridgeSession(juce::File directory, juce::String allowedOrigin, bool useDevice);
+  BridgeSession(juce::File directory, juce::String allowedOrigin);
+  ~BridgeSession();
+  void startAudioDevice(const juce::String &outputDevice);
   Reply handle(const juce::String &method, const juce::String &path, const juce::String &origin,
                const juce::String &authorization, const juce::String &body);
   juce::var snapshot() const;
@@ -18,10 +20,10 @@ public:
   void rotatePairing();
   void revokeSession();
   void stopAudio() {
-    engine.setPlaying(false);
+    engine->setPlaying(false);
   }
   juce::String pairingCode, origin, lastError;
-  AudioEngine engine;
+  std::shared_ptr<AudioEngine> engine = std::make_shared<AudioEngine>();
 
 private:
   Reply applyCommand(const juce::var &command);
@@ -41,6 +43,9 @@ private:
   bool chooserOpen = false;
   bool storageWritable = true;
   juce::var lastPersistedState;
+  bool deviceStarting = false;
+  juce::var snapshotBeforeDeviceStart;
+  std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 };
 Reply failure(int status, const juce::String &code, const juce::String &message);
 bool isValidCommand(const juce::var &command);

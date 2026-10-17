@@ -25,9 +25,12 @@ class BridgeTests(unittest.TestCase):
         self.stop()
         self.temporary.cleanup()
 
-    def start(self):
+    def start(self, use_device=False):
+        arguments = [str(BINARY), "--state-dir", str(self.folder), "--origin", ORIGIN, "--no-window"]
+        if not use_device:
+            arguments.append("--no-audio-device")
         self.process = subprocess.Popen(
-            [str(BINARY), "--state-dir", str(self.folder), "--origin", ORIGIN, "--no-audio-device", "--no-window"],
+            arguments,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         for _ in range(100):
@@ -68,7 +71,9 @@ class BridgeTests(unittest.TestCase):
         return {"protocolVersion": 1, "commandId": command_id, "expectedRevision": revision, "operation": operation}
 
     def test_origin_session_and_pairing_are_independent(self):
-        self.assertEqual(self.request("GET", "/health", origin="https://untrusted.example")[0], 403)
+        denied = self.request("GET", "/health", origin="https://untrusted.example")
+        self.assertEqual(denied[0], 403)
+        self.assertEqual(denied[1]["message"], "허용하지 않은 사이트입니다.")
         self.assertEqual(self.request("GET", "/snapshot")[0], 401)
         self.assertEqual(self.request("OPTIONS", "/commands")[0], 204)
         self.assertEqual(self.request("GET", "/health", extra_headers={"Host": "untrusted.example"})[0], 403)
@@ -124,6 +129,14 @@ class BridgeTests(unittest.TestCase):
         for _ in range(5):
             self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 1, "code": "wrong"})[0], 401)
         self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 1, "code": "wrong"})[0], 429)
+
+    def test_device_start_does_not_block_connection_server(self):
+        self.stop()
+        started = time.monotonic()
+        self.start(use_device=True)
+        self.assertLess(time.monotonic() - started, 3)
+        self.pair()
+        self.assertEqual(self.request("GET", "/snapshot")[0], 200)
 
 
 if __name__ == "__main__":

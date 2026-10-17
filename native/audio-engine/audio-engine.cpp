@@ -23,8 +23,13 @@ AudioEngine::~AudioEngine() {
   player.setSource(nullptr);
 }
 
-juce::String AudioEngine::startDevice() {
-  auto error = devices.initialise(0, 2, nullptr, true);
+juce::String AudioEngine::startDevice(const juce::String &outputDevice) {
+  juce::AudioDeviceManager::AudioDeviceSetup preferred;
+  preferred.outputDeviceName = outputDevice;
+  preferred.sampleRate = 48000;
+  preferred.bufferSize = 256;
+  auto error = devices.initialise(0, 2, nullptr, outputDevice.isEmpty(), {},
+                                  outputDevice.isEmpty() ? nullptr : &preferred);
   if (error.isNotEmpty())
     return error;
   auto setup = devices.getAudioDeviceSetup();
@@ -65,14 +70,14 @@ void AudioEngine::releaseResources() {
 
 juce::String AudioEngine::loadSample(const juce::File &file) {
   if (file.getSize() > 64 * 1024 * 1024 || !file.hasFileExtension("wav"))
-    return "Phase 0에서는 64MB 이하 WAV를 선택해 주세요.";
+    return juce::String::fromUTF8("Phase 0에서는 64MB 이하 WAV를 선택해 주세요.");
   std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
   if (!reader || reader->sampleRate != 48000 || reader->numChannels > 2 ||
       reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 120)
-    return "48kHz, 모노 또는 스테레오, 120초 이하 WAV가 필요합니다.";
+    return juce::String::fromUTF8("48kHz, 모노 또는 스테레오, 120초 이하 WAV가 필요합니다.");
   juce::AudioBuffer<float> next(2, static_cast<int>(reader->lengthInSamples));
   if (!reader->read(&next, 0, next.getNumSamples(), 0, true, true))
-    return "WAV를 읽지 못했습니다.";
+    return juce::String::fromUTF8("WAV를 읽지 못했습니다.");
   if (reader->numChannels == 1)
     next.copyFrom(1, 0, next, 0, 0, next.getNumSamples());
   juce::Array<juce::var> peaks;
@@ -93,25 +98,25 @@ juce::String AudioEngine::loadSample(const juce::File &file) {
 
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
   if (!file.isDirectory() || !file.hasFileExtension("vst3"))
-    return "VST3 번들을 선택해 주세요.";
+    return juce::String::fromUTF8("VST3 번들을 선택해 주세요.");
   juce::OwnedArray<juce::PluginDescription> descriptions;
   for (auto *format : pluginFormats.getFormats())
     if (format->getName() == "VST3")
       format->findAllTypesForFile(descriptions, file.getFullPathName());
   if (descriptions.isEmpty())
-    return "사용할 수 있는 VST3를 찾지 못했습니다.";
+    return juce::String::fromUTF8("사용할 수 있는 VST3를 찾지 못했습니다.");
   juce::String error;
   auto next = pluginFormats.createPluginInstance(*descriptions[0], deviceRate, blockSize, error);
   if (!next)
-    return "플러그인 로딩 실패: " + error;
+    return juce::String::fromUTF8("플러그인 로딩 실패: ") + error;
   auto layout = next->getBusesLayout();
   if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty())
-    return "스테레오 오디오 이펙트가 필요합니다.";
+    return juce::String::fromUTF8("스테레오 오디오 이펙트가 필요합니다.");
   layout.inputBuses.set(0, juce::AudioChannelSet::stereo());
   layout.outputBuses.set(0, juce::AudioChannelSet::stereo());
   if (!next->setBusesLayout(layout) || next->getTotalNumInputChannels() != 2 ||
       next->getTotalNumOutputChannels() != 2)
-    return "Phase 0은 스테레오 입출력 이펙트만 지원합니다.";
+    return juce::String::fromUTF8("Phase 0은 스테레오 입출력 이펙트만 지원합니다.");
   detachDevice();
   editorWindow.reset();
   if (plugin)
@@ -177,13 +182,13 @@ juce::var AudioEngine::snapshot() const {
                           {"bypassed", bypassed.load()},
                           {"parameters", parameters}});
   }
-  return object(
-      {{"playing", playing.load()},
-       {"outputGain", gain.load()},
-       {"sample", sampleState},
-       {"plugin", pluginState},
-       {"audioDevice", devices.getCurrentAudioDevice() ? devices.getCurrentAudioDevice()->getName()
-                                                       : juce::String()}});
+  return object({{"playing", playing.load()},
+                 {"outputGain", gain.load()},
+                 {"sample", sampleState},
+                 {"plugin", pluginState},
+                 {"audioDevice", deviceAttached && devices.getCurrentAudioDevice()
+                                     ? devices.getCurrentAudioDevice()->getName()
+                                     : juce::String()}});
 }
 
 juce::var AudioEngine::persistentState() const {
@@ -227,7 +232,7 @@ juce::String AudioEngine::restore(const juce::var &state) {
   if (plugin && pluginPath == pluginFile.getFullPathName()) {
     juce::MemoryBlock restored;
     if (!restored.fromBase64Encoding(state.getProperty("pluginState", "").toString()))
-      return "플러그인 상태를 읽지 못했습니다.";
+      return juce::String::fromUTF8("플러그인 상태를 읽지 못했습니다.");
     detachDevice();
     plugin->setStateInformation(restored.getData(), static_cast<int>(restored.getSize()));
     attachDevice();
@@ -270,7 +275,7 @@ juce::var AudioEngine::verifyPlugin(const juce::File &file) {
   if (error.isNotEmpty())
     return object({{"ok", false}, {"error", error}});
   if (plugin->getParameters().isEmpty())
-    return object({{"ok", false}, {"error", "공개 파라미터가 없습니다."}});
+    return object({{"ok", false}, {"error", juce::String::fromUTF8("공개 파라미터가 없습니다.")}});
   juce::MemoryBlock saved;
   plugin->getStateInformation(saved);
   const auto previous = plugin->getParameters()[0]->getValue();

@@ -12,18 +12,18 @@ public:
     status.setBounds(24, 20, 572, 200);
     status.setFont(juce::FontOptions(19.0f));
     content->addAndMakeVisible(status);
-    revoke.setButtonText("연결 해제 · 코드 재발급");
+    revoke.setButtonText(juce::String::fromUTF8("연결 해제 · 코드 재발급"));
     revoke.setBounds(220, 240, 180, 48);
     revoke.onClick = [this] {
       session.revokeSession();
       update();
     };
     content->addAndMakeVisible(revoke);
-    stop.setButtonText("재생 정지");
+    stop.setButtonText(juce::String::fromUTF8("재생 정지"));
     stop.setBounds(416, 240, 180, 48);
     stop.onClick = [this] { session.stopAudio(); };
     content->addAndMakeVisible(stop);
-    showCode.setButtonText("연결 코드 표시");
+    showCode.setButtonText(juce::String::fromUTF8("연결 코드 표시"));
     showCode.setBounds(24, 240, 180, 48);
     showCode.onClick = [this] {
       codeVisible = !codeVisible;
@@ -46,9 +46,12 @@ private:
     update();
   }
   void update() {
-    status.setText("Ayotbi · Phase 0\n허용 사이트: " + session.origin + "\n연결 코드: " +
-                       (codeVisible ? session.pairingCode : "••••••••") + " (5분 · 1회 사용)\n" +
-                       session.snapshot()["audioDevice"].toString() + "\n" + session.lastError,
+    const auto snapshot = session.snapshot();
+    status.setText(juce::String::fromUTF8("Ayotbi · Phase 0\n허용 사이트: ") + session.origin +
+                       juce::String::fromUTF8("\n연결 코드: ") +
+                       (codeVisible ? session.pairingCode : juce::String::fromUTF8("••••••••")) +
+                       juce::String::fromUTF8(" (5분 · 1회 사용)\n") +
+                       snapshot["audioDevice"].toString() + "\n" + snapshot["lastError"].toString(),
                    juce::dontSendNotification);
   }
   BridgeSession &session;
@@ -97,8 +100,7 @@ public:
       quit();
       return;
     }
-    session =
-        std::make_unique<BridgeSession>(directory, origin, !args.contains("--no-audio-device"));
+    session = std::make_unique<BridgeSession>(directory, origin);
     server = std::make_unique<BridgeHttpServer>(*session);
     if (!server->start()) {
       setApplicationReturnValue(3);
@@ -108,6 +110,8 @@ public:
     window = std::make_unique<BridgeWindow>(*session);
     if (args.contains("--no-window"))
       window->setVisible(false);
+    if (!args.contains("--no-audio-device"))
+      session->startAudioDevice(option("--output-device", ""));
   }
   void shutdown() override {
     server.reset();

@@ -10,6 +10,7 @@
 
 **[최종 제품 목표·전체 개발 플랜](docs/AI_DAW_FINAL_PLAN.md)**을 현재 개발 기준으로 사용한다. 최종 목표, 제품 구조, 웹·브리지 연결, MVP, 전체 Phase별 TODO, 검증·출시 조건을 함께 관리한다.
 
+- [초창기의 철학 원문](docs/AI_DAW_FINAL_PLAN.md#0-초창기의-철학)
 - [최종 제품 목표](docs/AI_DAW_FINAL_PLAN.md#1-3-최종-제품의-목표)
 - [전체 로드맵과 Phase별 TODO](docs/AI_DAW_FINAL_PLAN.md#10-전체-로드맵과-phase별-todo)
 - [웹·브리지 시스템 구조](docs/AI_DAW_FINAL_PLAN.md#4-시스템-구조)

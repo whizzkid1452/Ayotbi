@@ -1,0 +1,230 @@
+import {
+  PROTOCOL_VERSION,
+  bridgeCommandSchema,
+  type BridgeCommand,
+  type BridgeSnapshot,
+  type CommandOperation,
+} from "@ayotbi/protocol";
+import {
+  BridgeRequestError,
+  type BridgeRemotes,
+} from "./remotes/bridge-remotes";
+import type { BridgeSessionStorage } from "./bridge-session-storage";
+
+export type BridgeConnectionState = {
+  status:
+    "disconnected" | "connecting" | "connected" | "unavailable" | "reauthorize";
+  snapshot: BridgeSnapshot | null;
+  pendingCommand: BridgeCommand | null;
+  isBusy: boolean;
+  error: string;
+};
+
+export function createBridgeController({
+  remotes,
+  sessionStorage,
+  createCommandId = () => crypto.randomUUID(),
+}: {
+  remotes: BridgeRemotes;
+  sessionStorage: BridgeSessionStorage;
+  createCommandId?: () => string;
+}) {
+  let session = sessionStorage.read();
+  let state: BridgeConnectionState = {
+    status: "disconnected",
+    snapshot: null,
+    pendingCommand: session.pendingCommand,
+    isBusy: false,
+    error: "",
+  };
+  const listeners = new Set<() => void>();
+  let disposed = false;
+  let snapshotRequestVersion = 0;
+
+  function update(changes: Partial<BridgeConnectionState>) {
+    if (disposed) return;
+    const next = { ...state, ...changes };
+    if (JSON.stringify(state) === JSON.stringify(next)) return;
+    state = next;
+    for (const listener of listeners) listener();
+  }
+
+  function saveSession(changes: Partial<typeof session>) {
+    const next = { ...session, ...changes };
+    // 요청 전에 복구할 ID를 저장할 수 없으면 명령을 보내지 않는다.
+    sessionStorage.write(next);
+    session = next;
+    update({ pendingCommand: session.pendingCommand });
+  }
+
+  function reportFailure(error: unknown) {
+    const requiresPairing =
+      error instanceof BridgeRequestError && error.status === 401;
+    update({
+      status: requiresPairing ? "reauthorize" : "unavailable",
+      error:
+        error instanceof BridgeRequestError
+          ? error.message
+          : "브리지 연결을 확인해 주세요. Chrome의 로컬 접근 권한·브리지 실행·허용 사이트를 확인한 뒤 다시 연결할 수 있습니다.",
+    });
+  }
+
+  async function refresh() {
+    if (!session.token) return;
+    const token = session.token;
+    const requestVersion = ++snapshotRequestVersion;
+    let snapshot: BridgeSnapshot;
+    try {
+      snapshot = await remotes.readSnapshot({ token });
+    } catch (error) {
+      if (
+        requestVersion !== snapshotRequestVersion ||
+        session.token !== token ||
+        disposed
+      )
+        return;
+      throw error;
+    }
+    if (
+      requestVersion !== snapshotRequestVersion ||
+      session.token !== token ||
+      disposed
+    )
+      return;
+    update({ snapshot, status: "connected" });
+  }
+
+  async function resolvePending() {
+    if (!session.token || !session.pendingCommand) return;
+    const result = await remotes.readCommandResult({
+      token: session.token,
+      commandId: session.pendingCommand.commandId,
+    });
+    if (result.commandId !== session.pendingCommand.commandId)
+      throw new Error("명령 결과 식별자 불일치");
+    // 완료 응답에 담긴 과거 리비전으로 현재 화면을 덮어쓰지 않는다.
+    await refresh();
+    saveSession({ pendingCommand: null });
+    update({ error: "" });
+  }
+
+  async function reconnect() {
+    if (state.isBusy || disposed) return;
+    update({ status: "connecting", isBusy: true, error: "" });
+    try {
+      await remotes.checkVersion();
+      if (!session.token) {
+        update({ status: "reauthorize" });
+        return;
+      }
+      await refresh();
+      if (session.pendingCommand) await resolvePending();
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      update({ isBusy: false });
+    }
+  }
+
+  async function pair({ code }: { code: string }) {
+    if (state.isBusy || disposed) return;
+    update({ status: "connecting", isBusy: true, error: "" });
+    try {
+      await remotes.checkVersion();
+      const result = await remotes.pair({ code });
+      saveSession({ token: result.token });
+      await refresh();
+      if (session.pendingCommand) await resolvePending();
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      update({ isBusy: false });
+    }
+  }
+
+  async function sendCommand(command: BridgeCommand) {
+    if (!session.token) return;
+    update({ isBusy: true, error: "" });
+    try {
+      const result = await remotes.applyCommand({
+        token: session.token,
+        command,
+      });
+      if (result.commandId !== command.commandId)
+        throw new Error("명령 결과 식별자 불일치");
+      saveSession({ pendingCommand: null });
+      await refresh();
+    } catch (error) {
+      if (
+        error instanceof BridgeRequestError &&
+        [400, 409].includes(error.status)
+      ) {
+        saveSession({ pendingCommand: null });
+        try {
+          await refresh();
+        } catch {
+          /* 원래 명령의 거절 사유를 보존한다. */
+        }
+        update({ error: error.message });
+      } else reportFailure(error);
+    } finally {
+      update({ isBusy: false });
+    }
+  }
+
+  return {
+    getSnapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    reconnect,
+    pair,
+    async poll() {
+      if (disposed || state.isBusy || state.status !== "connected") return;
+      try {
+        await refresh();
+      } catch (error) {
+        reportFailure(error);
+      }
+    },
+    async execute(operation: CommandOperation) {
+      if (
+        disposed ||
+        state.isBusy ||
+        state.pendingCommand ||
+        state.status !== "connected" ||
+        !state.snapshot
+      )
+        return;
+      const command = bridgeCommandSchema.parse({
+        protocolVersion: PROTOCOL_VERSION,
+        commandId: createCommandId(),
+        expectedRevision: state.snapshot.revision,
+        operation,
+      });
+      try {
+        saveSession({ pendingCommand: command });
+      } catch {
+        update({
+          error: "이 탭에 복구 정보를 저장할 수 없어 편집을 보내지 않았습니다.",
+        });
+        return;
+      }
+      await sendCommand(command);
+    },
+    async retryPending() {
+      if (disposed || state.isBusy || !session.pendingCommand || !session.token)
+        return;
+      await sendCommand(session.pendingCommand);
+    },
+    dispose() {
+      disposed = true;
+      listeners.clear();
+    },
+  };
+}
+
+export type BridgeController = ReturnType<typeof createBridgeController>;

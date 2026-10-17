@@ -18,7 +18,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "build": "pnpm typecheck",
+    "dev": "pnpm --filter @ayotbi/web dev",
+    "build": "pnpm typecheck && pnpm --filter @ayotbi/web build",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "verify:plugin": "python3 scripts/verify-plugin.py"
   },

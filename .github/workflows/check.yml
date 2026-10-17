@@ -17,3 +17,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+  native:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: build/native/_deps
+          key: juce-9.0.4-httplib-0.61.0-macos-15
+      - run: cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Debug
+      - run: cmake --build build/native --parallel 4
+      - run: python3 scripts/test-native-bridge.py

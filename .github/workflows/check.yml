@@ -17,6 +17,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: pnpm evidence:phase0 --scope javascript
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase0-web-evidence
+          path: build/evidence/phase0/javascript
+          if-no-files-found: error
+          retention-days: 14
   native:
     runs-on: macos-15
     steps:
@@ -28,3 +35,10 @@ jobs:
       - run: cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Debug
       - run: cmake --build build/native --parallel 4
       - run: python3 scripts/test-native-bridge.py
+      - run: python3 scripts/collect-phase0-evidence.py --scope native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase0-native-evidence
+          path: build/evidence/phase0/native
+          if-no-files-found: error
+          retention-days: 14

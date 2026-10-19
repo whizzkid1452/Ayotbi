@@ -4,7 +4,7 @@
 
 이 가이드는 Chrome 웹 화면이 같은 PC의 Audio Bridge에 연결되고, 로컬 WAV와 설치된 VST3를 실제로 다루는지 확인한다. 8트랙 제작·AI 편집·UAD 전체 호환성은 이 테스트의 완료 범위가 아니다.
 
-Apple Silicon Mac, Command Line Tools, CMake 3.24 이상, Node 26.4.0, pnpm 11.25.0, 데스크톱 Chrome이 필요하다. 48kHz 모노 또는 스테레오 WAV와 설치·인증한 스테레오 VST3를 준비한다. 외부 플러그인 검증은 합법적으로 사용할 수 있는 제품으로 수행한다.
+Apple Silicon Mac, Command Line Tools, CMake 3.24 이상, Python 3.10 이상, Node 26.4.0, pnpm 11.25.0, 데스크톱 Chrome이 필요하다. 48kHz 모노 또는 스테레오 WAV와 설치·인증한 스테레오 VST3를 준비한다. 외부 플러그인 검증은 합법적으로 사용할 수 있는 제품으로 수행한다.
 
 저장소 루트에서 런타임을 확인한다. `node --version`과 `pnpm exec node --version`이 모두 26.4.0인지 확인한다. 다른 런타임이면 맞춘 후 실행한다.
 

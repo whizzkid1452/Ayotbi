@@ -8,6 +8,7 @@
 
 - [직접 테스트 순서](docs/PHASE0_TESTING.md)
 - [현재 실행 계약과 후속 문서 계약](docs/PHASE0_PROTOCOL.md)
+- [환경·의존성 기록과 CI 산출물](docs/PHASE0_EVIDENCE.md)
 
 ## 개발 기준 문서
 

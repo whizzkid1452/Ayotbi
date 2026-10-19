@@ -8,6 +8,8 @@ import tempfile
 import time
 import unittest
 
+from evidence.tests import write_unittest_summary
+
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "build/native/AyotbiBridge_artefacts/Debug/Ayotbi Bridge.app/Contents/MacOS/Ayotbi Bridge"
 ORIGIN = "https://phase0.example"
@@ -140,4 +142,6 @@ class BridgeTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    program = unittest.main(verbosity=2, exit=False)
+    write_unittest_summary(program.result, ROOT / "build/evidence/native-tests.json")
+    raise SystemExit(0 if program.result.wasSuccessful() else 1)

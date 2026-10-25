@@ -4,6 +4,7 @@
 #include "../assets/asset-store.h"
 #include <map>
 #include <vector>
+#include <thread>
 
 namespace ayotbi {
 struct Reply {
@@ -30,6 +31,7 @@ public:
 private:
   Reply applyCommand(const juce::var &command);
   void chooseFile(bool isPlugin);
+  void chooseExportFile();
   bool persist();
   void commitNativeEdit(const juce::var &previous);
   juce::var storedDocument() const;
@@ -47,6 +49,9 @@ private:
   bool restoreCheckpoint(const juce::var &target, const juce::var &previous);
   std::unique_ptr<juce::FileChooser> chooser;
   bool chooserOpen = false;
+  juce::var exportStatus;
+  std::shared_ptr<OfflineRenderJob> exportJob;
+  std::thread exportWorker;
   bool storageWritable = true;
   juce::var lastPersistedState;
   bool deviceStarting = false;

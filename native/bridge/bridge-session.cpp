@@ -66,7 +66,7 @@ bool isValidCommand(const juce::var &command) {
   return keys(operation, {"type"}) &&
          (type == "transport.play" || type == "transport.stop" || type == "sample.choose" ||
           type == "plugin.choose" || type == "plugin.openEditor" || type == "project.undo" ||
-          type == "project.redo");
+          type == "project.redo" || type == "project.exportWav");
 }
 
 BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
@@ -138,6 +138,12 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
 
 BridgeSession::~BridgeSession() {
   alive->store(false);
+  chooser.reset();
+  if (exportJob)
+    exportJob->cancel();
+  if (exportWorker.joinable())
+    exportWorker.join();
+  exportJob.reset();
 }
 
 void BridgeSession::startAudioDevice(const juce::String &outputDevice) {
@@ -185,6 +191,7 @@ juce::var BridgeSession::snapshot() const {
   data->setProperty("revision", revision);
   data->setProperty("canUndo", history.canUndo());
   data->setProperty("canRedo", history.canRedo());
+  data->setProperty("exportStatus", exportStatus);
   data->setProperty("lastError",
                     deviceStarting
                         ? juce::String::fromUTF8("오디오 장치 연결 확인 중입니다. 응답이 없으면 "
@@ -397,6 +404,12 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
       return failure(409, "CHOOSER_OPEN",
                      juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
     chooseFile(type == "plugin.choose");
+  } else if (type == "project.exportWav") {
+    if (!engine->hasSample())
+      return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
+    if (chooserOpen || exportJob)
+      return failure(409, "EXPORT_BUSY", juce::String::fromUTF8("파일 선택이나 내보내기가 끝난 뒤 다시 시도해 주세요."));
+    chooseExportFile();
   } else if (type == "project.undo") {
     if (!history.canUndo())
       return failure(409, "UNDO_EMPTY", juce::String::fromUTF8("되돌릴 편집이 없습니다."));
@@ -454,6 +467,71 @@ void BridgeSession::chooseFile(bool isPlugin) {
                          if (lastError.isEmpty())
                            commitNativeEdit(previous);
                        });
+}
+
+void BridgeSession::chooseExportFile() {
+  chooserOpen = true;
+  exportStatus = object({{"status", "choosing"}});
+  chooser = std::make_unique<juce::FileChooser>(
+      juce::String::fromUTF8("편집한 샘플을 WAV로 저장"),
+      juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+          .getChildFile("Ayotbi-export.wav"), "*.wav");
+  chooser->launchAsync(juce::FileBrowserComponent::saveMode |
+                           juce::FileBrowserComponent::canSelectFiles |
+                           juce::FileBrowserComponent::warnAboutOverwriting,
+                       [this, active = alive](const juce::FileChooser &selected) {
+    if (!active->load())
+      return;
+    chooserOpen = false;
+    const auto chosen = selected.getResult();
+    if (chosen == juce::File()) {
+      exportStatus = juce::var();
+      return;
+    }
+    if (!chosen.hasFileExtension("wav")) {
+      exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("파일 이름의 확장자를 .wav로 정해 다시 저장해 주세요.")}});
+      return;
+    }
+    const auto destination = chosen;
+    pollPluginChanges();
+    const auto sourceRevision = revision;
+    juce::String error;
+    try {
+      exportJob = prepareOfflineRender(engine->captureOfflineRender(), error);
+    } catch (...) {
+      error = juce::String::fromUTF8("내보내기용 오디오와 플러그인을 준비하지 못했습니다.");
+    }
+    if (!exportJob) {
+      exportStatus = object({{"status", "failed"}, {"message", error}});
+      return;
+    }
+    if (exportWorker.joinable())
+      exportWorker.join();
+    exportStatus = object({{"status", "rendering"}, {"sourceRevision", sourceRevision}});
+    exportWorker = std::thread([this, active, job = exportJob, destination, sourceRevision] {
+      OfflineRenderResult result;
+      try {
+        result = job->render(destination);
+      } catch (...) {
+        result.message = juce::String::fromUTF8("내보내기 중 오류가 발생했습니다. 기존 WAV는 보존됩니다.");
+      }
+      juce::MessageManager::callAsync([this, active, job, destination, sourceRevision, result] {
+        if (!active->load())
+          return;
+        if (result.succeeded)
+          exportStatus = object({{"status", "succeeded"},
+                                 {"sourceRevision", sourceRevision},
+                                 {"fileName", destination.getFileName()},
+                                 {"frames", result.frames},
+                                 {"peak", result.peak},
+                                 {"clippedSamples", result.clippedSamples},
+                                 {"tailTruncated", result.tailTruncated}});
+        else
+          exportStatus = object({{"status", "failed"}, {"message", result.message}});
+        exportJob.reset();
+      });
+    });
+  });
 }
 
 void BridgeSession::commitNativeEdit(const juce::var &previous) {

@@ -4,6 +4,7 @@ import { useEditorLease } from "./bridge/hooks/use-editor-lease";
 import { Waveform } from "./bridge/components/waveform";
 import { SampleImport } from "./bridge/components/sample-import";
 import { ValueControl } from "./bridge/components/value-control";
+import { ExportPanel } from "./bridge/components/export-panel";
 
 const statusLabels = {
   disconnected: "연결 대기",
@@ -298,6 +299,13 @@ export function App({ controller }: { controller: BridgeController }) {
               </p>
             )}
           </section>
+          <ExportPanel
+            snapshot={snapshot}
+            disabled={disabled}
+            onExport={() => {
+              void controller.execute({ type: "project.exportWav" });
+            }}
+          />
         </div>
       </div>
       {(state.error || snapshot?.lastError) && (

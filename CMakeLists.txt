@@ -20,7 +20,8 @@ target_sources(AyotbiBridge PRIVATE
   native/bridge/bridge-session.cpp
   native/bridge/bridge-http-server.cpp
   native/assets/asset-store.cpp
-  native/audio-engine/audio-engine.cpp)
+  native/audio-engine/audio-engine.cpp
+  native/render/offline-render.cpp)
 target_compile_definitions(AyotbiBridge PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
@@ -28,3 +29,13 @@ target_link_libraries(AyotbiBridge PRIVATE
   juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography httplib::httplib
   juce::juce_recommended_config_flags)
 enable_testing()
+
+juce_add_console_app(AyotbiRenderTests PRODUCT_NAME "Ayotbi Render Tests")
+target_sources(AyotbiRenderTests PRIVATE
+  native/render/offline-render.cpp native/render/offline-render.test.cpp)
+target_compile_definitions(AyotbiRenderTests PRIVATE
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+  JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
+target_link_libraries(AyotbiRenderTests PRIVATE
+  juce::juce_audio_formats juce::juce_audio_processors juce::juce_recommended_config_flags)
+add_test(NAME offline-render COMMAND AyotbiRenderTests)

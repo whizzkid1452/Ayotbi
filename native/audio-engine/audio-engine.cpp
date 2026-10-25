@@ -156,6 +156,7 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo &block) {
   if (plugin && !bypassed.load()) {
     // AudioSourcePlayer의 블록은 시작 오프셋이 0인 스테레오 버퍼다.
     juce::MidiBuffer midi;
+    const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->processBlock(*block.buffer, midi);
   }
   block.buffer->applyGain(block.startSample, block.numSamples, gain.load());
@@ -191,10 +192,29 @@ juce::var AudioEngine::snapshot() const {
                                      : juce::String()}});
 }
 
+OfflineRenderInput AudioEngine::captureOfflineRender() {
+  OfflineRenderInput input;
+  input.samples.makeCopyOf(samples);
+  input.outputGain = gain.load();
+  input.bypassed = bypassed.load();
+  if (plugin && !input.bypassed) {
+    juce::PluginDescription description;
+    plugin->fillInPluginDescription(description);
+    input.pluginDescription = description;
+    // Share the processor lock with processBlock while checkpointing. Detaching
+    // the audio device would release/prepare the live effect and reset its tail.
+    const juce::ScopedLock callbackLock(plugin->getCallbackLock());
+    plugin->getStateInformation(input.pluginState);
+  }
+  return input;
+}
+
 juce::var AudioEngine::persistentState() const {
   juce::MemoryBlock state;
-  if (plugin)
+  if (plugin) {
+    const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->getStateInformation(state);
+  }
   return object({{"samplePath", sampleFile.getFullPathName()},
                  {"pluginPath", pluginFile.getFullPathName()},
                  {"pluginState", state.toBase64Encoding()},

@@ -27,6 +27,53 @@ const sequence = () => ({
 });
 
 describe("16패드·8마디 스케줄 계약", () => {
+  const edits = {
+    startFrame: 2400,
+    endFrame: 12000,
+    gain: 0.5,
+    reversed: true,
+    pitchSemitones: 12,
+    timeStretch: 1.5,
+    fadeInFrames: 240,
+    fadeOutFrames: 480,
+  };
+  test("패드와 클립에 독립적인 샘플 편집을 보존하고 기존 원본 문서도 읽는다", () => {
+    const pad = {
+      type: "sequence.assignPad",
+      padIndex: 0,
+      assetId: clip.assetId,
+      edits,
+    };
+    expect(bridgeCommandSchema.safeParse(command(pad)).success).toBe(true);
+    expect(
+      bridgeCommandSchema.safeParse(command({ ...clip, edits })).success,
+    ).toBe(true);
+    expect(
+      bridgeCommandSchema.safeParse(command({ ...pad, edits: null })).success,
+    ).toBe(true);
+    expect(sequenceSnapshotSchema.safeParse(sequence()).success).toBe(true);
+    const edited = sequence();
+    expect(
+      sequenceSnapshotSchema.safeParse({
+        ...edited,
+        pads: edited.pads.map((entry, index) =>
+          index ? entry : { ...entry, assetId: clip.assetId, edits },
+        ),
+      }).success,
+    ).toBe(true);
+  });
+  test.each([
+    { ...edits, endFrame: edits.startFrame },
+    { ...edits, pitchSemitones: 25 },
+    { ...edits, timeStretch: 0.49 },
+    { ...edits, gain: NaN },
+    { ...edits, fadeInFrames: 14401 },
+    { ...edits, sourcePath: "/private/sample.wav" },
+  ])("편집 region의 잘못된 값과 추가 필드를 거절한다: %j", (value) => {
+    expect(
+      bridgeCommandSchema.safeParse(command({ ...clip, edits: value })).success,
+    ).toBe(false);
+  });
   test("마지막 패드와 마지막 스텝, 8마디 끝까지의 클립을 허용한다", () => {
     expect(
       bridgeCommandSchema.safeParse(

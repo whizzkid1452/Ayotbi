@@ -1,4 +1,5 @@
 #include "sequence-document.h"
+#include "../sample-dsp/sample-edit-state.h"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -19,6 +20,17 @@ bool keys(const juce::var &value, std::initializer_list<juce::String> expected) 
     if (!data->hasProperty(key))
       return false;
   return true;
+}
+bool keysWithEdits(const juce::var &value, std::initializer_list<juce::String> required) {
+  auto copy = value.clone();
+  if (auto *object = copy.getDynamicObject()) object->removeProperty("edits");
+  if (!keys(copy, required)) return false;
+  SampleEdits edits;
+  return !value.hasProperty("edits") || value["edits"].isVoid() || value["edits"].isUndefined() || readSampleEdits(value["edits"], edits);
+}
+std::optional<SampleEdits> decodeEdits(const juce::var &value) {
+  SampleEdits edits;
+  return readSampleEdits(value["edits"], edits) ? std::optional<SampleEdits>(edits) : std::nullopt;
 }
 bool number(const juce::var &value, double minimum, double maximum, bool integer = false) {
   if (!value.isInt() && !value.isInt64() && !value.isDouble())
@@ -45,7 +57,7 @@ bool validClip(const juce::var &value) {
 SequenceClip decodeClip(const juce::var &value) {
   return {value["clipId"].toString().toStdString(), value["assetId"].toString().toStdString(),
           static_cast<int>(value["trackIndex"]), static_cast<int>(value["startTick"]),
-          static_cast<int>(value["lengthTicks"])};
+          static_cast<int>(value["lengthTicks"]), decodeEdits(value)};
 }
 } // namespace
 
@@ -55,11 +67,12 @@ juce::var serializeSequence(const SequenceDocument &document) {
     juce::Array<juce::var> steps;
     for (const auto velocity : pad.steps)
       steps.add(velocity);
-    pads.add(object({{"assetId", juce::String(pad.assetId)}, {"steps", steps}}));
+    pads.add(object({{"assetId", juce::String(pad.assetId)}, {"steps", steps}, {"edits", pad.edits ? sampleEditsState(*pad.edits) : juce::var()}}));
   }
   for (const auto &clip : document.clips)
     clips.add(object({{"clipId", juce::String(clip.id)}, {"assetId", juce::String(clip.assetId)},
-                      {"trackIndex", clip.track}, {"startTick", clip.startTick}, {"lengthTicks", clip.lengthTicks}}));
+                      {"trackIndex", clip.track}, {"startTick", clip.startTick}, {"lengthTicks", clip.lengthTicks},
+                      {"edits", clip.edits ? sampleEditsState(*clip.edits) : juce::var()}}));
   return object({{"enabled", document.enabled}, {"tempoBpm", document.tempoBpm},
                  {"pads", pads}, {"clips", clips}});
 }
@@ -75,11 +88,13 @@ bool parseSequence(const juce::var &value, SequenceDocument &document) {
   next.tempoBpm = static_cast<double>(value["tempoBpm"]);
   for (int index = 0; index < sequencePadCount; ++index) {
     const auto pad = value["pads"][index];
-    if (!keys(pad, {"assetId", "steps"}) || !pad["assetId"].isString() ||
+    if (!keysWithEdits(pad, {"assetId", "steps"}) || !pad["assetId"].isString() ||
         (pad["assetId"].toString().isNotEmpty() && !assetId(pad["assetId"])) ||
         !pad["steps"].isArray() || pad["steps"].size() != sequenceStepCount)
       return false;
     next.pads[index].assetId = pad["assetId"].toString().toStdString();
+    next.pads[index].edits = decodeEdits(pad);
+    if (next.pads[index].assetId.empty() && next.pads[index].edits) return false;
     for (int step = 0; step < sequenceStepCount; ++step) {
       if (!number(pad["steps"][step], 0, 1))
         return false;
@@ -90,7 +105,7 @@ bool parseSequence(const juce::var &value, SequenceDocument &document) {
   }
   std::set<std::string> ids;
   for (const auto &clip : *value["clips"].getArray()) {
-    if (!keys(clip, {"clipId", "assetId", "trackIndex", "startTick", "lengthTicks"}) || !validClip(clip) ||
+    if (!keysWithEdits(clip, {"clipId", "assetId", "trackIndex", "startTick", "lengthTicks"}) || !validClip(clip) ||
         !ids.insert(clip["clipId"].toString().toStdString()).second)
       return false;
     next.clips.push_back(decodeClip(clip));
@@ -106,14 +121,14 @@ bool validSequenceOperation(const juce::var &operation) {
   if (type == "sequence.setTempo")
     return keys(operation, {"type", "tempoBpm"}) && number(operation["tempoBpm"], 20, 300);
   if (type == "sequence.assignPad")
-    return keys(operation, {"type", "padIndex", "assetId"}) && number(operation["padIndex"], 0, 15, true) && assetId(operation["assetId"]);
+    return keysWithEdits(operation, {"type", "padIndex", "assetId"}) && number(operation["padIndex"], 0, 15, true) && assetId(operation["assetId"]);
   if (type == "sequence.clearPad")
     return keys(operation, {"type", "padIndex"}) && number(operation["padIndex"], 0, 15, true);
   if (type == "sequence.setStep")
     return keys(operation, {"type", "padIndex", "step", "velocity"}) &&
            number(operation["padIndex"], 0, 15, true) && number(operation["step"], 0, 127, true) && number(operation["velocity"], 0, 1);
   if (type == "sequence.placeClip")
-    return keys(operation, {"type", "clipId", "assetId", "trackIndex", "startTick", "lengthTicks"}) && validClip(operation);
+    return keysWithEdits(operation, {"type", "clipId", "assetId", "trackIndex", "startTick", "lengthTicks"}) && validClip(operation);
   if (type == "sequence.removeClip")
     return keys(operation, {"type", "clipId"}) && clipId(operation["clipId"]);
   return false;
@@ -128,8 +143,10 @@ juce::Result editSequence(const juce::var &operation, SequenceDocument &document
     document.enabled = static_cast<bool>(operation["enabled"]);
   else if (type == "sequence.setTempo")
     document.tempoBpm = static_cast<double>(operation["tempoBpm"]);
-  else if (type == "sequence.assignPad")
+  else if (type == "sequence.assignPad") {
     document.pads[pad].assetId = operation["assetId"].toString().toStdString();
+    document.pads[pad].edits = decodeEdits(operation);
+  }
   else if (type == "sequence.clearPad")
     document.pads[pad] = {};
   else if (type == "sequence.setStep") {
@@ -143,8 +160,11 @@ juce::Result editSequence(const juce::var &operation, SequenceDocument &document
       if (found == document.clips.end())
         return juce::Result::fail(juce::String::fromUTF8("삭제할 클립을 찾지 못했습니다."));
       document.clips.erase(found);
-    } else if (found != document.clips.end())
-      *found = decodeClip(operation);
+    } else if (found != document.clips.end()) {
+      auto next = decodeClip(operation);
+      if (!operation.hasProperty("edits") && next.assetId == found->assetId) next.edits = found->edits;
+      *found = std::move(next);
+    }
     else if (document.clips.size() >= sequenceMaximumClips)
       return juce::Result::fail(juce::String::fromUTF8("클립은 128개까지 배치할 수 있습니다."));
     else

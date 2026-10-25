@@ -349,10 +349,11 @@ export function App({ controller }: { controller: BridgeController }) {
               sequence={snapshot.sequence}
               currentStep={snapshot.sequenceStep ?? 0}
               currentAsset={
-                snapshot.sample?.assetId
+                snapshot.sample?.assetId && snapshot.sample.edits
                   ? {
                       assetId: snapshot.sample.assetId,
                       name: snapshot.sample.name,
+                      edits: snapshot.sample.edits,
                     }
                   : null
               }

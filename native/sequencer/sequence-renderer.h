@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <optional>
+#include "../sample-dsp/sample-dsp.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -16,10 +18,12 @@ constexpr int sequenceMaximumClips = 128;
 struct SequencePad {
   std::string assetId;
   std::array<float, sequenceStepCount> steps{};
+  std::optional<SampleEdits> edits;
 };
 struct SequenceClip {
   std::string id, assetId;
   int track = 1, startTick = 0, lengthTicks = sequenceStepTicks;
+  std::optional<SampleEdits> edits;
 };
 struct SequenceDocument {
   bool enabled = false;
@@ -53,6 +57,7 @@ public:
   using TrackFrame = std::array<std::array<float, 2>, sequenceTrackCount>;
   void setGraph(std::unique_ptr<PreparedSequence> next);
   void reset();
+  std::unique_ptr<PreparedSequence> copyGraph() const { return graph ? std::make_unique<PreparedSequence>(*graph) : nullptr; }
   void renderNextFrame(TrackFrame &output);
   std::int64_t framePosition() const { return position; }
   std::int64_t loopLength() const { return graph ? graph->loopFrames : 1; }

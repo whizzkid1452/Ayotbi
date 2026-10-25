@@ -13,12 +13,6 @@ juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> prope
 }
 
 namespace {
-juce::var sampleEditsState(const SampleEdits &edits) {
-  return object({{"startFrame", edits.startFrame}, {"endFrame", edits.endFrame},
-                 {"gain", edits.gain}, {"reversed", edits.reversed},
-                 {"pitchSemitones", edits.pitchSemitones}, {"timeStretch", edits.timeStretch},
-                 {"fadeInFrames", edits.fadeInFrames}, {"fadeOutFrames", edits.fadeOutFrames}});
-}
 juce::var samplePeaks(const juce::AudioBuffer<float> &buffer) {
   juce::Array<juce::var> peaks;
   const auto count = std::min(128, buffer.getNumSamples());
@@ -30,31 +24,6 @@ juce::var samplePeaks(const juce::AudioBuffer<float> &buffer) {
   return peaks;
 }
 } // namespace
-
-bool readSampleEdits(const juce::var &value, SampleEdits &edits) {
-  auto *object = value.getDynamicObject();
-  if (!object || object->getProperties().size() != 8)
-    return false;
-  for (const auto *name : {"startFrame", "endFrame", "gain", "pitchSemitones", "timeStretch",
-                           "fadeInFrames", "fadeOutFrames"}) {
-    const auto number = value[name];
-    if ((!number.isInt() && !number.isInt64() && !number.isDouble()) ||
-        !std::isfinite(static_cast<double>(number)))
-      return false;
-  }
-  if (!value["reversed"].isBool())
-    return false;
-  for (const auto *name : {"startFrame", "endFrame", "fadeInFrames", "fadeOutFrames"}) {
-    const auto number = static_cast<double>(value[name]);
-    if (number < 0 || number > 48000 * 240 || std::floor(number) != number)
-      return false;
-  }
-  edits = {static_cast<int>(value["startFrame"]), static_cast<int>(value["endFrame"]),
-           static_cast<double>(value["gain"]), static_cast<bool>(value["reversed"]),
-           static_cast<double>(value["pitchSemitones"]), static_cast<double>(value["timeStretch"]),
-           static_cast<int>(value["fadeInFrames"]), static_cast<int>(value["fadeOutFrames"])};
-  return validateSampleEdits(edits, 48000 * 120).empty();
-}
 
 AudioEngine::AudioEngine() {
   formats.registerBasicFormats();
@@ -181,92 +150,82 @@ void AudioEngine::applySampleRender(SampleRenderResult rendered, const SampleEdi
   attachDevice();
 }
 
-std::unique_ptr<PreparedSequence> AudioEngine::prepareSequenceGraph(const SequenceDocument &document, juce::String &error) {
-  auto graph = std::make_unique<PreparedSequence>();
-  graph->document = document;
-  std::map<std::string, std::shared_ptr<const SequenceSample>> loaded;
-  error.clear();
-  juce::int64 decodedBytes = 0;
-  auto resolve = [&](const std::string &id) -> std::shared_ptr<const SequenceSample> {
-    if (id.empty()) return {};
-    if (loaded.contains(id)) return loaded.at(id);
-    auto sample = sequenceSamples[id].lock();
-    if (!sample) {
-      if (!assetResolver) {
-        error = juce::String::fromUTF8("프로젝트 원본 보관소를 연결해 주세요.");
-        return {};
-      }
-      const auto file = assetResolver(juce::String(id), error);
-      if (error.isNotEmpty()) return {};
-      std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-      if (!reader || reader->sampleRate != 48000 || reader->numChannels < 1 || reader->numChannels > 2 ||
-          reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 120) {
-        error = juce::String::fromUTF8("패턴에 사용할 원본을 읽지 못했습니다.");
-        return {};
-      }
-      juce::AudioBuffer<float> buffer(2, static_cast<int>(reader->lengthInSamples));
-      if (!reader->read(&buffer, 0, buffer.getNumSamples(), 0, true, true)) {
-        error = juce::String::fromUTF8("패턴 원본 오디오를 읽지 못했습니다.");
-        return {};
-      }
-      auto next = std::make_shared<SequenceSample>();
-      next->left.assign(buffer.getReadPointer(0), buffer.getReadPointer(0) + buffer.getNumSamples());
-      const auto right = buffer.getReadPointer(reader->numChannels == 1 ? 0 : 1);
-      next->right.assign(right, right + buffer.getNumSamples());
-      if (!std::all_of(next->left.begin(), next->left.end(), [](float value) { return std::isfinite(value); }) ||
-          !std::all_of(next->right.begin(), next->right.end(), [](float value) { return std::isfinite(value); })) {
-        error = juce::String::fromUTF8("원본에 유효하지 않은 오디오 값이 있습니다.");
-        return {};
-      }
-      sample = next;
-      sequenceSamples[id] = sample;
-    }
-    decodedBytes += static_cast<juce::int64>(sample->left.size()) * 2 * sizeof(float);
-    if (decodedBytes > 512 * 1024 * 1024) {
-      error = juce::String::fromUTF8("패턴 원본 메모리 한도 512MB를 초과했습니다.");
-      return {};
-    }
-    loaded[id] = sample;
-    return sample;
-  };
-  for (int index = 0; index < sequencePadCount; ++index) {
-    graph->pads[index] = resolve(document.pads[index].assetId);
-    if (error.isNotEmpty()) return {};
-  }
-  for (size_t index = 0; index < document.clips.size(); ++index) {
-    graph->clips[index] = resolve(document.clips[index].assetId);
-    if (error.isNotEmpty()) return {};
-  }
-  if (!prepareSequenceEvents(*graph)) {
-    error = juce::String::fromUTF8("패턴의 범위와 원본을 확인해 주세요.");
+SequenceSampleCache AudioEngine::sequenceCacheSnapshot() const {
+  SequenceSampleCache cache;
+  for (const auto &[key, sample] : sequenceSamples)
+    if (auto shared = sample.lock()) cache[key] = shared;
+  return cache;
+}
+
+std::unique_ptr<PreparedSequence> AudioEngine::prepareSequenceState(const juce::var &state, AssetResolver resolver,
+  juce::String &error, const SequenceSampleCache &cache) {
+  SequenceDocument document;
+  if (state.hasProperty("sequence") && !parseSequence(state["sequence"], document)) {
+    error = juce::String::fromUTF8("저장한 패턴 형식이 잘못됐습니다.");
     return {};
   }
-  return graph;
+  return buildSequenceGraph(document, resolver, error, cache);
+}
+
+std::unique_ptr<PreparedSequence> AudioEngine::prepareSequenceGraph(const SequenceDocument &document, juce::String &error) {
+  return buildSequenceGraph(document, assetResolver, error, sequenceCacheSnapshot());
 }
 
 std::unique_ptr<PreparedSequence> AudioEngine::prepareSequenceRenderGraph(juce::String &error) {
-  return prepareSequenceGraph(sequence.document(), error);
+  error.clear();
+  auto graph = sequence.copyGraph();
+  if (!graph) error = juce::String::fromUTF8("먼저 재생할 패턴을 준비해 주세요.");
+  return graph;
+}
+
+void AudioEngine::applyPreparedSequence(std::unique_ptr<PreparedSequence> graph) {
+  if (!graph) return;
+  std::map<std::string, std::weak_ptr<const SequenceSample>> nextCache;
+  for (int index = 0; index < sequencePadCount; ++index) {
+    const auto &pad = graph->document.pads[index];
+    if (graph->pads[index]) nextCache[sequenceSampleCacheKey(pad.assetId, pad.edits)] = graph->pads[index];
+  }
+  for (size_t index = 0; index < graph->document.clips.size(); ++index) {
+    const auto &clip = graph->document.clips[index];
+    nextCache[sequenceSampleCacheKey(clip.assetId, clip.edits)] = graph->clips[index];
+  }
+  detachDevice();
+  sequence.setGraph(std::move(graph));
+  sequenceSamples = std::move(nextCache);
+  sequenceStep.store(static_cast<int>(sequence.framePosition() * sequenceStepCount / sequence.loopLength()));
+  attachDevice();
 }
 
 juce::String AudioEngine::prepareSequence(const SequenceDocument &document) {
   juce::String error;
   auto graph = prepareSequenceGraph(document, error);
-  if (!graph) return error;
-  detachDevice();
-  sequence.setGraph(std::move(graph));
-  sequenceStep.store(static_cast<int>(sequence.framePosition() * sequenceStepCount / sequence.loopLength()));
-  attachDevice();
-  for (auto entry = sequenceSamples.begin(); entry != sequenceSamples.end();) {
-    if (entry->second.expired()) entry = sequenceSamples.erase(entry);
-    else ++entry;
-  }
-  return {};
+  if (graph) applyPreparedSequence(std::move(graph));
+  return error;
+}
+
+bool AudioEngine::needsSequencePreparation(const juce::var &state) const {
+  SequenceDocument target;
+  if (state.hasProperty("sequence") && !parseSequence(state["sequence"], target)) return true;
+  return juce::JSON::toString(serializeSequence(sequence.document()), true) !=
+         juce::JSON::toString(serializeSequence(target), true);
+}
+
+juce::var AudioEngine::sequenceEditState(const juce::var &operation, juce::String &error) const {
+  auto document = sequence.document();
+  const auto edited = ayotbi::editSequence(operation, document);
+  if (edited.failed()) { error = edited.getErrorMessage(); return {}; }
+  auto state = object({{"sequence", serializeSequence(document)}});
+  error.clear();
+  return state;
 }
 
 juce::String AudioEngine::editSequence(const juce::var &operation) {
-  auto document = sequence.document();
-  const auto edited = ayotbi::editSequence(operation, document);
-  return edited.failed() ? edited.getErrorMessage() : prepareSequence(document);
+  juce::String error;
+  const auto target = sequenceEditState(operation, error);
+  if (error.isNotEmpty()) return error;
+  auto graph = prepareSequenceState(target, assetResolver, error, sequenceCacheSnapshot());
+  if (graph) applyPreparedSequence(std::move(graph));
+  return error;
 }
 
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
@@ -567,11 +526,22 @@ void AudioEngine::applyPreparedSample(PreparedSample prepared) {
 }
 
 juce::String AudioEngine::restorePreparedState(const juce::var &state, PreparedSample prepared) {
-  if (prepared.error.isNotEmpty())
-    return prepared.error;
-  const auto error = restoreNonSampleState(state);
-  if (error.isNotEmpty())
-    return error;
+  juce::String error;
+  auto graph = prepareSequenceState(state, assetResolver, error, sequenceCacheSnapshot());
+  if (!graph) return error;
+  return restorePreparedState(state, std::move(prepared), std::move(graph));
+}
+
+juce::String AudioEngine::restorePreparedState(const juce::var &state, PreparedSample prepared,
+                                              std::unique_ptr<PreparedSequence> preparedSequence) {
+  if (prepared.error.isNotEmpty()) return prepared.error;
+  SequenceDocument expected;
+  if (!preparedSequence || (state.hasProperty("sequence") && !parseSequence(state["sequence"], expected)) ||
+      juce::JSON::toString(serializeSequence(expected), true) != juce::JSON::toString(serializeSequence(preparedSequence->document), true))
+    return juce::String::fromUTF8("복원할 패턴과 준비한 소리가 다릅니다.");
+  const auto error = restoreNonSampleState(state, true);
+  if (error.isNotEmpty()) return error;
+  applyPreparedSequence(std::move(preparedSequence));
   applyPreparedSample(std::move(prepared));
   return {};
 }
@@ -585,7 +555,7 @@ juce::String AudioEngine::restore(const juce::var &state) {
   return error;
 }
 
-juce::String AudioEngine::restoreNonSampleState(const juce::var &state) {
+juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool sequencePrepared) {
   DeviceMutation mutation(*this);
   const auto targetPluginPath = state.getProperty("pluginPath", "").toString();
   if (targetPluginPath.isNotEmpty() && !isValidPluginStateEncoding(state["pluginState"]))
@@ -595,7 +565,7 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state) {
   SequenceDocument restoredSequence;
   if (state.hasProperty("sequence") && !parseSequence(state["sequence"], restoredSequence))
     return juce::String::fromUTF8("저장한 패턴 형식이 잘못됐습니다.");
-  if (juce::JSON::toString(serializeSequence(sequence.document()), true) !=
+  if (!sequencePrepared && juce::JSON::toString(serializeSequence(sequence.document()), true) !=
       juce::JSON::toString(serializeSequence(restoredSequence), true)) {
     const auto sequenceError = prepareSequence(restoredSequence);
     if (sequenceError.isNotEmpty()) return sequenceError;

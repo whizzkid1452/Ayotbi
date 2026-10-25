@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { CommandOperation, SequenceSnapshot } from "@ayotbi/protocol";
+import type {
+  CommandOperation,
+  SequenceSnapshot,
+  SampleEdits,
+} from "@ayotbi/protocol";
 
 export function PadSequencer({
   sequence,
@@ -10,7 +14,7 @@ export function PadSequencer({
 }: {
   sequence: SequenceSnapshot;
   currentStep: number;
-  currentAsset: { assetId: string; name: string } | null;
+  currentAsset: { assetId: string; name: string; edits: SampleEdits } | null;
   disabled: boolean;
   onExecute: (operation: CommandOperation) => void;
 }) {
@@ -48,8 +52,8 @@ export function PadSequencer({
         </button>
       </div>
       <p className="footnote">
-        패드에 원본을 할당하고 스텝을 눌러 비트를 만드세요. 패턴 모드에서는
-        8마디를 반복해요.
+        편집한 소리를 패드에 할당하고 스텝을 눌러 비트를 만드세요. 패턴
+        모드에서는 8마디를 반복해요.
       </p>
       <form
         className="sequence-tempo"
@@ -91,7 +95,13 @@ export function PadSequencer({
             onClick={() => setSelectedPad(index)}
           >
             패드 {String(index + 1).padStart(2, "0")}
-            <small>{entry.assetId ? "원본 있음" : "비어 있음"}</small>
+            <small>
+              {entry.assetId
+                ? entry.edits
+                  ? "편집 소리"
+                  : "원본 소리"
+                : "비어 있음"}
+            </small>
           </button>
         ))}
       </div>
@@ -105,10 +115,11 @@ export function PadSequencer({
                 type: "sequence.assignPad",
                 padIndex: selectedPad,
                 assetId: currentAsset.assetId,
+                edits: currentAsset.edits,
               });
           }}
         >
-          현재 원본 → 패드 {selectedPad + 1}
+          현재 편집 소리 → 패드 {selectedPad + 1}
         </button>
         <button
           disabled={disabled || !pad?.assetId}
@@ -208,6 +219,9 @@ export function PadSequencer({
             trackIndex: clipTrack,
             startTick: clipStart * 240,
             lengthTicks: clipLength * 240,
+            edits: existingClip
+              ? (existingClip.edits ?? null)
+              : (currentAsset?.edits ?? null),
           });
         }}
       >
@@ -262,8 +276,28 @@ export function PadSequencer({
           className="subtle"
           disabled={disabled || (!existingClip && !currentAsset)}
         >
-          {existingClip ? "클립 이동·길이 적용" : "현재 원본 클립 추가"}
+          {existingClip ? "클립 이동·길이 적용" : "현재 편집 소리 클립 추가"}
         </button>
+        {existingClip && currentAsset && (
+          <button
+            type="button"
+            disabled={disabled}
+            className="subtle"
+            onClick={() =>
+              onExecute({
+                type: "sequence.placeClip",
+                clipId: existingClip.clipId,
+                assetId: currentAsset.assetId,
+                trackIndex: existingClip.trackIndex,
+                startTick: existingClip.startTick,
+                lengthTicks: existingClip.lengthTicks,
+                edits: currentAsset.edits,
+              })
+            }
+          >
+            선택한 클립을 현재 편집 소리로 교체
+          </button>
+        )}
         {existingClip && (
           <button
             type="button"
@@ -290,7 +324,7 @@ export function PadSequencer({
       </form>
       <p className="footnote">
         1마디는 16스텝이에요. 패드는 새 스텝에서 다시 시작하고, 클립은 배치한
-        길이 안에서 원본을 한 번 재생해요. 최대 128클립을 보관해요.
+        길이 안에서 편집한 소리를 한 번 재생해요. 최대 128클립을 보관해요.
       </p>
     </section>
   );

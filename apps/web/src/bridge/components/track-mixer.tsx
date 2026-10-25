@@ -50,7 +50,7 @@ function TrackStrip({
               min="0"
               max="100"
               step="any"
-              defaultValue={track.gain * 100}
+              defaultValue={Number((track.gain * 100).toFixed(3))}
               required
             />
           </label>
@@ -62,7 +62,7 @@ function TrackStrip({
               min="-100"
               max="100"
               step="any"
-              defaultValue={track.pan * 100}
+              defaultValue={Number((track.pan * 100).toFixed(3))}
               required
             />
           </label>

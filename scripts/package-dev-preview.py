@@ -22,6 +22,7 @@ FORMAT = "ayotbi.dev-preview"
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_PAYLOAD_BYTES = 2 * MAX_ARCHIVE_BYTES
 SUPPORTED_PROTOCOL_VERSIONS = (3, 4)
+BUILD_ENVIRONMENT_NAMES = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "SOURCE_DATE_EPOCH")
 
 
 class PreviewError(ValueError):
@@ -211,12 +212,25 @@ def verify_archive(path):
         return manifest
 
 
+def build_environment():
+    # 인증 변수, VITE_*와 NODE_OPTIONS는 값도 읽거나 전달하지 않는다.
+    return {name: os.environ[name] for name in BUILD_ENVIRONMENT_NAMES if name in os.environ}
+
+
+def require_no_web_environment_files(repo):
+    for folder in (repo, repo / "apps/web"):
+        for name in (".env", ".env.local", ".env.production", ".env.production.local"):
+            path = folder / name
+            if path.exists() or path.is_symlink():
+                raise PreviewError("웹 빌드용 환경 파일이 없는 소스에서 프리뷰를 빌드해 주세요.")
+
+
 def run(arguments, repo):
-    subprocess.run(arguments, cwd=repo, check=True)
+    subprocess.run(arguments, cwd=repo, check=True, env=build_environment())
 
 
 def capture(arguments, repo):
-    return subprocess.check_output(arguments, cwd=repo, text=True).strip()
+    return subprocess.check_output(arguments, cwd=repo, text=True, env=build_environment()).strip()
 
 
 def build_preview(args):
@@ -225,6 +239,7 @@ def build_preview(args):
         raise PreviewError("앱 빌드는 macOS 개발 환경에서 실행해 주세요.")
     if capture(["git", "status", "--porcelain", "--untracked-files=normal"], repo):
         raise PreviewError("커밋한 소스에서 프리뷰를 빌드해 주세요. 변경 사항이 남아 있습니다.")
+    require_no_web_environment_files(repo)
     source_commit = capture(["git", "rev-parse", "HEAD"], repo)
     package = json.loads((repo / "package.json").read_text())
     node = capture(["node", "--version"], repo).removeprefix("v")
@@ -243,6 +258,8 @@ def build_preview(args):
                   "cmake": capture(["cmake", "--version"], repo).splitlines()[0],
                   "macOSSDK": capture(["xcrun", "--show-sdk-version"], repo),
                   "compiler": capture(["c++", "--version"], repo).splitlines()[0],
+                  "buildEnvironmentPolicy": "allowlisted-no-auth-or-vite-injection",
+                  "webEnvironmentFiles": "absent",
                   "packagerSha256": digest(Path(__file__)),
                   "lockfileSha256": digest(repo / "pnpm-lock.yaml")}
     if capture(["git", "status", "--porcelain", "--untracked-files=normal"], repo) or capture(["git", "rev-parse", "HEAD"], repo) != source_commit:

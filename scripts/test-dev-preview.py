@@ -7,6 +7,7 @@ import stat
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,33 @@ class PreviewTests(unittest.TestCase):
         with zipfile.ZipFile(first) as archive:
             self.assertEqual(archive.read(preview.WORKER_EXECUTABLE), self.worker.read_bytes())
             self.assertIn("보안 설정을 끄거나", archive.read("README_KO.md").decode())
+
+    def test_build_environment_does_not_forward_credentials_or_web_injection(self):
+        environment = {"PATH": "/mock/bin", "HOME": "/mock/home", "LANG": "C",
+                       "OPENAI_API_KEY": "mock-do-not-forward", "AYOTBI_AI_APP_TOKEN": "mock-do-not-forward",
+                       "VITE_PRIVATE_VALUE": "mock-do-not-forward", "NODE_OPTIONS": "mock-do-not-forward"}
+        with patch.object(preview.os, "environ", environment), patch.object(preview.subprocess, "run") as run:
+            preview.run(["pnpm", "build"], self.root)
+            self.assertEqual(run.call_args.kwargs["env"], {"PATH": "/mock/bin", "HOME": "/mock/home", "LANG": "C"})
+        preview.require_no_web_environment_files(self.root)
+        private = self.root / "apps/web/.env.production.local"
+        private.parent.mkdir(parents=True)
+        private.write_text("not read by packager")
+        with self.assertRaises(preview.PreviewError): preview.require_no_web_environment_files(self.root)
+        self.assertEqual(private.read_text(), "not read by packager")
+
+    def test_supported_protocols_come_from_the_selected_source(self):
+        source = self.root / "packages/protocol/src/bridge-protocol.ts"
+        source.parent.mkdir(parents=True)
+        for version in (3, 4):
+            source.write_text(f"export const PROTOCOL_VERSION = {version};")
+            self.assertEqual(preview.source_protocol_version(self.root), version)
+            output = self.root / f"protocol-{version}.zip"
+            preview.assemble_preview(self.app, self.web, output, self.source, version)
+            self.assertEqual(preview.verify_archive(output)["protocolVersion"], version)
+        for text in ("export const PROTOCOL_VERSION = 5;", "export const PROTOCOL_VERSION = 3; export const PROTOCOL_VERSION = 4;", ""):
+            source.write_text(text)
+            with self.assertRaises(preview.PreviewError): preview.source_protocol_version(self.root)
 
     def test_missing_worker_never_produces_archive(self):
         self.worker.unlink()

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { bridgeCommandSchema, bridgeSnapshotSchema } from "./bridge-protocol";
+import {
+  bridgeCommandSchema,
+  bridgeSnapshotSchema,
+  exportStatusSchema,
+} from "./bridge-protocol";
 
 const command = {
   protocolVersion: 2,
@@ -60,4 +64,45 @@ describe("브리지 편집 계약", () => {
         .success,
     ).toBe(false);
   });
+});
+
+describe("WAV 내보내기 계약", () => {
+  test("저장 경로는 네이티브 선택기로만 받는다", () => {
+    expect(
+      bridgeCommandSchema.safeParse({
+        ...command,
+        operation: { type: "project.exportWav" },
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeCommandSchema.safeParse({
+        ...command,
+        operation: { type: "project.exportWav", path: "/private/project.wav" },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+test("WAV 저장 결과는 유효한 프레임·피크·고정 리비전만 받는다", () => {
+  const result = {
+    status: "succeeded",
+    sourceRevision: 5,
+    fileName: "my-beat.wav",
+    frames: 48000,
+    peak: 0.8,
+    clippedSamples: 0,
+    tailTruncated: false,
+  };
+  expect(exportStatusSchema.parse(result)).toEqual(result);
+  for (const changes of [
+    { frames: 0 },
+    { peak: Infinity },
+    { clippedSamples: -1 },
+    { sourceRevision: -1 },
+    { localPath: "/private/export.wav" },
+  ]) {
+    expect(
+      exportStatusSchema.safeParse({ ...result, ...changes }).success,
+    ).toBe(false);
+  }
 });

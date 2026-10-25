@@ -28,6 +28,7 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("project.undo") }),
   z.strictObject({ type: z.literal("project.redo") }),
+  z.strictObject({ type: z.literal("project.exportWav") }),
 ]);
 
 export const bridgeCommandSchema = z.strictObject({
@@ -42,6 +43,21 @@ export const pluginParameterSchema = z.strictObject({
   name: z.string(),
   value: normalizedValue,
 });
+
+export const exportStatusSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("choosing") }),
+  z.strictObject({ status: z.literal("rendering"), sourceRevision: revision }),
+  z.strictObject({
+    status: z.literal("succeeded"),
+    sourceRevision: revision,
+    fileName: z.string().min(1),
+    frames: z.number().int().positive(),
+    peak: z.number().nonnegative(),
+    clippedSamples: z.number().int().nonnegative(),
+    tailTruncated: z.boolean(),
+  }),
+  z.strictObject({ status: z.literal("failed"), message: z.string() }),
+]);
 
 export const bridgeSnapshotSchema = z.strictObject({
   protocolVersion: z.literal(PROTOCOL_VERSION),
@@ -67,6 +83,7 @@ export const bridgeSnapshotSchema = z.strictObject({
     .nullable(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
+  exportStatus: exportStatusSchema.nullable().optional(),
   audioDevice: z.string(),
   lastError: z.string(),
 });

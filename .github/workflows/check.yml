@@ -34,6 +34,7 @@ jobs:
           key: juce-9.0.4-httplib-0.61.0-macos-15
       - run: cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Debug
       - run: cmake --build build/native --parallel 4
+      - run: ctest --test-dir build/native --output-on-failure
       - run: python3 scripts/test-native-bridge.py
       - run: python3 scripts/collect-phase0-evidence.py --scope native
       - uses: actions/upload-artifact@v4

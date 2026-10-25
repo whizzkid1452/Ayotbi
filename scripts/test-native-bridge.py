@@ -230,6 +230,7 @@ class BridgeTests(unittest.TestCase):
             {"type": "output.setGain", "value": "0.5"},
             {"type": "output.setGain", "value": True},
             {"type": "sample.choose", "path": "/private/secret"},
+            {"type": "project.exportWav", "path": "/private/export.wav"},
             {"type": "shell.execute", "command": "arbitrary"},
             {"type": "plugin.setParameter", "index": 0.5, "value": 0.2},
         ]:
@@ -237,6 +238,8 @@ class BridgeTests(unittest.TestCase):
         invalid_version = self.command(0, {"type": "transport.stop"}) | {"protocolVersion": 1}
         self.assertEqual(self.request("POST", "/commands", invalid_version)[0], 400)
         self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "transport.play"}))[1]["code"], "SAMPLE_REQUIRED")
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "project.exportWav"}))[1]["code"], "SAMPLE_REQUIRED")
+        self.assertIsNone(self.request("GET", "/snapshot")[1]["exportStatus"])
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
 
     def test_corrupt_document_is_preserved(self):

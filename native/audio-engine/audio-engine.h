@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include "../render/offline-render.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -37,6 +38,7 @@ public:
   bool consumePluginChange() {
     return pluginChanged.exchange(false);
   }
+  OfflineRenderInput captureOfflineRender();
   juce::var verifyPlugin(const juce::File &file);
 
 private:

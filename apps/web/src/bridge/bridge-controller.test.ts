@@ -389,3 +389,43 @@ describe("웹 브리지 제어와 복구", () => {
     expect(controller.getSnapshot().error).toContain("체크섬");
   });
 });
+
+test("AI 계획은 요청 ID와 원래 기준 리비전을 한 개 명령으로 보존한다", async () => {
+  const fixture = createFixture();
+  fixture.storage.write({ token: "a".repeat(64), pendingCommand: null });
+  fixture.setSnapshot({ ...initialSnapshot, revision: 9 });
+  const controller = fixture.createController();
+  await controller.reconnect();
+  await controller.execute({
+    type: "project.applyAiPlan",
+    plan: {
+      format: "ayotbi.ai-plan",
+      schemaVersion: 1,
+      requestId: "original-request",
+      projectId: "phase0",
+      expectedRevision: 5,
+      operations: [
+        { type: "output.setGain", value: 0.4 },
+        {
+          type: "mixer.setTrack",
+          trackIndex: 1,
+          gain: 0.5,
+          pan: 0,
+          muted: false,
+          solo: false,
+        },
+      ],
+    },
+  });
+  expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+  expect(fixture.remotes.applyCommand).toHaveBeenCalledWith(
+    expect.objectContaining({
+      command: expect.objectContaining({
+        commandId: "ai-original-request",
+        expectedRevision: 5,
+        operation: expect.objectContaining({ type: "project.applyAiPlan" }),
+      }),
+    }),
+  );
+  controller.dispose();
+});

@@ -1,3 +1,4 @@
+import { ChatPanel } from "./ai/chat-panel";
 import { TrackMixer } from "./bridge/components/track-mixer";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BridgeController } from "./bridge/bridge-controller";
@@ -153,6 +154,13 @@ export function App({ controller }: { controller: BridgeController }) {
           </p>
         </section>
         <div className="editor">
+          <ChatPanel
+            snapshot={snapshot}
+            disabled={disabled}
+            onApply={(plan) => {
+              void controller.execute({ type: "project.applyAiPlan", plan });
+            }}
+          />
           <ProjectFiles
             snapshot={snapshot}
             disabled={disabled}

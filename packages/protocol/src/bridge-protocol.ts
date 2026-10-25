@@ -1,3 +1,4 @@
+import { aiPlanSchema } from "./ai-plan";
 import { mixerOperationSchemas, mixerSnapshotSchema } from "./mixer-protocol";
 import { z } from "zod";
 import { sampleEditsSchema } from "./sample-edits";
@@ -20,6 +21,10 @@ const identifier = z.string().min(1).max(128);
 const normalizedValue = z.number().min(0).max(1);
 
 export const commandOperationSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("project.applyAiPlan"),
+    plan: aiPlanSchema,
+  }),
   ...mixerOperationSchemas,
   z.strictObject({ type: z.literal("plugin.remove") }),
   ...sequenceOperations,
@@ -165,6 +170,7 @@ export const commandResultSchema = z.discriminatedUnion("status", [
     revision,
     code: z.string(),
     message: z.string(),
+    rollback: z.enum(["restored", "unverified"]).optional(),
   }),
 ]);
 

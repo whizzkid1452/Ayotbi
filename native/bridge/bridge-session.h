@@ -9,6 +9,7 @@
 
 namespace ayotbi {
 struct ProjectPackageWork;
+struct AiPlanWork;
 struct Reply {
   int status;
   juce::var body;
@@ -26,6 +27,7 @@ public:
   Reply handle(const juce::String &method, const juce::String &path, const juce::String &origin,
                const juce::String &authorization, const juce::String &body);
   juce::var snapshot() const;
+  Reply applyTrustedPlan(const juce::var &command, IntentEditSource source, const juce::String &originalBody = {});
   void pollPluginChanges();
   void rotatePairing();
   void revokeSession();
@@ -43,6 +45,7 @@ private:
   Reply startSequenceEdit(const juce::var &command, const juce::var &previous);
   void finishSequenceEdit(const juce::String &id, juce::int64 sourceRevision, const juce::var &previous,
                           std::shared_ptr<PreparedProjectAudio> prepared);
+  void finishTrustedPlan(std::shared_ptr<AiPlanWork> work);
   void chooseProjectPackage(bool opening);
   void startProjectPackageJob(const juce::File &file, bool opening);
   void finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork> work);

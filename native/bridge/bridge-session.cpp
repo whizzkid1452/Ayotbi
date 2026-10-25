@@ -1,3 +1,4 @@
+#include "../ai-plan/ai-plan.h"
 #include "bridge-session.h"
 #include <cmath>
 #include <cstdio>
@@ -52,6 +53,7 @@ bool isValidCommand(const juce::var &command) {
     return false;
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  if (type == "project.applyAiPlan") return keys(operation, {"type", "plan"}) && validAiPlan(operation["plan"]);
   if (type.startsWith("mixer.") || type.startsWith("track.")) return validMixerOperation(operation);
   if (type == "sample.setEdits") {
     SampleEdits edits;
@@ -381,6 +383,8 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
 }
 
 Reply BridgeSession::applyCommand(const juce::var &command) {
+  if (command["operation"]["type"].toString() == "project.applyAiPlan")
+    return applyTrustedPlan(command, IntentEditSource::Ai);
   if (deviceStarting)
     return failure(409, "DEVICE_CONNECTING",
                    juce::String::fromUTF8("오디오 장치 연결이 끝난 뒤 편집해 주세요."));

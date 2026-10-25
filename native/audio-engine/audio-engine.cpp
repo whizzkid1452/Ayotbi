@@ -1,4 +1,5 @@
 #include "audio-engine.h"
+#include "../render/track-render-source.h"
 #include <cmath>
 #include "plugin-state-validation.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -351,7 +352,7 @@ bool AudioEngine::consumePluginChange() {
 
 std::unique_ptr<TrackPluginRack> AudioEngine::captureTrackRackForRender(juce::String &error) {
   auto rack = std::make_unique<TrackPluginRack>();
-  rack->prepare(48000, 256);
+  rack->prepare(48000, 256, true);
   error = rack->restore(trackRack.persistentState(), plugin ? 1 : 0);
   if (error.isNotEmpty()) return {};
   return rack;
@@ -445,18 +446,27 @@ juce::var AudioEngine::snapshot() const {
 
 OfflineRenderInput AudioEngine::captureOfflineRender() {
   OfflineRenderInput input;
-  input.samples.makeCopyOf(samples);
   input.outputGain = gain.load();
   input.bypassed = bypassed.load();
+  juce::String error;
+  std::unique_ptr<PreparedSequence> graph;
+  juce::AudioBuffer<float> preview;
+  if (sequence.enabled()) {
+    graph = prepareSequenceRenderGraph(error);
+    if (!graph) throw std::runtime_error(error.toStdString());
+  } else
+    preview.makeCopyOf(samples);
   if (plugin && !input.bypassed) {
     juce::PluginDescription description;
     plugin->fillInPluginDescription(description);
     input.pluginDescription = description;
-    // Share the processor lock with processBlock while checkpointing. Detaching
-    // the audio device would release/prepare the live effect and reset its tail.
     const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->getStateInformation(input.pluginState);
   }
+  // Capture all musical inputs before plugin construction can enter a nested message loop.
+  auto rack = captureTrackRackForRender(error);
+  if (!rack) throw std::runtime_error(error.toStdString());
+  input.source = std::make_shared<TrackRenderSource>(std::move(graph), std::move(preview), std::move(rack));
   return input;
 }
 

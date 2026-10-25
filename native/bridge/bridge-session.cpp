@@ -457,8 +457,6 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                      juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
     chooseFile(type == "plugin.choose");
   } else if (type == "project.exportWav") {
-    if (engine->isSequenceEnabled())
-      return failure(409, "SEQUENCE_EXPORT_UNAVAILABLE", juce::String::fromUTF8("패턴 WAV 출력은 아직 지원하지 않습니다. 샘플 미리듣기로 전환해 샘플 하나를 저장해 주세요."));
     if (!engine->hasPlayableContent())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
     if (chooserOpen || exportJob)
@@ -721,7 +719,7 @@ void BridgeSession::chooseExportFile() {
   chooserOpen = true;
   exportStatus = object({{"status", "choosing"}});
   chooser = std::make_unique<juce::FileChooser>(
-      juce::String::fromUTF8("편집한 샘플을 WAV로 저장"),
+      juce::String::fromUTF8("만든 소리를 WAV로 저장"),
       juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
           .getChildFile("Ayotbi-export.wav"), "*.wav");
   chooser->launchAsync(juce::FileBrowserComponent::saveMode |

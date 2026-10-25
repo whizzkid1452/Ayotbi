@@ -20,6 +20,15 @@ struct PreparedSample {
 };
 class AudioEngine final : public juce::AudioSource {
 public:
+  class ScopedBatchEdit {
+  public:
+    explicit ScopedBatchEdit(AudioEngine &engine) : engine(engine) { ++engine.mutationDepth; engine.detachDevice(); }
+    ~ScopedBatchEdit() { --engine.mutationDepth; engine.attachDevice(); }
+    ScopedBatchEdit(const ScopedBatchEdit &) = delete;
+    ScopedBatchEdit &operator=(const ScopedBatchEdit &) = delete;
+  private:
+    AudioEngine &engine;
+  };
   AudioEngine();
   ~AudioEngine() override;
   juce::String startDevice(const juce::String &outputDevice = {});
@@ -86,11 +95,7 @@ private:
   private:
     std::atomic<bool> &dirty;
   };
-  struct DeviceMutation {
-    explicit DeviceMutation(AudioEngine &engine) : engine(engine) { ++engine.mutationDepth; engine.detachDevice(); }
-    ~DeviceMutation() { --engine.mutationDepth; engine.attachDevice(); }
-    AudioEngine &engine;
-  };
+  using DeviceMutation = ScopedBatchEdit;
   int mutationDepth = 0;
   juce::String restoreNonSampleState(const juce::var &state);
   void applyPreparedSample(PreparedSample prepared);

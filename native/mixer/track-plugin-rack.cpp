@@ -1,6 +1,7 @@
 #include "track-plugin-rack.h"
 #include "../audio-engine/plugin-state-validation.h"
 #include <cmath>
+#include <limits>
 
 namespace ayotbi {
 namespace {
@@ -55,12 +56,14 @@ int TrackPluginRack::pluginCount() const {
   return count;
 }
 
-void TrackPluginRack::prepare(double rate, int maximumBlock) {
+void TrackPluginRack::prepare(double rate, int maximumBlock, bool offline) {
+  nonRealtime = offline;
   sampleRate = rate;
   blockSize = maximumBlock;
   for (auto &slot : slots)
     if (slot.plugin) {
       slot.plugin->releaseResources();
+      slot.plugin->setNonRealtime(nonRealtime);
       slot.plugin->setRateAndBufferSizeDetails(rate, maximumBlock);
       slot.plugin->prepareToPlay(rate, maximumBlock);
     }
@@ -92,6 +95,7 @@ std::unique_ptr<juce::AudioPluginInstance> TrackPluginRack::create(const juce::F
     error = juce::String::fromUTF8("스테레오 입출력 이펙트가 필요합니다.");
     return {};
   }
+  plugin->setNonRealtime(nonRealtime);
   plugin->setRateAndBufferSizeDetails(sampleRate, blockSize);
   plugin->prepareToPlay(sampleRate, blockSize);
   if (plugin->getLatencySamples() < 0 || plugin->getLatencySamples() > maximumCompensationFrames) {
@@ -199,13 +203,26 @@ bool TrackPluginRack::refreshLatency() {
 
 void TrackPluginRack::process(std::array<juce::AudioBuffer<float>, mixerTrackCount> &tracks,
                                juce::AudioBuffer<float> &output, int frames) {
+  auto latencyMask = latencyChanges();
+  if (latencyMask != 0) {
+    changed.fetch_or(latencyMask);
+    output.clear(0, frames);
+    return;
+  }
   for (int track = 0; track < mixerTrackCount; ++track) {
     auto &slot = slots[track];
     if (slot.plugin && !slot.bypassed) {
       juce::AudioBuffer<float> view(tracks[track].getArrayOfWritePointers(), 2, 0, frames);
       midi.clear();
+      const juce::ScopedLock callbackLock(slot.plugin->getCallbackLock());
       slot.plugin->processBlock(view, midi);
     }
+  }
+  latencyMask = latencyChanges();
+  if (latencyMask != 0) {
+    changed.fetch_or(latencyMask);
+    output.clear(0, frames);
+    return;
   }
   StereoMixer::TrackFrame inputs;
   for (int frame = 0; frame < frames; ++frame) {
@@ -217,10 +234,31 @@ void TrackPluginRack::process(std::array<juce::AudioBuffer<float>, mixerTrackCou
   }
 }
 
+bool TrackPluginRack::hasActivePlugins() const {
+  for (const auto &slot : slots) if (slot.plugin && !slot.bypassed) return true;
+  return false;
+}
+
+unsigned TrackPluginRack::latencyChanges() const {
+  unsigned mask = 0;
+  for (int track = 0; track < mixerTrackCount; ++track) {
+    const auto &slot = slots[track];
+    const auto reported = slot.plugin && !slot.bypassed ? slot.plugin->getLatencySamples() : 0;
+    if (reported != mixer.reportedLatency(track)) mask |= 1u << track;
+  }
+  return mask;
+}
+
+bool TrackPluginRack::latenciesMatch() const { return latencyChanges() == 0; }
+
 double TrackPluginRack::tailSeconds() const {
   double tail = 0;
   for (const auto &slot : slots)
-    if (slot.plugin && !slot.bypassed) tail = std::max(tail, slot.plugin->getTailLengthSeconds());
+    if (slot.plugin && !slot.bypassed) {
+      const auto reported = slot.plugin->getTailLengthSeconds();
+      if (!std::isfinite(reported) || reported < 0) return std::numeric_limits<double>::infinity();
+      tail = std::max(tail, reported);
+    }
   return tail;
 }
 
@@ -259,6 +297,7 @@ juce::var TrackPluginRack::persistentState() const {
     juce::var plugin;
     if (slot.plugin) {
       juce::MemoryBlock state;
+      const juce::ScopedLock callbackLock(slot.plugin->getCallbackLock());
       slot.plugin->getStateInformation(state);
       plugin = object({{"pluginPath", slot.file.getFullPathName()}, {"pluginState", state.toBase64Encoding()},
                         {"bypassed", slot.bypassed}});

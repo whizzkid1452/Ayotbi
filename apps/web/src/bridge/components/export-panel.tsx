@@ -10,6 +10,15 @@ export function ExportPanel({
   onExport: () => void;
 }) {
   const status = snapshot?.exportStatus;
+  const sequence = snapshot?.sequence;
+  const patternMode = !!sequence?.enabled;
+  const hasContent = patternMode
+    ? !!sequence &&
+      (sequence.clips.length > 0 ||
+        sequence.pads.some(
+          (pad) => pad.assetId && pad.steps.some((velocity) => velocity > 0),
+        ))
+    : !!snapshot?.sample;
   const exporting =
     status?.status === "choosing" || status?.status === "rendering";
   return (
@@ -20,26 +29,17 @@ export function ExportPanel({
           <h2 id="export-title">지금 만든 소리 저장하기</h2>
         </div>
         <button
-          disabled={
-            disabled ||
-            !!snapshot?.sequence?.enabled ||
-            !snapshot?.sample ||
-            exporting
-          }
+          disabled={disabled || !hasContent || exporting}
           onClick={onExport}
         >
           {exporting ? "저장 중…" : "WAV 내보내기"}
         </button>
       </div>
-      {snapshot?.sequence?.enabled && (
-        <p>
-          패턴 WAV 출력은 아직 지원하지 않아요. 샘플 미리듣기로 전환하면 샘플
-          하나를 저장할 수 있어요.
-        </p>
-      )}
       <p>
-        편집한 샘플 한 번과 이펙트의 잔향을 48 kHz · 24-bit 스테레오 WAV로
-        저장해요.
+        {patternMode
+          ? `현재 ${sequence?.tempoBpm ?? 120} BPM의 8마디 패턴과 트랙 믹스, 이펙트 잔향을 저장해요.`
+          : "편집한 샘플 한 번과 샘플러 트랙 믹스, 이펙트 잔향을 저장해요."}{" "}
+        48 kHz · 24-bit 스테레오 WAV로 저장돼요.
       </p>
       <p>출력 볼륨과 바이패스도 반영돼요. 소리가 바뀌면 다시 내보내 주세요.</p>
       <div role="status" aria-live="polite">

@@ -33,9 +33,10 @@ target_sources(AyotbiBridge PRIVATE
   native/sequencer/sequence-document.cpp
   native/sequencer/sequence-renderer.cpp
   native/audio-engine/audio-engine.cpp
-  native/render/offline-render.cpp
   native/mixer/stereo-mixer.cpp
-  native/mixer/track-plugin-rack.cpp)
+  native/mixer/track-plugin-rack.cpp
+  native/render/offline-render.cpp
+  native/render/track-render-source.cpp)
 target_compile_definitions(AyotbiBridge PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
@@ -46,7 +47,9 @@ enable_testing()
 
 juce_add_console_app(AyotbiRenderTests PRODUCT_NAME "Ayotbi Render Tests")
 target_sources(AyotbiRenderTests PRIVATE
-  native/render/offline-render.cpp native/render/offline-render.test.cpp)
+  native/render/offline-render.cpp native/render/offline-render.test.cpp
+  native/render/track-render-source.cpp native/mixer/stereo-mixer.cpp
+  native/mixer/track-plugin-rack.cpp native/sequencer/sequence-renderer.cpp)
 target_compile_definitions(AyotbiRenderTests PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)

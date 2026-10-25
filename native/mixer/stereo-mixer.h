@@ -19,6 +19,7 @@ public:
   void reset();
   StereoFrame processFrame(const TrackFrame &inputs, const Settings &settings);
   int latencyFrames() const { return maximumLatency; }
+  int reportedLatency(int track) const { return previousLatencies[track]; }
   int compensationFrames(int track) const { return delays[track]; }
 
 private:

@@ -2,7 +2,7 @@
 #include "stereo-mixer.h"
 #include <atomic>
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_audio_utils/juce_audio_utils.h>
+
 
 namespace ayotbi {
 bool validMixerOperation(const juce::var &operation);
@@ -12,7 +12,7 @@ class TrackPluginRack final {
 public:
   TrackPluginRack();
   ~TrackPluginRack();
-  void prepare(double rate, int blockSize);
+  void prepare(double rate, int blockSize, bool nonRealtime = false);
   juce::String load(int track, const juce::File &file, int reservedMasterSlots);
   juce::String edit(const juce::var &operation);
   void openEditor(int track);
@@ -29,6 +29,8 @@ public:
   int pluginCount() const;
   int latencyFrames() const { return mixer.latencyFrames(); }
   double tailSeconds() const;
+  bool hasActivePlugins() const;
+  bool latenciesMatch() const;
   juce::String error() const { return lastError; }
 
 private:
@@ -46,6 +48,7 @@ private:
     juce::File file;
     bool bypassed = false;
   };
+  unsigned latencyChanges() const;
   std::unique_ptr<juce::AudioPluginInstance> create(const juce::File &file, juce::String &error);
   void assign(int track, std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::File &file);
   std::array<Slot, mixerTrackCount> slots;
@@ -56,6 +59,7 @@ private:
   juce::MidiBuffer midi;
   double sampleRate = 48000;
   int blockSize = 256;
+  bool nonRealtime = false;
   juce::String lastError;
 };
 } // namespace ayotbi

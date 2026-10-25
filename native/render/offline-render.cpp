@@ -30,10 +30,17 @@ OfflineRenderJob::~OfflineRenderJob() {
 }
 
 juce::String OfflineRenderJob::prepare() {
-  if (input.samples.getNumChannels() != 2 || input.samples.getNumSamples() <= 0 ||
-      input.samples.getNumSamples() > MAX_SOURCE_FRAMES || !std::isfinite(input.outputGain) ||
+  const auto frames = input.source ? input.source->lengthFrames() : input.samples.getNumSamples();
+  if ((!input.source && input.samples.getNumChannels() != 2) || frames <= 0 ||
+      frames > MAX_SOURCE_FRAMES || !std::isfinite(input.outputGain) ||
       input.outputGain < 0 || input.outputGain > 1)
     return juce::String::fromUTF8("내보낼 스테레오 샘플과 올바른 출력 볼륨이 필요합니다.");
+  const auto sourceLatency = input.source ? input.source->latencyFrames() : 0;
+  if (sourceLatency < 0 || sourceLatency > MAX_LATENCY_FRAMES)
+    return juce::String::fromUTF8("트랙 처리 지연이 내보내기 한도 10초를 넘습니다.");
+  latency = sourceLatency;
+  double reportedTail = input.source ? input.source->tailSeconds() : 0;
+  tailTruncated = !std::isfinite(reportedTail) || reportedTail < 0;
   if (processor && !input.bypassed) {
     auto layout = processor->getBusesLayout();
     if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty())
@@ -48,16 +55,20 @@ juce::String OfflineRenderJob::prepare() {
     processor->prepareToPlay(SAMPLE_RATE, BLOCK_SIZE);
     processor->setStateInformation(input.pluginState.getData(),
                                    static_cast<int>(input.pluginState.getSize()));
-    latency = processor->getLatencySamples();
-    if (latency < 0 || latency > MAX_LATENCY_FRAMES) {
+    const auto masterLatency = processor->getLatencySamples();
+    if (masterLatency < 0 || masterLatency > MAX_LATENCY_FRAMES ||
+        sourceLatency > MAX_LATENCY_FRAMES - masterLatency) {
       processor->releaseResources();
       return juce::String::fromUTF8("플러그인의 지연 시간이 내보내기 한도 10초를 넘습니다.");
     }
-    const auto tailSeconds = processor->getTailLengthSeconds();
-    tailTruncated = !std::isfinite(tailSeconds) || tailSeconds < 0 || tailSeconds > 10.0;
-    tailFrames = tailTruncated ? MAX_TAIL_FRAMES
-                             : static_cast<int>(std::ceil(std::max(0.0, tailSeconds) * SAMPLE_RATE));
+    latency += masterLatency;
+    const auto masterTail = processor->getTailLengthSeconds();
+    tailTruncated = tailTruncated || !std::isfinite(masterTail) || masterTail < 0;
+    reportedTail += masterTail;
   }
+  tailTruncated = tailTruncated || !std::isfinite(reportedTail) || reportedTail < 0 || reportedTail > 10.0;
+  tailFrames = tailTruncated ? MAX_TAIL_FRAMES
+                           : static_cast<int>(std::ceil(std::max(0.0, reportedTail) * SAMPLE_RATE));
   prepared = true;
   return {};
 }
@@ -87,11 +98,11 @@ OfflineRenderResult OfflineRenderJob::render(const juce::File &destination) {
     return failed(juce::String::fromUTF8("24비트 WAV 쓰기를 시작하지 못했습니다."));
 
   OfflineRenderResult result;
-  const auto sourceFrames = input.samples.getNumSamples();
+  const auto sourceFrames = input.source ? input.source->lengthFrames() : input.samples.getNumSamples();
   // Some VST3 effects report a zero tail even while their delay/reverb continues.
   // Probe ten seconds on the isolated instance, retaining signal down to -80 dBFS
   // plus a 10 ms quiet margin. Report when sound remains at the hard limit.
-  const auto probeFrames = processor && !input.bypassed ? MAX_TAIL_FRAMES : 0;
+  const auto probeFrames = (processor && !input.bypassed) || (input.source && input.source->hasEffects()) ? MAX_TAIL_FRAMES : 0;
   const auto streamFrames = static_cast<juce::int64>(sourceFrames) + probeFrames + latency;
   juce::AudioBuffer<float> tail(2, probeFrames);
   tail.clear();
@@ -110,13 +121,16 @@ OfflineRenderResult OfflineRenderJob::render(const juce::File &destination) {
     block.clear();
     const auto sourceCount = static_cast<int>(std::max<juce::int64>(
         0, std::min<juce::int64>(BLOCK_SIZE, sourceFrames - cursor)));
-    if (sourceCount > 0)
+    if (input.source) {
+      const auto error = input.source->renderNext(block, BLOCK_SIZE);
+      if (error.isNotEmpty()) return failed(error);
+    } else if (sourceCount > 0)
       for (int channel = 0; channel < 2; ++channel)
         block.copyFrom(channel, 0, input.samples, channel, static_cast<int>(cursor), sourceCount);
     if (processor && !input.bypassed) {
       midi.clear();
       processor->processBlock(block, midi);
-      if (processor->getLatencySamples() != latency)
+      if (processor->getLatencySamples() != latency - (input.source ? input.source->latencyFrames() : 0))
         return failed(juce::String::fromUTF8("렌더 중 플러그인의 지연 시간이 바뀌어 중단했습니다."));
     }
     const auto offset = static_cast<int>(std::max<juce::int64>(0, latency - cursor));

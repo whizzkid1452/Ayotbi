@@ -1,6 +1,7 @@
 #pragma once
 #include "../audio-engine/audio-engine.h"
 #include "project-history.h"
+#include "../assets/asset-store.h"
 #include <map>
 #include <vector>
 
@@ -33,6 +34,7 @@ private:
   void commitNativeEdit(const juce::var &previous);
   juce::var storedDocument() const;
   juce::File directory;
+  AssetStore assets;
   juce::String token;
   double pairingExpires = 0, sessionExpires = 0;
   int attempts = 0;
@@ -40,6 +42,8 @@ private:
   std::map<juce::String, juce::var> results;
   std::map<juce::String, juce::String> commandBodies;
   ProjectHistory history;
+  juce::var serializedHistory() const;
+  bool restoreHistory(const juce::var &saved, bool legacy);
   bool restoreCheckpoint(const juce::var &target, const juce::var &previous);
   std::unique_ptr<juce::FileChooser> chooser;
   bool chooserOpen = false;

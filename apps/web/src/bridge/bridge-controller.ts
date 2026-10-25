@@ -13,6 +13,10 @@ import type {
   BridgeSessionStorage,
   StoredBridgeCommand,
 } from "./bridge-session-storage";
+import {
+  createSampleUploader,
+  type SampleUploader,
+} from "./remotes/sample-upload";
 
 export type BridgeConnectionState = {
   status:
@@ -20,6 +24,7 @@ export type BridgeConnectionState = {
   snapshot: BridgeSnapshot | null;
   pendingCommand: StoredBridgeCommand | null;
   isBusy: boolean;
+  uploadProgress: number | null;
   error: string;
 };
 
@@ -27,10 +32,12 @@ export function createBridgeController({
   remotes,
   sessionStorage,
   createCommandId = () => crypto.randomUUID(),
+  sampleUploader = createSampleUploader(),
 }: {
   remotes: BridgeRemotes;
   sessionStorage: BridgeSessionStorage;
   createCommandId?: () => string;
+  sampleUploader?: SampleUploader;
 }) {
   let session = sessionStorage.read();
   let state: BridgeConnectionState = {
@@ -38,6 +45,7 @@ export function createBridgeController({
     snapshot: null,
     pendingCommand: session.pendingCommand,
     isBusy: false,
+    uploadProgress: null,
     error: "",
   };
   const listeners = new Set<() => void>();
@@ -217,6 +225,50 @@ export function createBridgeController({
         return;
       }
       await sendCommand(command);
+    },
+    async uploadSample(file: File) {
+      if (
+        disposed ||
+        state.isBusy ||
+        state.pendingCommand ||
+        state.status !== "connected" ||
+        !state.snapshot ||
+        !session.token
+      )
+        return;
+      update({ isBusy: true, uploadProgress: 0, error: "" });
+      try {
+        const asset = await sampleUploader.upload({
+          token: session.token,
+          file,
+          onProgress: (uploadProgress) => update({ uploadProgress }),
+        });
+        // 파일 보관과 프로젝트 적용을 분리해 응답이 유실돼도 같은 명령 ID로 복구한다.
+        await refresh();
+        if (disposed || !state.snapshot) return;
+        const command = bridgeCommandSchema.parse({
+          protocolVersion: PROTOCOL_VERSION,
+          commandId: createCommandId(),
+          expectedRevision: state.snapshot.revision,
+          operation: { type: "sample.useAsset", assetId: asset.assetId },
+        });
+        try {
+          saveSession({ pendingCommand: command });
+        } catch {
+          update({
+            error:
+              "이 탭에 복구 정보를 저장할 수 없어 가져온 파일을 적용하지 않았습니다.",
+          });
+          return;
+        }
+        await sendCommand(command);
+      } catch (error) {
+        if (error instanceof BridgeRequestError && error.status !== 401)
+          update({ error: error.message });
+        else reportFailure(error);
+      } finally {
+        update({ isBusy: false, uploadProgress: null });
+      }
     },
     async retryPending() {
       if (disposed || state.isBusy || !session.pendingCommand || !session.token)

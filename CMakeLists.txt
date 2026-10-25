@@ -19,11 +19,12 @@ target_sources(AyotbiBridge PRIVATE
   native/bridge/main.cpp
   native/bridge/bridge-session.cpp
   native/bridge/bridge-http-server.cpp
+  native/assets/asset-store.cpp
   native/audio-engine/audio-engine.cpp)
 target_compile_definitions(AyotbiBridge PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
 target_link_libraries(AyotbiBridge PRIVATE
-  juce::juce_audio_utils juce::juce_audio_processors httplib::httplib
+  juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography httplib::httplib
   juce::juce_recommended_config_flags)
 enable_testing()

@@ -11,6 +11,10 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("transport.stop") }),
   z.strictObject({ type: z.literal("output.setGain"), value: normalizedValue }),
   z.strictObject({ type: z.literal("sample.choose") }),
+  z.strictObject({
+    type: z.literal("sample.useAsset"),
+    assetId: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   z.strictObject({ type: z.literal("plugin.choose") }),
   z.strictObject({ type: z.literal("plugin.openEditor") }),
   z.strictObject({

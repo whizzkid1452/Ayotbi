@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BridgeController } from "./bridge/bridge-controller";
 import { useEditorLease } from "./bridge/hooks/use-editor-lease";
 import { Waveform } from "./bridge/components/waveform";
+import { SampleImport } from "./bridge/components/sample-import";
 import { ValueControl } from "./bridge/components/value-control";
 
 const statusLabels = {
@@ -146,11 +147,19 @@ export function App({ controller }: { controller: BridgeController }) {
                 WAV 선택
               </button>
             </div>
+            <SampleImport
+              disabled={disabled}
+              progress={state.uploadProgress}
+              onImport={(file) => {
+                void controller.uploadSample(file);
+              }}
+            />
             {snapshot?.sample ? (
               <>
                 <Waveform peaks={snapshot.sample.waveform} />
                 <p className="sample-meta">
-                  48 kHz · {snapshot.sample.duration.toFixed(2)}초 · 로컬 원본
+                  48 kHz · {snapshot.sample.duration.toFixed(2)}초 · 프로젝트에
+                  보관한 원본
                 </p>
               </>
             ) : (

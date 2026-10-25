@@ -3,7 +3,7 @@
 
 namespace ayotbi {
 BridgeHttpServer::BridgeHttpServer(BridgeSession &state) : session(state) {
-  server.set_payload_max_length(16384);
+  server.set_payload_max_length(96 * 1024);
   server.set_read_timeout(3);
   server.set_write_timeout(3);
   server.set_keep_alive_max_count(10);

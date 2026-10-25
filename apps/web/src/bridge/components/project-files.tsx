@@ -26,7 +26,10 @@ export function ProjectFiles({
           <button className="subtle" disabled={disabled} onClick={onOpen}>
             백업 열기
           </button>
-          <button disabled={disabled} onClick={onSave}>
+          <button
+            disabled={disabled || !!snapshot?.recoveryRequired}
+            onClick={onSave}
+          >
             프로젝트 보관
           </button>
         </div>

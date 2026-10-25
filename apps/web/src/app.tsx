@@ -53,7 +53,7 @@ export function App({ controller }: { controller: BridgeController }) {
     projectFileStatus === "choosing" ||
     projectFileStatus === "opening" ||
     projectFileStatus === "saving";
-  const disabled =
+  const connectionDisabled =
     !hasLease ||
     projectFilesBusy ||
     state.status !== "connected" ||
@@ -61,6 +61,7 @@ export function App({ controller }: { controller: BridgeController }) {
     !!snapshot?.preparingSample ||
     !!state.pendingCommand;
 
+  const disabled = connectionDisabled || !!snapshot?.recoveryRequired;
   const globalSoundDisabled = disabled || (snapshot?.locks?.length ?? 0) > 0;
 
   useEffect(() => {
@@ -245,10 +246,20 @@ export function App({ controller }: { controller: BridgeController }) {
           뒤 다시 연결해 주세요.
         </p>
       )}
+      {snapshot?.recoveryRequired && (
+        <p className="notice" role="alert">
+          저장 상태를 확인하지 못해 편집을 멈췄어요. 저장 화면에서 정상 백업을
+          열어 복구해 주세요. 마지막 저장 파일은 보존돼요.
+        </p>
+      )}
       <div className="studio-playback">
         <div className="transport">
           <button
-            disabled={disabled || !hasPlaybackContent || !snapshot?.audioDevice}
+            disabled={
+              snapshot?.playing
+                ? connectionDisabled
+                : disabled || !hasPlaybackContent || !snapshot?.audioDevice
+            }
             onClick={() => {
               void controller.execute({
                 type: snapshot?.playing ? "transport.stop" : "transport.play",
@@ -588,7 +599,7 @@ export function App({ controller }: { controller: BridgeController }) {
           </div>
           <ProjectFiles
             snapshot={snapshot}
-            disabled={disabled}
+            disabled={connectionDisabled}
             onSave={() => {
               void controller.execute({ type: "project.savePackage" });
             }}

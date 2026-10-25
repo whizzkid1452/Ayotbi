@@ -228,6 +228,37 @@ juce::String AudioEngine::editSequence(const juce::var &operation) {
   return error;
 }
 
+IntentGuardResult AudioEngine::checkIntentOperation(const juce::var &operation, const IntentExecutionContext &context) const {
+  const auto mixer = operation["type"].toString() == "mixer.setTrack" ? snapshot()["mixer"] : juce::var();
+  return checkIntentLocks(intentLocks, intentTopology(sequence.document()), classifyIntentEffect(operation, mixer), context);
+}
+
+IntentGuardResult AudioEngine::checkIntentPluginChanges(std::uint32_t changedTrackMask) const {
+  return ayotbi::checkIntentPluginChanges(intentLocks, intentTopology(sequence.document()), changedTrackMask);
+}
+
+juce::String AudioEngine::setIntentLock(const juce::var &operation, const IntentExecutionContext &context) {
+  if (!validIntentLockOperation(operation)) return juce::String::fromUTF8("올바른 고정 변경이 필요합니다.");
+  const auto permission = checkIntentOperation(operation, context);
+  if (permission != IntentGuardResult::Allowed) return intentGuardMessage(permission);
+  const auto target = intentTargetFromVar(operation["target"]);
+  if (!intentTargetExists(intentTopology(sequence.document()), target)) return juce::String::fromUTF8("고정할 대상을 찾지 못했습니다.");
+  const auto found = std::find(intentLocks.begin(), intentLocks.end(), target);
+  if (static_cast<bool>(operation["locked"]) && found == intentLocks.end()) intentLocks.push_back(target);
+  else if (!static_cast<bool>(operation["locked"]) && found != intentLocks.end()) intentLocks.erase(found);
+  std::sort(intentLocks.begin(), intentLocks.end(), [](const auto &left, const auto &right) {
+    return left.kind == right.kind ? left.id < right.id : left.kind < right.kind;
+  });
+  if (!intentLocks.empty()) {
+    editorWindow.reset();
+    for (int track = 0; track < mixerTrackCount; ++track)
+      if (checkIntentPluginChanges(1u << track) != IntentGuardResult::Allowed) trackRack.closeEditor(track);
+    // 창 종료로 바뀐 내부 상태까지 이 고정 체크포인트에 포함한다.
+    pluginChanged.store(false);
+  }
+  return {};
+}
+
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
   if (!plugin && trackRack.pluginCount() >= 4)
     return juce::String::fromUTF8("플러그인은 트랙과 마스터를 합쳐 최대 4개까지 사용할 수 있습니다.");
@@ -391,7 +422,7 @@ juce::var AudioEngine::snapshot() const {
                           {"bypassed", bypassed.load()},
                           {"parameters", parameters}});
   }
-  return object({{"mixer", trackRack.snapshot(plugin ? 1 : 0)},
+  return object({{"locks", serializeIntentLocks(intentLocks)}, {"mixer", trackRack.snapshot(plugin ? 1 : 0)},
                  {"sequence", serializeSequence(sequence.document())},
                  {"sequenceStep", sequenceStep.load()},
                  {"playing", playing.load()},
@@ -435,7 +466,7 @@ juce::var AudioEngine::persistentState() const {
     const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->getStateInformation(state);
   }
-  return object({{"mixer", trackRack.persistentState()},
+  return object({{"locks", serializeIntentLocks(intentLocks)}, {"mixer", trackRack.persistentState()},
                  {"sequence", serializeSequence(sequence.document())},
                  {"samplePath", sampleFile.getFullPathName()},
                  {"sampleEdits", !originalSamples.empty() ? sampleEditsState(sampleEdits) : juce::var()},
@@ -566,6 +597,9 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool seq
   SequenceDocument restoredSequence;
   if (state.hasProperty("sequence") && !parseSequence(state["sequence"], restoredSequence))
     return juce::String::fromUTF8("저장한 패턴 형식이 잘못됐습니다.");
+  std::vector<IntentTarget> restoredLocks;
+  if (state.hasProperty("locks") && !parseIntentLocks(state["locks"], intentTopology(restoredSequence), restoredLocks))
+    return juce::String::fromUTF8("저장한 고정 대상이 잘못됐습니다. 원본 프로젝트를 보존해 주세요.");
   if (!sequencePrepared && juce::JSON::toString(serializeSequence(sequence.document()), true) !=
       juce::JSON::toString(serializeSequence(restoredSequence), true)) {
     const auto sequenceError = prepareSequence(restoredSequence);
@@ -599,6 +633,14 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool seq
   }
   gain.store(juce::jlimit(0.0f, 1.0f, static_cast<float>(state.getProperty("outputGain", 0.2))));
   bypassed.store(static_cast<bool>(state.getProperty("bypassed", false)));
+  if (error.isEmpty()) {
+    intentLocks = std::move(restoredLocks);
+    if (!intentLocks.empty()) {
+      editorWindow.reset();
+      for (int track = 0; track < mixerTrackCount; ++track)
+        if (checkIntentPluginChanges(1u << track) != IntentGuardResult::Allowed) trackRack.closeEditor(track);
+    }
+  }
   pluginChanged.store(false);
   return error;
 }

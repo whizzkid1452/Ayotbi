@@ -4,6 +4,7 @@ import type { BridgeController } from "./bridge/bridge-controller";
 import { useEditorLease } from "./bridge/hooks/use-editor-lease";
 import { ProjectFiles } from "./bridge/components/project-files";
 import { Waveform } from "./bridge/components/waveform";
+import { IntentLockPanel } from "./bridge/components/intent-lock-controls";
 import { PadSequencer } from "./bridge/components/pad-sequencer";
 import { SampleImport } from "./bridge/components/sample-import";
 import { ValueControl } from "./bridge/components/value-control";
@@ -48,6 +49,8 @@ export function App({ controller }: { controller: BridgeController }) {
     state.isBusy ||
     !!snapshot?.preparingSample ||
     !!state.pendingCommand;
+
+  const globalSoundDisabled = disabled || (snapshot?.locks?.length ?? 0) > 0;
 
   useEffect(() => {
     if (!hasLease) return;
@@ -238,7 +241,7 @@ export function App({ controller }: { controller: BridgeController }) {
             <ValueControl
               label="출력 볼륨"
               value={snapshot?.outputGain ?? 0.2}
-              disabled={disabled}
+              disabled={globalSoundDisabled}
               onApply={(value) => {
                 void controller.execute({ type: "output.setGain", value });
               }}
@@ -361,9 +364,14 @@ export function App({ controller }: { controller: BridgeController }) {
               )}
             </section>
           )}
+          {snapshot?.locks && (
+            <IntentLockPanel locks={snapshot.locks} sequence={snapshot.sequence} disabled={disabled}
+              onExecute={(operation) => { void controller.execute(operation); }} />
+          )}
           {snapshot?.sequence && (
             <PadSequencer
               sequence={snapshot.sequence}
+              locks={snapshot.locks}
               currentStep={snapshot.sequenceStep ?? 0}
               currentAsset={
                 snapshot.sample?.assetId && snapshot.sample.edits

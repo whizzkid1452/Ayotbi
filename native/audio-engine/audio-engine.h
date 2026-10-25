@@ -8,6 +8,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "../sequencer/sequence-document.h"
+#include "../intent-locks/intent-lock-protocol.h"
 #include <functional>
 #include <map>
 
@@ -56,6 +57,9 @@ public:
   bool needsSequencePreparation(const juce::var &state) const;
   juce::var sequenceEditState(const juce::var &operation, juce::String &error) const;
   void applyPreparedSequence(std::unique_ptr<PreparedSequence> graph);
+  IntentGuardResult checkIntentOperation(const juce::var &operation, const IntentExecutionContext &context) const;
+  IntentGuardResult checkIntentPluginChanges(std::uint32_t changedTrackMask) const;
+  juce::String setIntentLock(const juce::var &operation, const IntentExecutionContext &context);
   void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
   void releaseResources() override;
   void getNextAudioBlock(const juce::AudioSourceChannelInfo &block) override;
@@ -140,6 +144,7 @@ private:
   std::map<std::string, std::weak_ptr<const SequenceSample>> sequenceSamples;
   std::atomic<bool> sequenceReset{false};
   std::atomic<int> sequenceStep{0};
+  std::vector<IntentTarget> intentLocks;
 };
 bool readSampleEdits(const juce::var &value, SampleEdits &edits);
 juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> properties);

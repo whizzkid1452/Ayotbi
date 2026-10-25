@@ -1,3 +1,4 @@
+import { ProjectDocumentPanel } from "./bridge/components/project-document-panel";
 import "./studio.css";
 import {
   StudioNavigation,
@@ -621,6 +622,14 @@ export function App({ controller }: { controller: BridgeController }) {
               담겨요.
             </p>
           </div>
+          <ProjectDocumentPanel
+            snapshot={snapshot}
+            disabled={disabled}
+            openDisabled={connectionDisabled}
+            onOperation={(operation) => {
+              void controller.execute(operation);
+            }}
+          />
           <ProjectFiles
             snapshot={snapshot}
             disabled={connectionDisabled}

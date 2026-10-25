@@ -58,8 +58,7 @@ export function ProjectFiles({
         {status?.status === "succeeded" && (
           <p>
             {status.fileName}{" "}
-            {status.action === "save" ? "보관 완료" : "열기 완료"} · 리비전{" "}
-            {status.sourceRevision}
+            {status.action === "save" ? "보관 완료" : "열기 완료"}
             {status.action === "open" &&
               " · 이전 프로젝트도 별도 백업으로 남겨뒀어요."}
           </p>

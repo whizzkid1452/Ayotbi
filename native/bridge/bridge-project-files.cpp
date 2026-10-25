@@ -7,6 +7,7 @@ namespace ayotbi {
 struct ProjectPackageWork {
   PreparedProjectPackage package;
   PreparedSample sample, previousSample;
+  std::unique_ptr<PreparedSequence> sequence, previousSequence;
   juce::String error, fileName;
   bool installed = false;
   ~ProjectPackageWork() {
@@ -15,6 +16,15 @@ struct ProjectPackageWork {
   }
 };
 namespace {
+AudioEngine::AssetResolver packageResolver(const juce::File &folder) {
+  return [folder](const juce::String &id, juce::String &error) {
+    if (id.length() != 64 || !id.containsOnly("0123456789abcdef")) {
+      error = juce::String::fromUTF8("원본 식별자가 잘못됐습니다.");
+      return juce::File();
+    }
+    return folder.getChildFile("blobs/" + id + ".wav");
+  };
+}
 juce::Result saveDocument(const juce::File &file, const juce::var &document) {
   if (!file.replaceWithText(juce::JSON::toString(document, true)))
     return juce::Result::fail(juce::String::fromUTF8("복구 문서를 저장하지 못했습니다."));
@@ -66,13 +76,15 @@ void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening)
     packageWorker.join();
   packageCancelled = std::make_shared<std::atomic<bool>>(false);
   engine->closeEditor();
+  for (int track = 0; track < mixerTrackCount; ++track) engine->closeTrackEditor(track);
   pollPluginChanges();
   const auto previous = engine->persistentState();
   const auto document = storedDocument();
   const auto sourceRevision = revision;
+  const auto cache = engine->sequenceCacheSnapshot();
   projectFilesStatus = object({{"status", opening ? "opening" : "saving"}, {"action", opening ? "open" : "save"}});
   packageWorker = std::thread([this, active = alive, cancelled = packageCancelled, file, opening,
-                                directory = directory, document, previous, sourceRevision] {
+                                directory = directory, document, previous, sourceRevision, cache] {
     auto work = std::make_shared<ProjectPackageWork>();
     work->fileName = file.getFileName();
     try {
@@ -83,11 +95,15 @@ void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening)
           const auto state = ProjectPackage::resolveEngineState(work->package.document["engine"],
               work->package.document["sampleAssetId"].toString(), work->package.stagingDirectory);
           work->sample = AudioEngine::prepareSampleState(state);
-          if (work->sample.error.isNotEmpty()) work->error = work->sample.error;
-          else {
+          work->error = work->sample.error;
+          if (work->error.isEmpty())
+            work->sequence = AudioEngine::prepareSequenceState(state, packageResolver(work->package.stagingDirectory), work->error, cache);
+          if (work->error.isEmpty()) {
             work->previousSample = AudioEngine::prepareSampleState(previous);
             work->error = work->previousSample.error;
           }
+          if (work->error.isEmpty())
+            work->previousSequence = AudioEngine::prepareSequenceState(previous, packageResolver(directory), work->error, cache);
         }
       } else {
         const auto result = ProjectPackage::write(file, directory, document, cancelled.get());
@@ -123,6 +139,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
   const auto previousProjectId = projectId;
   const auto previousWritable = storageWritable;
   const auto wasPlaying = engine->isPlaying();
+  AudioEngine::ScopedBatchEdit batch(*engine);
   auto imported = work->package.document.clone();
   const auto nextProjectId = "bridge-" + juce::Uuid().toString();
   const auto target = ProjectPackage::resolveEngineState(imported["engine"], imported["sampleAssetId"].toString(), directory);
@@ -173,7 +190,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
       engine->setPlaying(false);
       work->sample.file = target["samplePath"].toString().isEmpty() ? juce::File() : juce::File(target["samplePath"].toString());
       try {
-        error = engine->restorePreparedState(target, std::move(work->sample));
+        error = engine->restorePreparedState(target, std::move(work->sample), std::move(work->sequence));
       } catch (...) {
         error = juce::String::fromUTF8("프로젝트 적용 중 오류가 발생했습니다.");
       }
@@ -192,7 +209,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
     work->previousSample.file = previous["samplePath"].toString().isEmpty() ? juce::File() : juce::File(previous["samplePath"].toString());
     juce::String restoredEngine;
     try {
-      restoredEngine = engine->restorePreparedState(previous, std::move(work->previousSample));
+      restoredEngine = engine->restorePreparedState(previous, std::move(work->previousSample), std::move(work->previousSequence));
     } catch (...) {
       restoredEngine = juce::String::fromUTF8("이전 엔진 복원에 실패했습니다.");
     }

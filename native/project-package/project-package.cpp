@@ -75,7 +75,7 @@ bool installedPlugin(const juce::String &path) {
   return false;
 }
 bool edits(const juce::var &value) {
-  if (value.isVoid())
+  if (value.isVoid() || value.isUndefined())
     return true;
   if (!keys(value, {"startFrame", "endFrame", "gain", "reversed", "pitchSemitones",
                      "timeStretch", "fadeInFrames", "fadeOutFrames"}) ||
@@ -98,7 +98,8 @@ bool sequence(const juce::var &value) {
       !value["clips"].isArray() || value["clips"].size() > 128)
     return false;
   for (const auto &pad : *value["pads"].getArray()) {
-    if (!keys(pad, {"assetId", "steps"}) || !assetReference(pad["assetId"]) ||
+    if (!keys(pad, {"assetId", "steps"}, {"edits"}) || !assetReference(pad["assetId"]) ||
+        !edits(pad["edits"]) || (pad["assetId"].toString().isEmpty() && !pad["edits"].isVoid() && !pad["edits"].isUndefined()) ||
         !pad["steps"].isArray() || pad["steps"].size() != 128)
       return false;
     for (const auto &step : *pad["steps"].getArray())
@@ -108,7 +109,8 @@ bool sequence(const juce::var &value) {
   std::set<juce::String> clipIds;
   for (const auto &clip : *value["clips"].getArray()) {
     const auto id = clip["clipId"].toString();
-    if (!keys(clip, {"clipId", "assetId", "trackIndex", "startTick", "lengthTicks"}) ||
+    if (!keys(clip, {"clipId", "assetId", "trackIndex", "startTick", "lengthTicks"}, {"edits"}) ||
+        !edits(clip["edits"]) ||
         !clip["clipId"].isString() || id.isEmpty() || id.length() > 128 ||
         !id.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") ||
         !clipIds.insert(id).second || !clip["assetId"].isString() || !hash(clip["assetId"].toString()) ||
@@ -553,11 +555,17 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
     if (metadataResult.failed())
       return metadataResult;
   }
-  const auto validRegion = [&lengths](const juce::var &state, const juce::String &assetId) {
-    if (!state.hasProperty("sampleEdits") || state["sampleEdits"].isVoid())
-      return true;
-    return assetId.isNotEmpty() && lengths.contains(assetId) &&
-           static_cast<juce::int64>(state["sampleEdits"]["endFrame"]) <= lengths.at(assetId);
+  const auto validEdits = [&lengths](const juce::var &value, const juce::String &assetId) {
+    return value.isVoid() || value.isUndefined() || (assetId.isNotEmpty() && lengths.contains(assetId) &&
+           static_cast<juce::int64>(value["endFrame"]) <= lengths.at(assetId));
+  };
+  const auto validRegion = [&validEdits](const juce::var &state, const juce::String &assetId) {
+    if (!validEdits(state["sampleEdits"], assetId)) return false;
+    if (state["sequence"].isObject())
+      for (const auto &group : {"pads", "clips"})
+        for (const auto &region : *state["sequence"][group].getArray())
+          if (!validEdits(region["edits"], region["assetId"].toString())) return false;
+    return true;
   };
   if (!validRegion(document["engine"], document["sampleAssetId"].toString()))
     return fail(juce::String::fromUTF8("샘플 편집 범위가 원본 길이를 넘습니다."));

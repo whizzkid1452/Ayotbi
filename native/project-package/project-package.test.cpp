@@ -99,6 +99,31 @@ void tests(const juce::File &folder) {
   juce::ZipFile zip(package);
   require(zip.getNumEntries() == 3 && zip.getIndexOfFileName("pairing.json") < 0, "only manifest project and referenced blob exported");
   {
+    const auto edited = folder.getChildFile("edited-active");
+    edited.createDirectory();
+    const auto editedId = makeAsset(edited);
+    auto editedDocument = document(editedId);
+    const auto region = object({{"startFrame", 2}, {"endFrame", 40}, {"gain", 0.5},
+      {"reversed", true}, {"pitchSemitones", 7.0}, {"timeStretch", 1.5},
+      {"fadeInFrames", 2}, {"fadeOutFrames", 3}});
+    auto &state = editedDocument["engine"];
+    state["sequence"]["pads"].getArray()->getReference(0).getDynamicObject()->setProperty("edits", region);
+    state["sequence"]["clips"].getArray()->getReference(0).getDynamicObject()->setProperty("edits", region);
+    editedDocument["history"]["undo"].getArray()->getReference(0).getDynamicObject()->setProperty("sequence", state["sequence"].clone());
+    const auto file = folder.getChildFile("edited.ayotbi");
+    require(ayotbi::ProjectPackage::write(file, edited, editedDocument).wasOk(), "write independent edited pad and clip regions");
+    ayotbi::PreparedProjectPackage prepared;
+    require(ayotbi::ProjectPackage::prepare(file, folder, prepared).wasOk(), "reopen edited region backup");
+    require(prepared.document["engine"]["sequence"]["pads"][0]["edits"]["pitchSemitones"] == juce::var(7.0) &&
+      prepared.document["history"]["undo"][0]["sequence"]["clips"][0]["edits"]["reversed"] == juce::var(true),
+      "current and history region edits preserved");
+    prepared.stagingDirectory.deleteRecursively();
+    const auto before = juce::SHA256(file).toHexString();
+    state["sequence"]["pads"].getArray()->getReference(0)["edits"].getDynamicObject()->setProperty("endFrame", 49);
+    require(ayotbi::ProjectPackage::write(file, edited, editedDocument).failed() && juce::SHA256(file).toHexString() == before,
+      "edited region beyond actual source rejected and existing package preserved");
+  }
+  {
     const auto other = folder.getChildFile("other");
     other.createDirectory();
     require(active.deleteRecursively(), "remove original project folder");

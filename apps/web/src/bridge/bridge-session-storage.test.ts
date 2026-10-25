@@ -37,7 +37,7 @@ describe("브라우저 복구 정보 보존", () => {
     );
   });
 
-  test.each([1, 2] as const)(
+  test.each([1, 2, 3] as const)(
     "이전 protocol%s의 지원 종료 operation과 추가 원문을 그대로 읽는다",
     (version) => {
       const pendingCommand = {

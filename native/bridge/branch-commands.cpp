@@ -92,6 +92,8 @@ Reply BridgeSession::applyBranchCommand(const juce::var &command) {
       if (!branchComparison->ready()) return failure(409, "CANDIDATE_NOT_READY", juce::String::fromUTF8("준비된 후보를 선택해 주세요."));
       if (projectId != branchComparison->projectId || revision != branchComparison->baselineRevision)
         return failure(409, "REVISION_CONFLICT", juce::String::fromUTF8("후보를 만든 뒤 프로젝트가 바뀌었습니다. 최신 상태에서 다시 만들어 주세요."));
+      if (storedDocument()["projectProvenance"]["candidateRecipes"].size() >= 4096)
+        return failure(409, "RECIPE_LIMIT", "Candidate provenance has reached its storage limit");
       const auto recipe = branchComparison->recipe();
       for (const auto &key : {"recipeVersion", "seed", "padIndex", "startBar", "barCount", "projectId", "baselineRevision"})
         if (operation["recipe"][key] != recipe[key]) return failure(409, "CANDIDATE_RECIPE_MISMATCH", juce::String::fromUTF8("후보의 재현 정보가 다릅니다. 준비한 후보를 다시 선택해 주세요."));

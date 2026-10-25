@@ -1,4 +1,5 @@
 #include "command-ledger.h"
+#include "../project-format/project-provenance.h"
 #include <cmath>
 #include <set>
 
@@ -31,13 +32,13 @@ bool storedBody(const juce::String &text, const juce::String &id, juce::int64 re
   if (!integer(value["protocolVersion"], bridgeProtocolVersion)) return false;
   const auto version = static_cast<int>(value["protocolVersion"]);
   if (version < 1 || !keys(value, {"protocolVersion", "commandId", "expectedRevision", "operation"},
-                          version == bridgeProtocolVersion ? std::initializer_list<juce::String>{"projectId"}
+                          version >= 3 ? std::initializer_list<juce::String>{"projectId"}
                                                            : std::initializer_list<juce::String>{}) ||
       !identifier(value["commandId"]) || value["commandId"].toString() != id ||
       !integer(value["expectedRevision"], static_cast<double>(revision)) ||
       !value["operation"].isObject() || !identifier(value["operation"]["type"])) return false;
   // 이전 프로젝트의 완료 기록도 보관하므로 현재 프로젝트와의 일치는 POST 경계에서 검사한다.
-  return version != bridgeProtocolVersion || validBridgeProjectId(value["projectId"]);
+  return version < 3 || validBridgeProjectId(value["projectId"]);
 }
 } // namespace
 
@@ -100,7 +101,8 @@ bool validStoredCommandLedger(const juce::var &records, juce::int64 revision, si
 
 bool validStoredProjectEnvelope(const juce::var &document) {
   if (!keys(document, {"storageVersion", "revision", "engine", "commands"},
-             {"sampleAssetId", "history", "projectId"}) ||
+             {"sampleAssetId", "history", "projectId", "projectProvenance"}) ||
+      (document.hasProperty("projectProvenance") && !validProjectProvenance(document["projectProvenance"])) ||
       !integer(document["storageVersion"], 2) || static_cast<int>(document["storageVersion"]) < 1 ||
       !integer(document["revision"], 9007199254740991.0) || !document["engine"].isObject() ||
       (document.hasProperty("projectId") && !validBridgeProjectId(document["projectId"]))) return false;

@@ -132,7 +132,7 @@ describe("웹 브리지 제어와 복구", () => {
     expect(controller.getSnapshot().pendingCommand).toBeNull();
   });
 
-  test.each([1, 2] as const)(
+  test.each([1, 2, 3] as const)(
     "이전 v%s의 원문을 보존하고 현재 버전으로 재전송하지 않는다",
     async (version) => {
       const fixture = createFixture();
@@ -405,6 +405,17 @@ describe("웹 브리지 제어와 복구", () => {
     await controller.execute({ type: "output.setGain", value: 0.5 });
     expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
     expect(controller.getSnapshot().error).toContain("복구");
+  });
+
+  test("읽기 전용에서도 명시적인 프로젝트 v2 열기만 복구 경로로 허용한다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({ ...initialSnapshot, recoveryRequired: true });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "project.exportDocument" });
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    await controller.execute({ type: "project.importDocument" });
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledOnce();
   });
 
   test("세션 만료와 버전 불일치를 편집 가능한 연결로 표시하지 않는다", async () => {

@@ -419,7 +419,8 @@ export function createBridgeController({
         return;
       if (
         state.snapshot.recoveryRequired &&
-        operation.type !== "project.openPackage"
+        operation.type !== "project.openPackage" &&
+        operation.type !== "project.importDocument"
       ) {
         update({
           error:

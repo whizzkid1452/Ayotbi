@@ -1,6 +1,6 @@
 # 로컬 프로젝트 문서 v2
 
-`ayotbi.project` v2는 브리지의 실제 편집 상태를 원본과 함께 다른 폴더로 옮기는 명시적인 새 형식이다. [v1 계약](MVP_PROJECT_CONTRACT.md)과 v1 validator는 변경하지 않는다. 연결 프로토콜 3, 브리지의 개인 저장 `storageVersion: 2`, 문서 `schemaVersion: 2`는 별개다.
+`ayotbi.project` v2는 브리지의 실제 편집 상태를 원본과 함께 다른 폴더로 옮기는 명시적인 새 형식이다. [v1 계약](MVP_PROJECT_CONTRACT.md)과 v1 validator는 변경하지 않는다. 연결 프로토콜 4, 브리지의 개인 저장 `storageVersion: 2`, 문서 `schemaVersion: 2`는 별개다.
 
 ## v1에서 추가된 상태
 

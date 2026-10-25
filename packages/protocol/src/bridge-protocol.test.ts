@@ -8,7 +8,7 @@ import {
 } from "./bridge-protocol";
 
 const command = {
-  protocolVersion: 3,
+  protocolVersion: 4,
   projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   commandId: "gain-1",
   expectedRevision: 3,
@@ -23,6 +23,7 @@ describe("브리지 편집 계약", () => {
   test.each([
     { protocolVersion: 1 },
     { protocolVersion: 2 },
+    { protocolVersion: 3 },
     { projectId: undefined },
     { projectId: "other-project" },
     { projectId: "bridge-../private" },
@@ -51,9 +52,47 @@ describe("브리지 편집 계약", () => {
     ).toBe(false);
   });
 
+  test.each(["project.exportDocument", "project.importDocument"])(
+    "문서 v2 작업은 네이티브 선택기만 사용한다: %s",
+    (type) => {
+      expect(
+        bridgeCommandSchema.safeParse({ ...command, operation: { type } })
+          .success,
+      ).toBe(true);
+      expect(
+        bridgeCommandSchema.safeParse({
+          ...command,
+          operation: { type, path: "/private/project.ayotbi2" },
+        }).success,
+      ).toBe(false);
+    },
+  );
+  test("자산 권리 입력이 확인 완료 플래그나 파일 경로 권한을 추가할 수 없다", () => {
+    const operation = {
+      type: "asset.setMetadata",
+      assetId: "a".repeat(64),
+      metadata: {
+        sourceBpm: null,
+        rights: { basis: "unknown", reference: "" },
+      },
+    };
+    expect(
+      bridgeCommandSchema.safeParse({ ...command, operation }).success,
+    ).toBe(true);
+    expect(
+      bridgeCommandSchema.safeParse({
+        ...command,
+        operation: {
+          ...operation,
+          metadata: { ...operation.metadata, approved: true },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   test("웹 스냅샷에는 로컬 경로와 플러그인 바이너리를 노출하지 않는다", () => {
     const snapshot = {
-      protocolVersion: 3,
+      protocolVersion: 4,
       projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       revision: 0,
       playing: false,

@@ -1,6 +1,7 @@
 #include "../plugin-host/host-events.h"
 #include "../ai-plan/ai-plan.h"
 #include "bridge-session.h"
+#include "../assets/asset-metadata.h"
 #include <cmath>
 #include <cstdio>
 #include <fcntl.h>
@@ -73,6 +74,8 @@ bool isValidCommand(const juce::var &command) {
   if (type.startsWith("sequence.")) return validSequenceOperation(operation);
   if (type == "output.setGain")
     return keys(operation, {"type", "value"}) && normalized(operation["value"]);
+  if (type == "asset.setMetadata")
+    return keys(operation, {"type", "assetId", "metadata"}) && operation["assetId"].isString() && operation["assetId"].toString().length() == 64 && operation["assetId"].toString().containsOnly("0123456789abcdef") && validAssetMetadataValue(operation["metadata"]);
   if (type == "sample.useAsset")
     return keys(operation, {"type", "assetId"}) && operation["assetId"].isString() &&
            operation["assetId"].toString().length() == 64 &&
@@ -86,7 +89,7 @@ bool isValidCommand(const juce::var &command) {
          (type == "transport.play" || type == "transport.stop" || type == "sample.choose" ||
           type == "plugin.choose" || type == "plugin.openEditor" || type == "plugin.remove" || type == "project.undo" ||
           type == "project.redo" || type == "project.exportWav" ||
-          type == "project.savePackage" || type == "project.openPackage");
+          type == "project.savePackage" || type == "project.openPackage" || type == "project.exportDocument" || type == "project.importDocument");
 }
 
 BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
@@ -128,6 +131,10 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
       if (saved.hasProperty("history") && !restoreHistory(saved["history"], static_cast<int>(saved["storageVersion"]) == 1)) {
         storageWritable = false;
         lastError = juce::String::fromUTF8("편집 이력이 잘못됐습니다. 원본 저장 파일을 보존했습니다.");
+      }
+      if (saved.hasProperty("projectProvenance")) {
+        if (!validProjectProvenance(saved["projectProvenance"])) { storageWritable = false; lastError = "Project provenance is invalid"; }
+        else projectProvenance = saved["projectProvenance"];
       }
       revision = static_cast<juce::int64>(saved["revision"]);
       if (validBridgeProjectId(saved["projectId"]))
@@ -250,6 +257,8 @@ juce::var BridgeSession::snapshot() const {
   }
   data->setProperty("protocolVersion", protocolVersion);
   data->setProperty("projectId", projectId);
+  data->setProperty("assetMetadata", assets.metadataSnapshot());
+  data->setProperty("projectFilesKind", projectFilesKind);
   data->setProperty("projectFilesStatus", projectFilesStatus);
   data->setProperty("revision", revision);
   data->setProperty("canUndo", history.canUndo());
@@ -270,6 +279,17 @@ juce::var BridgeSession::storedDocument(const juce::var &engineState) const {
   juce::Array<juce::var> commands;
   for (const auto &[id, result] : results)
     commands.add(object({{"body", commandBodies.at(id)}, {"result", result}}));
+  auto provenance = projectProvenance.clone();
+  auto *recipes = provenance.getDynamicObject()->getProperty("candidateRecipes").getArray();
+  std::set<juce::String> recorded;
+  for (const auto &entry : *recipes) recorded.insert(entry["commandId"].toString());
+  for (const auto &entry : commands) {
+    const auto command = juce::JSON::parse(entry["body"].toString());
+    const auto op = command["operation"];
+    if (op["type"].toString() == "branch.select" && entry["result"]["status"].toString() == "applied" &&
+        recorded.insert(command["commandId"].toString()).second)
+      recipes->add(object({{"commandId", command["commandId"]}, {"candidateId", op["candidateId"]}, {"recipe", op["recipe"]}}));
+  }
   auto state = engineState.isObject() ? engineState.clone() : engine->persistentState();
   const auto samplePath = state["samplePath"].toString();
   const auto assetId = samplePath.isEmpty() ? juce::String() : juce::File(samplePath).getFileNameWithoutExtension();
@@ -280,6 +300,7 @@ juce::var BridgeSession::storedDocument(const juce::var &engineState) const {
 {"sampleAssetId", assetId},
                  {"engine", state},
                  {"history", serializedHistory()},
+                 {"projectProvenance", provenance},
                  {"commands", commands}});
 }
 
@@ -453,7 +474,7 @@ std::optional<Reply> BridgeSession::checkCommandContext(const juce::var &command
   if (deviceStarting)
     return failure(409, "DEVICE_CONNECTING", juce::String::fromUTF8("오디오 장치 연결이 끝난 뒤 편집해 주세요."));
   const auto type = command["operation"]["type"].toString();
-  if (!storageWritable && type != "project.openPackage") {
+  if (!storageWritable && type != "project.openPackage" && type != "project.importDocument") {
     if (type == "transport.stop") {
       engine->setPlaying(false);
       // 읽기 전용에서는 새 기록도 쓰지 않는다. 정지는 같은 소리를 다시 실행하지 않는다.
@@ -488,11 +509,11 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     engine->setPlaying(false);
     return {200, object({{"commandId", id}, {"status", "applied"}, {"revision", revision}})};
   }
-  const auto permitsHostRepair = type == "transport.stop" || type == "plugin.remove" || type == "plugin.choose" || type == "track.removePlugin" || type == "track.choosePlugin" || type == "project.openPackage" || type == "project.undo" || type == "branch.cancel" || type == "branch.stopPreview";
+  const auto permitsHostRepair = type == "transport.stop" || type == "plugin.remove" || type == "plugin.choose" || type == "track.removePlugin" || type == "track.choosePlugin" || type == "project.openPackage" || type == "project.importDocument" || type == "project.undo" || type == "branch.cancel" || type == "branch.stopPreview";
   if (engine->hostFailed() && !permitsHostRepair)
     return failure(409, "PLUGIN_HOST_FAILED", juce::String::fromUTF8("플러그인 호스트가 응답하지 않습니다. 플러그인을 제거한 뒤 다시 선택해 주세요."));
   if (type.startsWith("branch.")) return applyBranchCommand(command);
-  const IntentExecutionContext directContext{IntentEditSource::Direct, true, 1, type == "project.openPackage"};
+  const IntentExecutionContext directContext{IntentEditSource::Direct, true, 1, (type == "project.openPackage" || type == "project.importDocument")};
   const auto permission = engine->checkIntentOperation(operation, directContext);
   if (permission != IntentGuardResult::Allowed)
     return failure(409, permission == IntentGuardResult::Locked ? "LOCKED" :
@@ -513,17 +534,33 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   }
   if (projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy)
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
-  if (type == "project.savePackage" || type == "project.openPackage") {
+  if (type == "project.savePackage" || type == "project.openPackage" || type == "project.exportDocument" || type == "project.importDocument") {
     if (exportJob)
       return failure(409, "JOB_RUNNING", juce::String::fromUTF8("WAV 저장이 끝난 뒤 프로젝트 백업을 처리해 주세요."));
     if (chooserOpen)
       return failure(409, "CHOOSER_OPEN", juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
-    chooseProjectPackage(type == "project.openPackage");
+    chooseProjectPackage(type == "project.openPackage" || type == "project.importDocument", type == "project.exportDocument" || type == "project.importDocument");
     auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
     results[id] = result;
     commandBodies[id] = body;
-    if (storageWritable && !persist())
+    if (storageWritable && !engine->hostFailed() && !persist())
       return failure(507, "SAVE_FAILED", juce::String::fromUTF8("파일 선택은 시작했지만 명령 기록을 저장하지 못했습니다."));
+    return {200, result};
+  }
+  if (type == "asset.setMetadata") {
+    const auto assetId = operation["assetId"].toString();
+    const auto previousMetadata = assets.metadataFor(assetId);
+    auto saved = assets.setMetadata(assetId, operation["metadata"]);
+    if (saved.failed()) return failure(422, "ASSET_METADATA_REJECTED", saved.getErrorMessage());
+    const auto previousRevision = revision;
+    ++revision;
+    auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
+    results[id] = result; commandBodies[id] = body;
+    if (!persist()) {
+      const auto restored = assets.setMetadata(assetId, previousMetadata);
+      revision = previousRevision; results.erase(id); commandBodies.erase(id);
+      return failure(507, "SAVE_FAILED", restored.wasOk() ? "Asset metadata save failed; previous metadata restored" : "Asset metadata rollback could not be verified");
+    }
     return {200, result};
   }
   if (type == "sample.setEdits")

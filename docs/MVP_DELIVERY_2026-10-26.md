@@ -58,7 +58,7 @@ PR 21-26 및 main의 PR 19·20 이후 push 검사는 GitHub 결제·사용 한�
 
 - **네이티브 회귀:** 원본·편집·실제 출력 PCM, 이력·재시작, 후보 선택과 잠금, 파일 손상·누락 자산·저장 실패·강제 종료·응답 유실, 문서 v2 변환·제품 참조·권리 정보 검사.
 - **실제 설치 제품:** UADx LA-2A Tube Compressor와 ValhallaSupermassive에서 분리한 인스턴스·실제 파라미터·상태·고유 창·오디오 변화·crash/hang을 확인했다. Valhalla 4개 랙과 분리 WAV도 확인했다. Silver·kHs Gain의 이 환경에서 확인하지 못한 효과를 지원 성공으로 합산하지 않는다.
-- **실제 화면:** 샘플 편집·패턴·믹서·백업·편집 소리 WAV 연결을 확인했다. host UI 검사에서는 UAD worker SIGKILL 뒤 브리지 유지·저장 바이트 보존과 명시적 제거·Undo 복원을 확인했다. 이 host UI 기록은 오디오 장치를 끈 조건이다.
+- **실제 화면:** 샘플 편집·패턴·믹서·백업·편집 소리 WAV 연결을 확인했다. 최종 Chrome에서 `.ayotbi2` 저장·열기를 수행해 19개 항목과 project/history schema 2, 원본 BPM 150·직접 생성 권리 근거의 저장·복원을 확인했다. 열기 뒤 새 프로젝트 ID와 r34→r35 증가, 비교 기준 엔진 상태 일치와 before-open 폴더 보존을 확인했다. host UI 검사에서는 UAD worker SIGKILL 뒤 브리지 유지·저장 바이트 보존과 명시적 제거·Undo 복원을 확인했다. 이 host UI 기록은 오디오 장치를 끈 조건이다.
 - **정지 검사:** 실제 Mac mini 장치를 켜고 60초 샘플의 pitch +12·길이 200% 준비 중 정지 버튼 접근·클릭과 기존 편집 ID/별도 정지 기록 보존을 확인했다. 출력 gain 0 조건이므로 청취 검사가 아니다. 최종 프로토콜 4 UI의 `playing: false` 확인은 별도 재검증 항목으로 남긴다.
 - **기존 직접 청취:** 2026-10-25 HTTPS 웹에서 Mac mini Speakers 출력과 UAD 적용 소리를 사용자가 확인했다. 당시 버전의 확인이며 최신 워커·문서 v2의 장시간 실장치 품질 검사를 대신하지 않는다.
 
@@ -90,7 +90,7 @@ pnpm dev
 
 Chrome의 `http://localhost:5173`에서 앱의 연결 코드를 입력한다. 코드는 화면·로그·Git에 보관하지 않는다. API 키 없이 검증하는 기본 AI 평가는 `pnpm eval:ai`다. 실제 호출은 이 전달 절차에 포함하지 않는다.
 
-개발 프리뷰는 깨끗한 최종 소스에서 `pnpm package:preview`로 앱·웹·워커를 함께 만든다. 생성 ZIP을 `python3 scripts/package-dev-preview.py --verify <ZIP 경로>`로 다시 확인한다. 해시·실행 권한·helper·라이선스를 확인하더라도 Apple 서명·공증과 일반 사용자 설치 완료를 뜻하지 않는다. 최종 통합 ZIP의 실제 생성·검수는 아직 완료로 집계하지 않는다. [패키징 절차](DEVELOPMENT_PREVIEW.md)를 따른다.
+개발 프리뷰는 깨끗한 최종 소스에서 `pnpm package:preview`로 앱·웹·워커를 함께 만든다. 생성 ZIP을 `python3 scripts/package-dev-preview.py --verify <ZIP 경로>`로 다시 확인한다. 해시·실행 권한·helper·라이선스를 확인하더라도 Apple 서명·공증과 일반 사용자 설치 완료를 뜻하지 않는다. 최종 f7 소스의 첫 Release ZIP은 생성했으며 CRC·SHA-256·arm64 helper 0755·웹 프로토콜 4·민감 파일 미포함을 확인했다. 다만 manifest의 최소 macOS가 null인 반면 실제 Mach-O의 최소 버전은 15.0이어서 메타데이터 수정과 최종 파일 재생성이 남아 있다. 서명·공증은 없다. 수정된 최종 파일의 전달 완료로 집계하지 않는다. [패키징 절차](DEVELOPMENT_PREVIEW.md)를 따른다.
 
 ## 수동 확인 순서
 

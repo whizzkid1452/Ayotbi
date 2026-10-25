@@ -365,8 +365,14 @@ export function App({ controller }: { controller: BridgeController }) {
             </section>
           )}
           {snapshot?.locks && (
-            <IntentLockPanel locks={snapshot.locks} sequence={snapshot.sequence} disabled={disabled}
-              onExecute={(operation) => { void controller.execute(operation); }} />
+            <IntentLockPanel
+              locks={snapshot.locks}
+              sequence={snapshot.sequence}
+              disabled={disabled}
+              onExecute={(operation) => {
+                void controller.execute(operation);
+              }}
+            />
           )}
           {snapshot?.sequence && (
             <PadSequencer

@@ -136,6 +136,7 @@ export const bridgeSnapshotSchema = z.strictObject({
       parameters: z.array(pluginParameterSchema),
     })
     .nullable(),
+  preparingSample: z.boolean().optional(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
   exportStatus: exportStatusSchema.nullable().optional(),

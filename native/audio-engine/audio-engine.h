@@ -6,6 +6,14 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 namespace ayotbi {
+struct PreparedSample {
+  juce::File file;
+  SampleChannels original;
+  SampleEdits edits;
+  juce::AudioBuffer<float> samples;
+  juce::var waveform;
+  juce::String error;
+};
 class AudioEngine final : public juce::AudioSource {
 public:
   AudioEngine();
@@ -22,6 +30,9 @@ public:
   juce::var snapshot() const;
   juce::var persistentState() const;
   juce::String restore(const juce::var &state);
+  bool needsSamplePreparation(const juce::var &state) const;
+  static PreparedSample prepareSampleState(const juce::var &state);
+  juce::String restorePreparedState(const juce::var &state, PreparedSample prepared);
   bool setParameter(int index, float value);
   void openEditor();
   void setPlaying(bool value) {
@@ -59,6 +70,8 @@ private:
   private:
     std::atomic<bool> &dirty;
   };
+  juce::String restoreNonSampleState(const juce::var &state);
+  void applyPreparedSample(PreparedSample prepared);
   void detachDevice();
   void attachDevice();
   juce::AudioDeviceManager devices;

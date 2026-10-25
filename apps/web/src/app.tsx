@@ -30,6 +30,7 @@ export function App({ controller }: { controller: BridgeController }) {
     !hasLease ||
     state.status !== "connected" ||
     state.isBusy ||
+    !!snapshot?.preparingSample ||
     !!state.pendingCommand;
 
   useEffect(() => {

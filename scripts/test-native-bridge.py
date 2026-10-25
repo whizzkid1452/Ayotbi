@@ -33,7 +33,7 @@ class BridgeTests(unittest.TestCase):
         self.stop()
         self.temporary.cleanup()
 
-    def start(self, use_device=False):
+    def start(self, use_device=False, wait_ready=True):
         arguments = [str(BINARY), "--state-dir", str(self.folder), "--origin", ORIGIN, "--no-window"]
         if not use_device:
             arguments.append("--no-audio-device")
@@ -41,11 +41,12 @@ class BridgeTests(unittest.TestCase):
             arguments,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        for _ in range(100):
+        for _ in range(300):
             if self.process.poll() is not None:
                 self.fail("브리지 시작 실패")
             try:
-                if self.request("GET", "/health")[0] == 200:
+                status, health, _ = self.request("GET", "/health")
+                if status == 200 and (not wait_ready or not health.get("preparingSample", False)):
                     return
             except OSError:
                 pass
@@ -263,6 +264,7 @@ class BridgeTests(unittest.TestCase):
         self.request("POST", "/commands", self.command(0, {"type": "sample.setEdits", "edits": edits}, "trim"))
         self.assertEqual(self.wait_command("trim")["status"], "applied")
         self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "undo-trim"))
+        self.assertEqual(self.wait_command("undo-trim")["status"], "applied")
         sample = self.request("GET", "/snapshot")[1]["sample"]
         self.assertEqual(sample["edits"]["endFrame"], 48000)
         self.assertAlmostEqual(sample["duration"], 1)
@@ -282,6 +284,41 @@ class BridgeTests(unittest.TestCase):
         result = self.wait_command("long-render")
         self.assertEqual(result["status"], "applied")
         self.assertAlmostEqual(self.request("GET", "/snapshot")[1]["sample"]["duration"], 240)
+        self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "long-undo"))
+        self.assertEqual(self.request("GET", "/health")[0], 200)
+        self.assertEqual(self.wait_command("long-undo")["status"], "applied")
+        self.assertAlmostEqual(self.request("GET", "/snapshot")[1]["sample"]["duration"], 120)
+        redo = self.command(2, {"type": "project.redo"}, "long-redo")
+        self.assertEqual(self.request("POST", "/commands", redo)[0], 202)
+        started = time.monotonic()
+        self.assertEqual(self.request("GET", "/snapshot")[0], 200)
+        self.assertEqual(self.request("POST", "/commands", self.command(2, {"type": "transport.stop"}, "stop-during-redo"))[0], 200)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(self.wait_command("long-redo")["status"], "applied")
+        before = self.request("GET", "/snapshot")[1]
+        self.assertEqual(before["revision"], 3)
+        self.assertEqual(before["sample"]["edits"], edits)
+        saved = self.folder / "project.json"
+        self.stop()
+        original_document = saved.read_bytes()
+        started = time.monotonic()
+        self.start(wait_ready=False)
+        self.pair()
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertTrue(self.request("GET", "/snapshot")[1]["preparingSample"])
+        self.assertEqual(saved.read_bytes(), original_document)
+        self.assertEqual(self.request("POST", "/commands", self.command(3, {"type": "transport.stop"}, "stop-during-reopen"))[0], 200)
+        for _ in range(300):
+            current = self.request("GET", "/snapshot")[1]
+            if not current["preparingSample"]:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("비동기 프로젝트 복원 시간 초과")
+        self.assertEqual(current["revision"], 3)
+        self.assertEqual(current["sample"]["edits"], edits)
+        self.assertAlmostEqual(current["sample"]["duration"], 240)
+        self.assertFalse(current["playing"])
 
     def test_interrupted_sample_job_is_reported_as_failed_without_applying(self):
         self.seed_sample()

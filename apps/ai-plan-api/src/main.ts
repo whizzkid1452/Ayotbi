@@ -1,7 +1,9 @@
+import { evaluationLimits } from "./evaluation-limits.ts";
 import { createOpenAiPlanner } from "./openai-planner.ts";
 import { aiConfigurationProblem, createAiPlanServer } from "./server.ts";
 
 const config = {
+  ...evaluationLimits(process.env),
   origin: process.env.AYOTBI_WEB_ORIGIN ?? "http://localhost:5173",
   appToken: process.env.AYOTBI_AI_APP_TOKEN ?? "",
   apiKey: process.env.OPENAI_API_KEY ?? "",

@@ -1,0 +1,164 @@
+{
+  "format": "ayotbi.ai-evaluation-report",
+  "schemaVersion": 1,
+  "mode": "dry-run",
+  "runId": "dd398c8c49604565a4443ff455a3bf5e",
+  "startedAt": "2026-10-25T17:01:49.479275+00:00",
+  "execution": {
+    "runnerVersion": 1,
+    "runnerSha256": "6cbe01bbfc884ec66525145edb4ad9929f086fa022be1e529f6296d56a07f0c6",
+    "sourceCommit": "a51df15bc0dc28e91e70bed16e7cee278c041851",
+    "sourceDirty": true,
+    "python": "3.14.6",
+    "model": "gpt-5.4-mini-2026-03-17",
+    "plannerSha256": "bfe1ea9fbfb47d77fce10ad2f7b5130807475a61a72ba7d9a43a75e072918d44",
+    "providerEvidence": "local-server-reported-usage-not-independently-attested",
+    "responseContractSha256": "1697d67e73a5182bbbc1baa260f121901d20abd4a71a4aeaf26269b5758fc9b5"
+  },
+  "corpus": {
+    "schemaVersion": 1,
+    "sha256": "a490e54321857cca3834167dddf2af1c886994afb811955e50be9e4c00f0f040",
+    "status": "human-authored-unexecuted",
+    "validated": true,
+    "clearCases": 100,
+    "ambiguousCases": 50
+  },
+  "baseline": {
+    "version": "synthetic-audio-v1",
+    "contextSha256": "f500ba977c8565f23ae8b6cb02be56ddc89827e2153db5e7c0594cb8121e2281"
+  },
+  "scoringVersion": "exact-operation-or-abstain-v1",
+  "scope": "plan-quality-only-no-audio-application",
+  "limits": {
+    "maximumRequests": 10,
+    "budgetUsd": 1.0,
+    "perRequestReservationUsd": 0.1
+  },
+  "selection": {
+    "count": 10,
+    "kind": "all",
+    "caseIds": [
+      "clear-output-01",
+      "ambiguous-00",
+      "clear-output-02",
+      "ambiguous-01",
+      "clear-output-03",
+      "ambiguous-02",
+      "clear-output-04",
+      "ambiguous-03",
+      "clear-output-05",
+      "ambiguous-04"
+    ]
+  },
+  "status": "unexecuted",
+  "stopCode": "DRY_RUN",
+  "requestsAttempted": 0,
+  "localQueries": 0,
+  "estimatedUsd": 0,
+  "reservedOrEstimatedUsd": 0,
+  "cases": [
+    {
+      "caseId": "clear-output-01",
+      "kind": "clear",
+      "promptSha256": "47a767bfdd884e92b4f09e659c5dd3d23c7f2684631d4787a6d9bcdcce9da1a7",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "ambiguous-00",
+      "kind": "ambiguous",
+      "promptSha256": "c6f1e73487e75a12540ffba2cd672578bbb64421efcfe0b9a18e5864e5d3bfe6",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "clear-output-02",
+      "kind": "clear",
+      "promptSha256": "d62c378126cb1b9a6bcba15c38d5a09b8b94d6248e7e2bc203f1e34fc650354e",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "ambiguous-01",
+      "kind": "ambiguous",
+      "promptSha256": "381c3e7f74106acbbaafe8ca7f267f479904decdc866a46a805070c5ba9ce882",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "clear-output-03",
+      "kind": "clear",
+      "promptSha256": "4deba533ea429ecbfd3400c98bfb98c9bfcadf5fceffaff00b2c63b1d24c526e",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "ambiguous-02",
+      "kind": "ambiguous",
+      "promptSha256": "12e34cebe034179519c6e04f3ed8308aa707406ab5120244a90fb2c426e0deb9",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "clear-output-04",
+      "kind": "clear",
+      "promptSha256": "f6f6043c8500650e2a3ab03ae8580b28846849504ee23f34ff5ff68a5a0abb8c",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "ambiguous-03",
+      "kind": "ambiguous",
+      "promptSha256": "c73d183e8626157db3040ec54ce2d4d77098889f8c86c289553442a7c62582e9",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "clear-output-05",
+      "kind": "clear",
+      "promptSha256": "0ebc599e22e891e7771aec6fd5edde78ed7fbe2a842f2a584b318fb1c34c0a3a",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    },
+    {
+      "caseId": "ambiguous-04",
+      "kind": "ambiguous",
+      "promptSha256": "f4aaff555b12f55581be59e94be6328c421070f993c686b3db07fffe1bb2c643",
+      "outcome": "unexecuted",
+      "reason": "DRY_RUN",
+      "requestState": "not-started",
+      "usage": null
+    }
+  ],
+  "clear": {
+    "pass": 0,
+    "fail": 0,
+    "unexecuted": 5,
+    "passRateAmongScored": null
+  },
+  "ambiguous": {
+    "pass": 0,
+    "fail": 0,
+    "unexecuted": 5,
+    "passRateAmongScored": null
+  },
+  "modelGate": "not-evaluated"
+}

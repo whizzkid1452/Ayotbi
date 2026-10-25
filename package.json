@@ -25,8 +25,10 @@
     "dev": "pnpm --filter @ayotbi/web dev",
     "dev:ai": "pnpm --filter @ayotbi/ai-plan-api dev",
     "build": "pnpm typecheck && pnpm --filter @ayotbi/web build",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:evidence && pnpm test:preview && pnpm build",
-    "verify:plugin": "python3 scripts/verify-plugin.py"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:evidence && pnpm test:preview && pnpm test:ai-eval && pnpm build",
+    "verify:plugin": "python3 scripts/verify-plugin.py",
+    "test:ai-eval": "python3 scripts/test-ai-evaluation.py",
+    "eval:ai": "python3 scripts/evaluate-ai-plans.py"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

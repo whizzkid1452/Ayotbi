@@ -1,6 +1,7 @@
 """실제 네이티브 계획의 원자성·잠금·중복·복구를 검사한다. 공급자 호출은 하지 않는다."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import time
 import unittest
@@ -109,6 +110,40 @@ class AiPlanTests(module.BridgeTests):
         self.assertAlmostEqual(snapshot["sample"]["duration"], 1)
         self.assertAlmostEqual(snapshot["outputGain"], 0.2)
 
+    def test_ai_installed_plugin_mapping_and_changed_version_are_checked(self):
+        plugin_path = os.environ.get("AYOTBI_AI_TEST_PLUGIN", "")
+        if not plugin_path:
+            self.skipTest("실제 설치 플러그인 경로를 별도로 지정하지 않음")
+        self.seed_sample()
+        self.stop()
+        path = self.folder / "project.json"
+        document = json.loads(path.read_text())
+        document["engine"]["pluginPath"] = plugin_path
+        document["engine"]["pluginState"] = "0."
+        path.write_text(json.dumps(document))
+        self.start(); self.pair()
+        snapshot = self.request("GET", "/snapshot")[1]
+        plugin = snapshot["plugin"]
+        self.assertIsInstance(plugin, dict, snapshot)
+        parameter = next((entry for entry in plugin["parameters"] if entry["name"] and entry["index"] < 128), None)
+        self.assertIsNotNone(parameter)
+        identity = {key: plugin[key] for key in ["name", "manufacturer", "version"]}
+        value = 0.8 if parameter["value"] < 0.5 else 0.2
+        operation = {"type": "plugin.setParameter", "index": parameter["index"], "parameterName": parameter["name"], "value": value, "plugin": identity}
+        wrong = self.plan_command([{**operation, "plugin": {**identity, "version": "invalid-version"}}], "wrong-version")
+        self.assertEqual(self.request("POST", "/commands", wrong)[1]["code"], "AI_TARGET_REJECTED")
+        command = self.plan_command([operation, {"type": "plugin.setBypass", "bypassed": True, "plugin": identity}], "actual-plugin")
+        self.assertEqual(self.request("POST", "/commands", command)[0], 202)
+        self.assertEqual(self.wait_command("actual-plugin")["status"], "applied")
+        edited = self.request("GET", "/snapshot")[1]
+        self.assertEqual(edited["revision"], 1)
+        self.assertTrue(edited["plugin"]["bypassed"])
+        self.assertGreater(abs(edited["plugin"]["parameters"][parameter["index"]]["value"] - parameter["value"]), 0.01)
+        self.assertEqual(self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "undo-actual-plugin"))[0], 200)
+        restored = self.request("GET", "/snapshot")[1]["plugin"]
+        self.assertEqual(restored["bypassed"], plugin["bypassed"])
+        self.assertAlmostEqual(restored["parameters"][parameter["index"]]["value"], parameter["value"], places=3)
+
     def test_ai_save_failure_rolls_back_audio_history_revision_and_preserves_disk(self):
         self.seed_sample(48000 * 20)
         path = self.folder / "project.json"
@@ -119,6 +154,7 @@ class AiPlanTests(module.BridgeTests):
         self.assertEqual(self.request("POST", "/commands", command)[0], 202)
         pending = self.folder / "project.pending.json"
         pending.mkdir()
+        (pending / "preserve").write_text("prevent replacement")
         try:
             result = self.wait_command("save-failure")
             self.assertEqual(result["status"], "failed", result)
@@ -131,6 +167,7 @@ class AiPlanTests(module.BridgeTests):
             self.assertEqual(saved["engine"], source["engine"])
             self.assertEqual(saved["history"], source["history"])
         finally:
+            (pending / "preserve").unlink()
             pending.rmdir()
 
 

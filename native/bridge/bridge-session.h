@@ -32,6 +32,21 @@ private:
   Reply applyCommand(const juce::var &command);
   void chooseFile(bool isPlugin);
   void chooseExportFile();
+  Reply startSampleEdit(const juce::var &command, const juce::var &previous);
+  void finishSampleEdit(const juce::String &id, juce::int64 sourceRevision,
+                        const juce::var &previous, const SampleEdits &edits,
+                        SampleRenderResult rendered);
+  Reply startCheckpointRestore(const juce::var &command, const juce::var &target,
+                               const juce::var &previous, bool redo);
+  void finishCheckpointRestore(const juce::String &id, juce::int64 sourceRevision,
+                               const juce::var &target, const juce::var &previous,
+                               bool redo, std::shared_ptr<PreparedSample> prepared);
+  void startInitialSampleRestore();
+  void finishInitialSampleRestore();
+  bool projectRestoring = false;
+  juce::var initialRestoreState;
+  std::shared_ptr<PreparedSample> initialPreparedSample;
+  juce::String pendingSampleEditId;
   bool persist();
   void commitNativeEdit(const juce::var &previous);
   juce::var storedDocument() const;

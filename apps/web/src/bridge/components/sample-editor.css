@@ -1,0 +1,42 @@
+.sample-editor {
+  margin-top: 24px;
+  border-top: 1px solid #2e3545;
+  padding-top: 18px;
+}
+.sample-editor fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.sample-editor legend {
+  font-size: 18px;
+  font-weight: 600;
+}
+.sample-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+}
+.sample-edit-fields label {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+}
+.sample-edit-fields input {
+  width: 100%;
+  min-width: 0;
+}
+.sample-reverse {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0;
+}
+.sample-reverse input {
+  width: auto;
+}
+.sample-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}

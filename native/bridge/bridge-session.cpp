@@ -52,6 +52,10 @@ bool isValidCommand(const juce::var &command) {
     return false;
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  if (type == "sample.setEdits") {
+    SampleEdits edits;
+    return keys(operation, {"type", "edits"}) && readSampleEdits(operation["edits"], edits);
+  }
   if (type == "output.setGain")
     return keys(operation, {"type", "value"}) && normalized(operation["value"]);
   if (type == "sample.useAsset")
@@ -107,8 +111,13 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
           restoredState.getDynamicObject()->setProperty("samplePath", asset.file.getFullPathName());
       } else
         restoredState.getDynamicObject()->setProperty("samplePath", "");
-      if (restoreError.isEmpty())
-        restoreError = engine->restore(restoredState);
+      if (restoreError.isEmpty()) {
+        if (engine->needsSamplePreparation(restoredState)) {
+          projectRestoring = true;
+          initialRestoreState = restoredState.clone();
+        } else
+          restoreError = engine->restore(restoredState);
+      }
       if (restoreError.isNotEmpty()) {
         storageWritable = false;
         lastError = restoreError;
@@ -124,16 +133,22 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
         for (const auto &entry : *savedCommands) {
           const auto id = entry["result"]["commandId"].toString();
           results[id] = entry["result"];
+          if (results[id]["status"].toString() == "pending")
+            results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                                  {"code", "RENDER_INTERRUPTED"},
+                                  {"message", juce::String::fromUTF8("변환 중 브리지가 종료돼 적용하지 않았습니다.")}});
           commandBodies[id] = entry["body"].toString();
         }
     }
   }
-  lastPersistedState = engine->persistentState();
-  if (storageWritable && file.existsAsFile() && !persist()) {
+  lastPersistedState = projectRestoring ? initialRestoreState.clone() : engine->persistentState();
+  if (storageWritable && !projectRestoring && file.existsAsFile() && !persist()) {
     storageWritable = false;
     lastError = juce::String::fromUTF8("프로젝트 원본 보관 상태를 저장하지 못했습니다.");
   }
   rotatePairing();
+  if (projectRestoring)
+    startInitialSampleRestore();
 }
 
 BridgeSession::~BridgeSession() {
@@ -158,6 +173,8 @@ void BridgeSession::startAudioDevice(const juce::String &outputDevice) {
       state->deviceStarting = false;
       if (error.isNotEmpty())
         state->lastError = error;
+      if (state->initialPreparedSample)
+        state->finishInitialSampleRestore();
     });
   }).detach();
 }
@@ -192,8 +209,9 @@ juce::var BridgeSession::snapshot() const {
   data->setProperty("canUndo", history.canUndo());
   data->setProperty("canRedo", history.canRedo());
   data->setProperty("exportStatus", exportStatus);
+  data->setProperty("preparingSample", projectRestoring || pendingSampleEditId.isNotEmpty());
   data->setProperty("lastError",
-                    deviceStarting
+                    projectRestoring ? juce::String::fromUTF8("프로젝트의 소리를 복원하고 있습니다. 잠시 기다려 주세요.") : deviceStarting
                         ? juce::String::fromUTF8("오디오 장치 연결 확인 중입니다. 응답이 없으면 "
                                                  "출력 장치를 지정해 다시 실행해 주세요.")
                         : lastError);
@@ -262,7 +280,7 @@ bool BridgeSession::restoreHistory(const juce::var &saved, bool legacy) {
 }
 
 bool BridgeSession::persist() {
-  if (!storageWritable)
+  if (!storageWritable || projectRestoring)
     return false;
   const auto temporary = directory.getChildFile("project.pending.json");
   const auto target = directory.getChildFile("project.json");
@@ -289,7 +307,8 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
   if (method == "OPTIONS")
     return {204, juce::var()};
   if (path == "/health" && method == "GET")
-    return {200, object({{"protocolVersion", protocolVersion}, {"name", "Ayotbi Bridge"}})};
+    return {200, object({{"protocolVersion", protocolVersion}, {"name", "Ayotbi Bridge"},
+                         {"preparingSample", projectRestoring || pendingSampleEditId.isNotEmpty()}})};
   if (path == "/pair" && method == "POST") {
     juce::var input;
     if (juce::JSON::parse(body, input).failed() || !keys(input, {"protocolVersion", "code"}) ||
@@ -368,6 +387,19 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
   const auto previous = engine->persistentState();
+  if ((projectRestoring || pendingSampleEditId.isNotEmpty()) && type == "transport.stop") {
+    engine->setPlaying(false);
+    auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
+    results[id] = result;
+    commandBodies[id] = body;
+    if (!projectRestoring && !persist())
+      return failure(507, "SAVE_FAILED", juce::String::fromUTF8("정지는 적용했지만 명령 기록 저장에 실패했습니다."));
+    return {200, result};
+  }
+  if (projectRestoring || pendingSampleEditId.isNotEmpty())
+    return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
+  if (type == "sample.setEdits")
+    return startSampleEdit(command, previous);
   if (type == "transport.play") {
     if (!engine->hasSample())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
@@ -413,12 +445,16 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   } else if (type == "project.undo") {
     if (!history.canUndo())
       return failure(409, "UNDO_EMPTY", juce::String::fromUTF8("되돌릴 편집이 없습니다."));
+    if (engine->needsSamplePreparation(history.undoTarget()))
+      return startCheckpointRestore(command, history.undoTarget(), previous, false);
     if (!restoreCheckpoint(history.undoTarget(), previous))
       return failure(500, "RESTORE_FAILED", lastError);
     history.didUndo(previous);
   } else if (type == "project.redo") {
     if (!history.canRedo())
       return failure(409, "REDO_EMPTY", juce::String::fromUTF8("다시 실행할 편집이 없습니다."));
+    if (engine->needsSamplePreparation(history.redoTarget()))
+      return startCheckpointRestore(command, history.redoTarget(), previous, true);
     if (!restoreCheckpoint(history.redoTarget(), previous))
       return failure(500, "RESTORE_FAILED", lastError);
     history.didRedo(previous);
@@ -439,6 +475,189 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   }
   lastError.clear();
   return {200, result};
+}
+
+void BridgeSession::startInitialSampleRestore() {
+  std::thread([target = initialRestoreState.clone(), active = alive, state = this]() mutable {
+    auto prepared = std::make_shared<PreparedSample>();
+    try {
+      *prepared = AudioEngine::prepareSampleState(target);
+    } catch (const std::exception &) {
+      prepared->error = juce::String::fromUTF8("프로젝트 소리를 복원할 처리 자원이 부족합니다.");
+    }
+    juce::MessageManager::callAsync([active, state, prepared] {
+      if (!active->load())
+        return;
+      state->initialPreparedSample = prepared;
+      if (!state->deviceStarting)
+        state->finishInitialSampleRestore();
+    });
+  }).detach();
+}
+
+void BridgeSession::finishInitialSampleRestore() {
+  auto error = initialPreparedSample->error;
+  if (error.isEmpty())
+    error = engine->restorePreparedState(initialRestoreState, std::move(*initialPreparedSample));
+  initialPreparedSample.reset();
+  initialRestoreState = juce::var();
+  projectRestoring = false;
+  if (error.isNotEmpty()) {
+    storageWritable = false;
+    engine->setPlaying(false);
+    lastError = error;
+    return;
+  }
+  lastPersistedState = engine->persistentState();
+  if (storageWritable && !persist()) {
+    storageWritable = false;
+    lastError = juce::String::fromUTF8("복원된 프로젝트를 저장하지 못해 기존 파일을 보존했습니다.");
+  }
+}
+
+Reply BridgeSession::startCheckpointRestore(const juce::var &command, const juce::var &checkpoint,
+                                           const juce::var &previous, bool redo) {
+  const auto id = command["commandId"].toString();
+  auto result = object({{"commandId", id}, {"status", "pending"}, {"revision", revision}});
+  results[id] = result;
+  commandBodies[id] = juce::JSON::toString(command, true);
+  if (!persist()) {
+    results.erase(id);
+    commandBodies.erase(id);
+    return failure(507, "SAVE_FAILED", juce::String::fromUTF8("복원 기록을 저장하지 못해 시작하지 않았습니다."));
+  }
+  pendingSampleEditId = id;
+  std::thread([target = checkpoint.clone(), previous, id, sourceRevision = revision, redo,
+               active = alive, state = this]() mutable {
+    auto prepared = std::make_shared<PreparedSample>();
+    try {
+      *prepared = AudioEngine::prepareSampleState(target);
+    } catch (const std::exception &) {
+      prepared->error = juce::String::fromUTF8("편집을 복원할 처리 자원이 부족합니다.");
+    }
+    juce::MessageManager::callAsync([active, state, id, sourceRevision, target, previous, redo, prepared] {
+      if (active->load())
+        state->finishCheckpointRestore(id, sourceRevision, target, previous, redo, prepared);
+    });
+  }).detach();
+  return {202, result};
+}
+
+void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 sourceRevision,
+                                           const juce::var &target, const juce::var &previous,
+                                           bool redo, std::shared_ptr<PreparedSample> prepared) {
+  if (pendingSampleEditId != id)
+    return;
+  pendingSampleEditId.clear();
+  auto error = prepared->error;
+  if (revision != sourceRevision)
+    error = juce::String::fromUTF8("복원 중 프로젝트가 바뀌어 적용하지 않았습니다.");
+  if (error.isEmpty()) {
+    error = engine->restorePreparedState(target, std::move(*prepared));
+    if (error.isNotEmpty()) {
+      // The sample is committed only after plugin restore succeeds; rollback cannot need DSP here.
+      const auto rollbackError = engine->restore(previous);
+      if (rollbackError.isNotEmpty()) {
+        storageWritable = false;
+        engine->setPlaying(false);
+        error += juce::String::fromUTF8(" 이전 플러그인 상태 복원도 실패해 편집을 중단했습니다.");
+      }
+    }
+  }
+  if (error.isNotEmpty()) {
+    lastError = error;
+    results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                          {"code", "RESTORE_FAILED"}, {"message", error}});
+    persist();
+    return;
+  }
+  if (redo)
+    history.didRedo(previous);
+  else
+    history.didUndo(previous);
+  ++revision;
+  results[id] = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
+  lastError.clear();
+  if (!persist())
+    lastError = juce::String::fromUTF8("복원은 적용했지만 저장에 실패했습니다.");
+}
+
+Reply BridgeSession::startSampleEdit(const juce::var &command, const juce::var &previous) {
+  SampleEdits edits;
+  auto source = engine->copyOriginalSamples();
+  if (source.empty() || !readSampleEdits(command["operation"]["edits"], edits))
+    return failure(422, "SAMPLE_EDIT_REJECTED", juce::String::fromUTF8("편집할 WAV와 유효한 값이 필요합니다."));
+  const auto error = validateSampleEdits(edits, static_cast<int>(source[0].size()));
+  if (!error.empty())
+    return failure(422, "SAMPLE_EDIT_REJECTED", juce::String::fromUTF8(error.c_str()));
+  const auto id = command["commandId"].toString();
+  SampleEdits currentEdits;
+  if (readSampleEdits(previous["sampleEdits"], currentEdits) && currentEdits == edits) {
+    auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
+    results[id] = result;
+    commandBodies[id] = juce::JSON::toString(command, true);
+    if (!persist()) {
+      results.erase(id);
+      commandBodies.erase(id);
+      return failure(507, "SAVE_FAILED", juce::String::fromUTF8("명령 완료 기록을 저장하지 못했습니다."));
+    }
+    return {200, result};
+  }
+  auto result = object({{"commandId", id}, {"status", "pending"}, {"revision", revision}});
+  results[id] = result;
+  commandBodies[id] = juce::JSON::toString(command, true);
+  if (!persist()) {
+    results.erase(id);
+    commandBodies.erase(id);
+    return failure(507, "SAVE_FAILED", juce::String::fromUTF8("변환 복구 정보를 저장하지 못해 시작하지 않았습니다."));
+  }
+  pendingSampleEditId = id;
+  std::thread([source = std::move(source), edits, id, sourceRevision = revision, previous,
+               active = alive, state = this]() mutable {
+    SampleRenderResult rendered;
+    try {
+      rendered = renderSample(source, edits);
+    } catch (const std::exception &) {
+      rendered.error = "샘플 변환에 필요한 메모리나 처리 자원이 부족합니다.";
+    }
+    juce::MessageManager::callAsync([active, state, id, sourceRevision, previous, edits,
+                                     rendered = std::move(rendered)]() mutable {
+      if (active->load())
+        state->finishSampleEdit(id, sourceRevision, previous, edits, std::move(rendered));
+    });
+  }).detach();
+  return {202, result};
+}
+
+void BridgeSession::finishSampleEdit(const juce::String &id, juce::int64 sourceRevision,
+                                     const juce::var &previous, const SampleEdits &edits,
+                                     SampleRenderResult rendered) {
+  if (pendingSampleEditId != id)
+    return;
+  pendingSampleEditId.clear();
+  if (sourceRevision != revision || !rendered.error.empty()) {
+    const auto message = sourceRevision != revision
+        ? juce::String::fromUTF8("변환 중 프로젝트가 바뀌어 결과를 적용하지 않았습니다.")
+        : juce::String::fromUTF8(rendered.error.c_str());
+    results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                          {"code", sourceRevision != revision ? "REVISION_CONFLICT" : "SAMPLE_RENDER_FAILED"},
+                          {"message", message}});
+    lastError = message;
+    persist();
+    return;
+  }
+  try {
+    engine->applySampleRender(std::move(rendered), edits);
+  } catch (const std::exception &) {
+    lastError = juce::String::fromUTF8("변환 결과를 적용할 메모리가 부족해 프로젝트를 유지했습니다.");
+    results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                          {"code", "SAMPLE_RENDER_FAILED"}, {"message", lastError}});
+    persist();
+    return;
+  }
+  results[id] = object({{"commandId", id}, {"status", "applied"}, {"revision", revision + 1}});
+  lastError.clear();
+  commitNativeEdit(previous);
 }
 
 void BridgeSession::chooseFile(bool isPlugin) {
@@ -492,6 +711,10 @@ void BridgeSession::chooseExportFile() {
       exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("파일 이름의 확장자를 .wav로 정해 다시 저장해 주세요.")}});
       return;
     }
+    if (projectRestoring || pendingSampleEditId.isNotEmpty()) {
+      exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("샘플 준비가 끝난 뒤 다시 내보내 주세요.")}});
+      return;
+    }
     const auto destination = chosen;
     pollPluginChanges();
     const auto sourceRevision = revision;
@@ -539,7 +762,12 @@ void BridgeSession::commitNativeEdit(const juce::var &previous) {
       juce::JSON::toString(engine->persistentState(), true))
     return;
   if (revision == 9007199254740991LL) {
-    restoreCheckpoint(previous, engine->persistentState());
+    if (engine->needsSamplePreparation(previous)) {
+      initialRestoreState = previous.clone();
+      projectRestoring = true;
+      startInitialSampleRestore();
+    } else
+      restoreCheckpoint(previous, engine->persistentState());
     lastError = juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다.");
     return;
   }
@@ -550,6 +778,10 @@ void BridgeSession::commitNativeEdit(const juce::var &previous) {
 }
 
 bool BridgeSession::restoreCheckpoint(const juce::var &target, const juce::var &previous) {
+  if (engine->needsSamplePreparation(target)) {
+    lastError = juce::String::fromUTF8("샘플은 비동기 준비가 끝난 뒤 복원할 수 있습니다.");
+    return false;
+  }
   const auto error = engine->restore(target);
   if (error.isEmpty())
     return true;
@@ -565,7 +797,7 @@ bool BridgeSession::restoreCheckpoint(const juce::var &target, const juce::var &
 
 void BridgeSession::pollPluginChanges() {
   assets.removeExpiredUploads();
-  if (deviceStarting)
+  if (deviceStarting || projectRestoring)
     return;
   if (engine->consumePluginChange() && storageWritable)
     commitNativeEdit(lastPersistedState);

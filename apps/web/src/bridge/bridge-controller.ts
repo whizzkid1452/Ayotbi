@@ -113,10 +113,18 @@ export function createBridgeController({
     });
     if (result.commandId !== session.pendingCommand.commandId)
       throw new Error("명령 결과 식별자 불일치");
+    // 준비 중에는 같은 명령을 다시 보내지 않고 완료 기록을 기다린다.
+    if (result.status === "pending") {
+      update({
+        error:
+          "샘플을 변환하고 있어요. 브리지 앱의 정지는 계속 사용할 수 있어요.",
+      });
+      return;
+    }
     // 완료 응답에 담긴 과거 리비전으로 현재 화면을 덮어쓰지 않는다.
     await refresh();
     saveSession({ pendingCommand: null });
-    update({ error: "" });
+    update({ error: result.status === "failed" ? result.message : "" });
   }
 
   async function reconnect() {
@@ -163,12 +171,20 @@ export function createBridgeController({
       });
       if (result.commandId !== command.commandId)
         throw new Error("명령 결과 식별자 불일치");
-      saveSession({ pendingCommand: null });
+      if (result.status !== "pending") saveSession({ pendingCommand: null });
       await refresh();
+      update({
+        error:
+          result.status === "failed"
+            ? result.message
+            : result.status === "pending"
+              ? "샘플을 변환하고 있어요. 완료되면 편집을 이어갈 수 있어요."
+              : "",
+      });
     } catch (error) {
       if (
         error instanceof BridgeRequestError &&
-        [400, 409].includes(error.status)
+        [400, 409, 422].includes(error.status)
       ) {
         saveSession({ pendingCommand: null });
         try {
@@ -196,7 +212,8 @@ export function createBridgeController({
     async poll() {
       if (disposed || state.isBusy || state.status !== "connected") return;
       try {
-        await refresh();
+        if (session.pendingCommand) await resolvePending();
+        else await refresh();
       } catch (error) {
         reportFailure(error);
       }

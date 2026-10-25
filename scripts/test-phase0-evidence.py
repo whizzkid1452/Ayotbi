@@ -137,6 +137,23 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertNotIn("do-not-copy", json.dumps(result))
 
+    def test_added_dsp_dependencies_preserve_upstream_notices_and_pins(self):
+        self.create_native_sources()
+        cmake = self.root / "CMakeLists.txt"
+        cmake.write_text(cmake.read_text() + "FetchContent_Declare(signalsmith-stretch\n URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/pinned.tar.gz\n URL_HASH SHA256=" + "b" * 64 + ")\n")
+        dependency = self.root / "build/native/_deps/signalsmith-stretch-src"
+        dependency.mkdir(parents=True)
+        notice = b"MIT License\nCopyright Signalsmith Audio\n"
+        (dependency / "LICENSE.txt").write_bytes(notice)
+        result = collect_native_licenses(self.root, self.output)
+        self.assertIn("signalsmith-stretch", [entry["name"] for entry in result["declaredSources"]])
+        copied = result["notices"]["signalsmith-stretch"]
+        self.assertEqual((self.output / copied["file"]).read_bytes(), notice)
+        self.assertNotIn(str(self.root), json.dumps(result))
+        (dependency / "LICENSE.txt").unlink()
+        with self.assertRaisesRegex(ValueError, "signalsmith-stretch"):
+            collect_native_licenses(self.root, self.output)
+
     def test_missing_notice_is_explicitly_flagged(self):
         _, row = self.create_package(license_text="")
         result = collect_javascript_licenses(

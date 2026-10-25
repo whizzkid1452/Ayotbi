@@ -44,12 +44,16 @@ def read_native_sources(root: Path) -> dict[str, Path]:
         "httplib": Path(
             cache.get("httplib_SOURCE_DIR") or root / "build/native/_deps/httplib-src"
         ),
+        **{
+            name: Path(cache.get(name + "_SOURCE_DIR") or root / ("build/native/_deps/" + name + "-src"))
+            for name in ["signalsmith-linear", "signalsmith-stretch"]
+        },
     }
 
 
 def read_native_pins(root: Path) -> list[dict]:
     source = (root / "CMakeLists.txt").read_text(encoding="utf-8")
-    pattern = r"FetchContent_Declare\((\w+)\s+URL\s+(https://\S+)\s+URL_HASH SHA256=([a-f0-9]{64})\)"
+    pattern = r"FetchContent_Declare\(([\w-]+)\s+URL\s+(https://\S+)\s+URL_HASH SHA256=([a-f0-9]{64})\)"
     return [
         {"name": name, "archiveUrl": url, "declaredArchiveSha256": digest}
         for name, url, digest in re.findall(pattern, source)

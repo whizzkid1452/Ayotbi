@@ -6,6 +6,50 @@ const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const identifier = z.string().min(1).max(128);
 const normalizedValue = z.number().min(0).max(1);
 
+export const sampleEditsSchema = z
+  .strictObject({
+    startFrame: z
+      .number()
+      .int()
+      .min(0)
+      .max(48000 * 120),
+    endFrame: z
+      .number()
+      .int()
+      .min(1)
+      .max(48000 * 120),
+    gain: normalizedValue,
+    reversed: z.boolean(),
+    pitchSemitones: z.number().min(-24).max(24),
+    timeStretch: z.number().min(0.5).max(2),
+    fadeInFrames: z
+      .number()
+      .int()
+      .min(0)
+      .max(48000 * 240),
+    fadeOutFrames: z
+      .number()
+      .int()
+      .min(0)
+      .max(48000 * 240),
+  })
+  .superRefine((edits, context) => {
+    const frames = Math.round(
+      (edits.endFrame - edits.startFrame) * edits.timeStretch,
+    );
+    if (edits.endFrame <= edits.startFrame || frames < 1)
+      context.addIssue({
+        code: "custom",
+        message: "시작보다 뒤에 있는 끝을 선택해 주세요.",
+      });
+    if (edits.fadeInFrames + edits.fadeOutFrames > frames)
+      context.addIssue({
+        code: "custom",
+        message: "페이드 합계가 편집한 소리 길이를 넘습니다.",
+      });
+  });
+export type SampleEdits = z.infer<typeof sampleEditsSchema>;
+
 export const commandOperationSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("transport.play") }),
   z.strictObject({ type: z.literal("transport.stop") }),
@@ -14,6 +58,10 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("sample.useAsset"),
     assetId: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  z.strictObject({
+    type: z.literal("sample.setEdits"),
+    edits: sampleEditsSchema,
   }),
   z.strictObject({ type: z.literal("plugin.choose") }),
   z.strictObject({ type: z.literal("plugin.openEditor") }),
@@ -70,6 +118,13 @@ export const bridgeSnapshotSchema = z.strictObject({
       name: z.string(),
       duration: z.number().nonnegative(),
       waveform: z.array(z.number().min(-1).max(1)).max(256),
+      originalFrames: z
+        .number()
+        .int()
+        .positive()
+        .max(48000 * 120)
+        .optional(),
+      edits: sampleEditsSchema.optional(),
     })
     .nullable(),
   plugin: z
@@ -81,6 +136,7 @@ export const bridgeSnapshotSchema = z.strictObject({
       parameters: z.array(pluginParameterSchema),
     })
     .nullable(),
+  preparingSample: z.boolean().optional(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
   exportStatus: exportStatusSchema.nullable().optional(),
@@ -88,11 +144,25 @@ export const bridgeSnapshotSchema = z.strictObject({
   lastError: z.string(),
 });
 
-export const commandResultSchema = z.strictObject({
-  commandId: identifier,
-  status: z.literal("applied"),
-  revision,
-});
+export const commandResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    commandId: identifier,
+    status: z.literal("applied"),
+    revision,
+  }),
+  z.strictObject({
+    commandId: identifier,
+    status: z.literal("pending"),
+    revision,
+  }),
+  z.strictObject({
+    commandId: identifier,
+    status: z.literal("failed"),
+    revision,
+    code: z.string(),
+    message: z.string(),
+  }),
+]);
 
 export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;
 export type CommandOperation = z.infer<typeof commandOperationSchema>;

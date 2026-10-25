@@ -115,6 +115,10 @@ def collect_native_licenses(root: Path, output: Path) -> dict:
             Path("notices/native/httplib-LICENSE"),
         ),
     }
+    for pin in read_native_pins(root):
+        if pin["name"] in ["signalsmith-linear", "signalsmith-stretch"]:
+            name = pin["name"]
+            required[name] = (sources[name] / "LICENSE.txt", Path("notices/native/" + name + "-LICENSE.txt"))
     missing = [name for name, (source, _) in required.items() if not source.is_file()]
     if missing:
         raise ValueError(

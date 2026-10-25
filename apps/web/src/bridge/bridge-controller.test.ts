@@ -123,6 +123,60 @@ describe("웹 브리지 제어와 복구", () => {
       } else expect(fixture.storage.read().pendingCommand).toBeNull();
     },
   );
+  test("변환 중인 ID를 재전송하지 않고 폴링한 완료 결과로 편집을 해제한다", async () => {
+    const fixture = createFixture();
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => ({
+      commandId: command.commandId,
+      status: "pending" as const,
+      revision: 0,
+    }));
+    fixture.remotes.readCommandResult = vi.fn(async ({ commandId }) => ({
+      commandId,
+      status: "pending" as const,
+      revision: 0,
+    }));
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    expect(controller.getSnapshot().status).toBe("connected");
+    await controller.poll();
+    expect(controller.getSnapshot().pendingCommand?.commandId).toBe(
+      "command-1",
+    );
+    fixture.remotes.readCommandResult = vi.fn(async ({ commandId }) => ({
+      commandId,
+      status: "applied" as const,
+      revision: 1,
+    }));
+    fixture.setSnapshot({ ...initialSnapshot, revision: 1 });
+    await controller.poll();
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+    expect(controller.getSnapshot().snapshot?.revision).toBe(1);
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+  });
+
+  test("변환 실패는 완료 성공으로 표시하지 않고 같은 ID의 보류를 해제한다", async () => {
+    const fixture = createFixture();
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => ({
+      commandId: command.commandId,
+      status: "pending" as const,
+      revision: 0,
+    }));
+    fixture.remotes.readCommandResult = vi.fn(async ({ commandId }) => ({
+      commandId,
+      status: "failed" as const,
+      revision: 0,
+      code: "RENDER_INTERRUPTED",
+      message: "변환이 중단되어 적용하지 않았어요.",
+    }));
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    await controller.poll();
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+    expect(controller.getSnapshot().error).toContain("적용하지 않았어요");
+    expect(controller.getSnapshot().status).toBe("connected");
+  });
 
   test("브리지 리비전으로 편집하고 새로고침한 컨트롤러가 서버 상태를 복구한다", async () => {
     const fixture = createFixture();

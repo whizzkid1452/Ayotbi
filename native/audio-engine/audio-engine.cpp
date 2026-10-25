@@ -1,5 +1,6 @@
 #include "audio-engine.h"
 #include <cmath>
+#include <juce_cryptography/juce_cryptography.h>
 
 namespace ayotbi {
 juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> properties) {
@@ -7,6 +8,50 @@ juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> prope
   for (const auto &[key, entry] : properties)
     value->setProperty(key, entry);
   return juce::var(value);
+}
+
+namespace {
+juce::var sampleEditsState(const SampleEdits &edits) {
+  return object({{"startFrame", edits.startFrame}, {"endFrame", edits.endFrame},
+                 {"gain", edits.gain}, {"reversed", edits.reversed},
+                 {"pitchSemitones", edits.pitchSemitones}, {"timeStretch", edits.timeStretch},
+                 {"fadeInFrames", edits.fadeInFrames}, {"fadeOutFrames", edits.fadeOutFrames}});
+}
+juce::var samplePeaks(const juce::AudioBuffer<float> &buffer) {
+  juce::Array<juce::var> peaks;
+  const auto count = std::min(128, buffer.getNumSamples());
+  for (int index = 0; index < count; ++index) {
+    const auto start = index * buffer.getNumSamples() / count;
+    const auto end = (index + 1) * buffer.getNumSamples() / count;
+    peaks.add(juce::jlimit(0.0f, 1.0f, buffer.getMagnitude(start, end - start)));
+  }
+  return peaks;
+}
+} // namespace
+
+bool readSampleEdits(const juce::var &value, SampleEdits &edits) {
+  auto *object = value.getDynamicObject();
+  if (!object || object->getProperties().size() != 8)
+    return false;
+  for (const auto *name : {"startFrame", "endFrame", "gain", "pitchSemitones", "timeStretch",
+                           "fadeInFrames", "fadeOutFrames"}) {
+    const auto number = value[name];
+    if ((!number.isInt() && !number.isInt64() && !number.isDouble()) ||
+        !std::isfinite(static_cast<double>(number)))
+      return false;
+  }
+  if (!value["reversed"].isBool())
+    return false;
+  for (const auto *name : {"startFrame", "endFrame", "fadeInFrames", "fadeOutFrames"}) {
+    const auto number = static_cast<double>(value[name]);
+    if (number < 0 || number > 48000 * 240 || std::floor(number) != number)
+      return false;
+  }
+  edits = {static_cast<int>(value["startFrame"]), static_cast<int>(value["endFrame"]),
+           static_cast<double>(value["gain"]), static_cast<bool>(value["reversed"]),
+           static_cast<double>(value["pitchSemitones"]), static_cast<double>(value["timeStretch"]),
+           static_cast<int>(value["fadeInFrames"]), static_cast<int>(value["fadeOutFrames"])};
+  return validateSampleEdits(edits, 48000 * 120).empty();
 }
 
 AudioEngine::AudioEngine() {
@@ -80,20 +125,53 @@ juce::String AudioEngine::loadSample(const juce::File &file) {
     return juce::String::fromUTF8("WAV를 읽지 못했습니다.");
   if (reader->numChannels == 1)
     next.copyFrom(1, 0, next, 0, 0, next.getNumSamples());
-  juce::Array<juce::var> peaks;
-  for (int index = 0; index < 128; ++index) {
-    const auto start = index * next.getNumSamples() / 128;
-    const auto end = std::max(start + 1, (index + 1) * next.getNumSamples() / 128);
-    peaks.add(juce::jlimit(0.0f, 1.0f, next.getMagnitude(0, start, end - start)));
+  SampleChannels originals(2);
+  for (int channel = 0; channel < 2; ++channel) {
+    const auto *data = next.getReadPointer(channel);
+    originals[channel].assign(data, data + next.getNumSamples());
+    if (!std::all_of(originals[channel].begin(), originals[channel].end(),
+                     [](float value) { return std::isfinite(value); }))
+      return juce::String::fromUTF8("WAV에 유한하지 않은 오디오 값이 있습니다.");
   }
+  const auto peaks = samplePeaks(next);
   detachDevice();
   playing.store(false);
+  originalSamples = std::move(originals);
+  sampleEdits = SampleEdits{.endFrame = next.getNumSamples()};
   samples = std::move(next);
   position = 0;
   sampleFile = file;
   waveform = peaks;
   attachDevice();
   return {};
+}
+
+juce::String AudioEngine::setSampleEdits(const juce::var &value) {
+  SampleEdits nextEdits;
+  if (originalSamples.empty())
+    return juce::String::fromUTF8("먼저 WAV를 선택해 주세요.");
+  if (!readSampleEdits(value, nextEdits))
+    return juce::String::fromUTF8("샘플 편집 값이 잘못됐습니다.");
+  if (nextEdits == sampleEdits)
+    return {};
+  auto rendered = renderSample(originalSamples, nextEdits);
+  if (!rendered.error.empty())
+    return juce::String::fromUTF8(rendered.error.c_str());
+  applySampleRender(std::move(rendered), nextEdits);
+  return {};
+}
+
+void AudioEngine::applySampleRender(SampleRenderResult rendered, const SampleEdits &nextEdits) {
+  juce::AudioBuffer<float> next(2, static_cast<int>(rendered.channels[0].size()));
+  for (int channel = 0; channel < 2; ++channel)
+    next.copyFrom(channel, 0, rendered.channels[channel].data(), next.getNumSamples());
+  const auto peaks = samplePeaks(next);
+  detachDevice();
+  samples = std::move(next);
+  sampleEdits = nextEdits;
+  waveform = peaks;
+  position = 0;
+  attachDevice();
 }
 
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
@@ -167,6 +245,8 @@ juce::var AudioEngine::snapshot() const {
   if (hasSample())
     sampleState = object({{"name", sampleFile.getFileName()},
                           {"duration", samples.getNumSamples() / 48000.0},
+                          {"originalFrames", static_cast<int>(originalSamples[0].size())},
+                          {"edits", sampleEditsState(sampleEdits)},
                           {"waveform", waveform}});
   if (plugin) {
     juce::PluginDescription description;
@@ -216,25 +296,115 @@ juce::var AudioEngine::persistentState() const {
     plugin->getStateInformation(state);
   }
   return object({{"samplePath", sampleFile.getFullPathName()},
+                 {"sampleEdits", hasSample() ? sampleEditsState(sampleEdits) : juce::var()},
                  {"pluginPath", pluginFile.getFullPathName()},
                  {"pluginState", state.toBase64Encoding()},
                  {"outputGain", gain.load()},
                  {"bypassed", bypassed.load()}});
 }
 
-juce::String AudioEngine::restore(const juce::var &state) {
-  juce::String error;
-  const auto samplePath = state.getProperty("samplePath", "").toString();
-  const auto pluginPath = state.getProperty("pluginPath", "").toString();
-  if (samplePath.isEmpty()) {
-    detachDevice();
+bool AudioEngine::needsSamplePreparation(const juce::var &state) const {
+  const auto path = state["samplePath"].toString();
+  if (path.isEmpty())
+    return false;
+  if (path != sampleFile.getFullPathName())
+    return true;
+  SampleEdits target;
+  const auto value = state["sampleEdits"];
+  if (value.isVoid())
+    target = SampleEdits{.endFrame = static_cast<int>(originalSamples[0].size())};
+  else if (!readSampleEdits(value, target))
+    return true;
+  return target != sampleEdits;
+}
+
+PreparedSample AudioEngine::prepareSampleState(const juce::var &state) {
+  PreparedSample prepared;
+  const auto path = state["samplePath"].toString();
+  if (path.isEmpty())
+    return prepared;
+  prepared.file = juce::File(path);
+  if (!prepared.file.hasFileExtension("wav") || prepared.file.getSize() > 64 * 1024 * 1024) {
+    prepared.error = juce::String::fromUTF8("64MB 이하 WAV가 필요합니다.");
+    return prepared;
+  }
+  const auto assetId = prepared.file.getFileNameWithoutExtension();
+  if (assetId.length() == 64 && assetId.containsOnly("0123456789abcdef") &&
+      juce::SHA256(prepared.file).toHexString() != assetId) {
+    prepared.error = juce::String::fromUTF8("보관한 원본이 변경됐습니다. 기존 프로젝트를 보존하고 복구해 주세요.");
+    return prepared;
+  }
+  juce::WavAudioFormat format;
+  std::unique_ptr<juce::AudioFormatReader> reader(
+      format.createReaderFor(prepared.file.createInputStream().release(), true));
+  if (!reader || reader->sampleRate != 48000 || reader->numChannels < 1 ||
+      reader->numChannels > 2 || reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 120) {
+    prepared.error = juce::String::fromUTF8("48kHz, 모노 또는 스테레오, 120초 이하 WAV가 필요합니다.");
+    return prepared;
+  }
+  juce::AudioBuffer<float> source(2, static_cast<int>(reader->lengthInSamples));
+  if (!reader->read(&source, 0, source.getNumSamples(), 0, true, true)) {
+    prepared.error = juce::String::fromUTF8("WAV를 읽지 못했습니다.");
+    return prepared;
+  }
+  if (reader->numChannels == 1)
+    source.copyFrom(1, 0, source, 0, 0, source.getNumSamples());
+  prepared.edits = SampleEdits{.endFrame = source.getNumSamples()};
+  if (!state["sampleEdits"].isVoid() && !readSampleEdits(state["sampleEdits"], prepared.edits)) {
+    prepared.error = juce::String::fromUTF8("저장한 샘플 편집 값이 잘못됐습니다.");
+    return prepared;
+  }
+  prepared.original.resize(2);
+  for (int channel = 0; channel < 2; ++channel)
+    prepared.original[channel].assign(source.getReadPointer(channel), source.getReadPointer(channel) + source.getNumSamples());
+  source.setSize(0, 0);
+  auto rendered = renderSample(prepared.original, prepared.edits);
+  if (!rendered.error.empty()) {
+    prepared.error = juce::String::fromUTF8(rendered.error.c_str());
+    return prepared;
+  }
+  prepared.samples.setSize(2, static_cast<int>(rendered.channels[0].size()));
+  for (int channel = 0; channel < 2; ++channel)
+    prepared.samples.copyFrom(channel, 0, rendered.channels[channel].data(), prepared.samples.getNumSamples());
+  prepared.waveform = samplePeaks(prepared.samples);
+  return prepared;
+}
+
+void AudioEngine::applyPreparedSample(PreparedSample prepared) {
+  detachDevice();
+  samples = std::move(prepared.samples);
+  originalSamples = std::move(prepared.original);
+  sampleEdits = prepared.edits;
+  sampleFile = prepared.file;
+  waveform = prepared.waveform;
+  position = 0;
+  if (samples.getNumSamples() == 0)
     playing.store(false);
-    samples.setSize(0, 0);
-    sampleFile = juce::File();
-    position = 0;
-    attachDevice();
-  } else if (samplePath != sampleFile.getFullPathName())
-    error = loadSample(juce::File(samplePath));
+  attachDevice();
+}
+
+juce::String AudioEngine::restorePreparedState(const juce::var &state, PreparedSample prepared) {
+  if (prepared.error.isNotEmpty())
+    return prepared.error;
+  const auto error = restoreNonSampleState(state);
+  if (error.isNotEmpty())
+    return error;
+  applyPreparedSample(std::move(prepared));
+  return {};
+}
+
+juce::String AudioEngine::restore(const juce::var &state) {
+  if (needsSamplePreparation(state))
+    return restorePreparedState(state, prepareSampleState(state));
+  const auto error = restoreNonSampleState(state);
+  if (error.isEmpty() && state["samplePath"].toString().isEmpty() && hasSample())
+    applyPreparedSample({});
+  return error;
+}
+
+juce::String AudioEngine::restoreNonSampleState(const juce::var &state) {
+  juce::String error;
+  const auto pluginPath = state.getProperty("pluginPath", "").toString();
   if (pluginPath.isEmpty()) {
     detachDevice();
     editorWindow.reset();

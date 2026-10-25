@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { bridgeCommandSchema, bridgeSnapshotSchema } from "./bridge-protocol";
+import {
+  bridgeCommandSchema,
+  bridgeSnapshotSchema,
+  PROTOCOL_VERSION,
+} from "./bridge-protocol";
 import { intentLocksSchema } from "./intent-lock-protocol";
 
 const lock = {
@@ -8,7 +12,7 @@ const lock = {
   locked: true,
 };
 const command = {
-  protocolVersion: 1,
+  protocolVersion: PROTOCOL_VERSION,
   commandId: "lock-kick",
   expectedRevision: 4,
   operation: lock,
@@ -57,7 +61,7 @@ describe("Intent Locks 실행 계약", () => {
       intentLocksSchema.safeParse([{ ...lock.target, unknown: true }]).success,
     ).toBe(false);
     const snapshot = {
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       projectId: "phase0",
       revision: 4,
       playing: false,
@@ -65,6 +69,7 @@ describe("Intent Locks 실행 계약", () => {
       sample: null,
       plugin: null,
       canUndo: false,
+      canRedo: false,
       audioDevice: "",
       lastError: "",
       locks: [lock.target],

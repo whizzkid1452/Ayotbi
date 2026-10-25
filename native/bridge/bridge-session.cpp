@@ -418,6 +418,8 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   if (projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy)
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
   if (type == "project.savePackage" || type == "project.openPackage") {
+    if (exportJob)
+      return failure(409, "JOB_RUNNING", juce::String::fromUTF8("WAV 저장이 끝난 뒤 프로젝트 백업을 처리해 주세요."));
     if (chooserOpen)
       return failure(409, "CHOOSER_OPEN", juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
     chooseProjectPackage(type == "project.openPackage");
@@ -832,7 +834,7 @@ void BridgeSession::chooseExportFile() {
       exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("파일 이름의 확장자를 .wav로 정해 다시 저장해 주세요.")}});
       return;
     }
-    if (projectRestoring || pendingSampleEditId.isNotEmpty()) {
+    if (projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy) {
       exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("샘플 준비가 끝난 뒤 다시 내보내 주세요.")}});
       return;
     }

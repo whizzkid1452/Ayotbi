@@ -591,7 +591,7 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool seq
     if (!isValidPluginStateEncoding(state["pluginState"]))
       return juce::String::fromUTF8("플러그인 저장 상태의 형식이나 4MB 한도를 확인해 주세요.");
     juce::MemoryBlock restored;
-    if (!restored.fromBase64Encoding(state.getProperty("pluginState", "").toString()))
+    if (!restored.fromBase64Encoding(state["pluginState"].toString()))
       return juce::String::fromUTF8("플러그인 상태를 읽지 못했습니다.");
     detachDevice();
     plugin->setStateInformation(restored.getData(), static_cast<int>(restored.getSize()));

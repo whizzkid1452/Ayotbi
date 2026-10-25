@@ -9,6 +9,7 @@
 
 namespace ayotbi {
 namespace {
+constexpr int protocolVersion = 2;
 juce::String secret() {
   std::random_device random;
   juce::String value;
@@ -44,8 +45,8 @@ Reply failure(int status, const juce::String &code, const juce::String &message)
 
 bool isValidCommand(const juce::var &command) {
   if (!keys(command, {"protocolVersion", "commandId", "expectedRevision", "operation"}) ||
-      !integer(command["protocolVersion"], 1) ||
-      static_cast<int>(command["protocolVersion"]) != 1 || !command["commandId"].isString() ||
+      !integer(command["protocolVersion"], protocolVersion) ||
+      static_cast<int>(command["protocolVersion"]) != protocolVersion || !command["commandId"].isString() ||
       command["commandId"].toString().isEmpty() || command["commandId"].toString().length() > 128 ||
       !integer(command["expectedRevision"], 9007199254740991.0))
     return false;
@@ -60,7 +61,8 @@ bool isValidCommand(const juce::var &command) {
     return keys(operation, {"type", "bypassed"}) && operation["bypassed"].isBool();
   return keys(operation, {"type"}) &&
          (type == "transport.play" || type == "transport.stop" || type == "sample.choose" ||
-          type == "plugin.choose" || type == "plugin.openEditor" || type == "project.undo");
+          type == "plugin.choose" || type == "plugin.openEditor" || type == "project.undo" ||
+          type == "project.redo");
 }
 
 BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
@@ -77,6 +79,10 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
       lastError =
           juce::String::fromUTF8("저장 문서가 잘못됐습니다. 원본을 보존하고 복구를 중단했습니다.");
     } else {
+      if (saved.hasProperty("history") && !history.restore(saved["history"])) {
+        storageWritable = false;
+        lastError = juce::String::fromUTF8("편집 이력이 잘못됐습니다. 원본 저장 파일을 보존했습니다.");
+      }
       revision = static_cast<juce::int64>(saved["revision"]);
       const auto error = engine->restore(saved["engine"]);
       if (error.isNotEmpty()) {
@@ -135,10 +141,11 @@ void BridgeSession::revokeSession() {
 juce::var BridgeSession::snapshot() const {
   auto state = deviceStarting ? snapshotBeforeDeviceStart.clone() : engine->snapshot();
   auto *data = state.getDynamicObject();
-  data->setProperty("protocolVersion", 1);
+  data->setProperty("protocolVersion", protocolVersion);
   data->setProperty("projectId", "phase0");
   data->setProperty("revision", revision);
-  data->setProperty("canUndo", !undo.empty());
+  data->setProperty("canUndo", history.canUndo());
+  data->setProperty("canRedo", history.canRedo());
   data->setProperty("lastError",
                     deviceStarting
                         ? juce::String::fromUTF8("오디오 장치 연결 확인 중입니다. 응답이 없으면 "
@@ -154,6 +161,7 @@ juce::var BridgeSession::storedDocument() const {
   return object({{"storageVersion", 1},
                  {"revision", revision},
                  {"engine", engine->persistentState()},
+                 {"history", history.serialize()},
                  {"commands", commands}});
 }
 
@@ -185,11 +193,11 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
   if (method == "OPTIONS")
     return {204, juce::var()};
   if (path == "/health" && method == "GET")
-    return {200, object({{"protocolVersion", 1}, {"name", "Ayotbi Bridge"}})};
+    return {200, object({{"protocolVersion", protocolVersion}, {"name", "Ayotbi Bridge"}})};
   if (path == "/pair" && method == "POST") {
     juce::var input;
     if (juce::JSON::parse(body, input).failed() || !keys(input, {"protocolVersion", "code"}) ||
-        !integer(input["protocolVersion"], 1) || static_cast<int>(input["protocolVersion"]) != 1 ||
+        !integer(input["protocolVersion"], protocolVersion) || static_cast<int>(input["protocolVersion"]) != protocolVersion ||
         !input["code"].isString())
       return failure(400, "INVALID_REQUEST",
                      juce::String::fromUTF8("연결 요청 형식이 잘못됐습니다."));
@@ -201,7 +209,7 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
     token = secret();
     sessionExpires = juce::Time::getMillisecondCounterHiRes() + 30 * 60 * 1000;
     pairingExpires = 0;
-    return {200, object({{"token", token}, {"protocolVersion", 1}, {"expiresInSeconds", 1800}})};
+    return {200, object({{"token", token}, {"protocolVersion", protocolVersion}, {"expiresInSeconds", 1800}})};
   }
   if (token.isEmpty() || authorization != "Bearer " + token ||
       juce::Time::getMillisecondCounterHiRes() > sessionExpires)
@@ -248,6 +256,9 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   if (results.size() >= 2048)
     return failure(409, "SESSION_LIMIT",
                    juce::String::fromUTF8("Phase 0 명령 기록 한도에 도달했습니다."));
+  if (revision == 9007199254740991LL)
+    return failure(409, "REVISION_EXHAUSTED",
+                   juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다."));
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
   const auto previous = engine->persistentState();
@@ -280,20 +291,23 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                      juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
     chooseFile(type == "plugin.choose");
   } else if (type == "project.undo") {
-    if (undo.empty())
+    if (!history.canUndo())
       return failure(409, "UNDO_EMPTY", juce::String::fromUTF8("되돌릴 편집이 없습니다."));
-    auto error = engine->restore(undo.back());
-    if (error.isNotEmpty())
-      return failure(500, "RESTORE_FAILED", error);
-    undo.pop_back();
+    if (!restoreCheckpoint(history.undoTarget(), previous))
+      return failure(500, "RESTORE_FAILED", lastError);
+    history.didUndo(previous);
+  } else if (type == "project.redo") {
+    if (!history.canRedo())
+      return failure(409, "REDO_EMPTY", juce::String::fromUTF8("다시 실행할 편집이 없습니다."));
+    if (!restoreCheckpoint(history.redoTarget(), previous))
+      return failure(500, "RESTORE_FAILED", lastError);
+    history.didRedo(previous);
   }
   const auto editsDocument =
       type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass";
-  if (editsDocument) {
-    if (undo.size() == 32)
-      undo.erase(undo.begin());
-    undo.push_back(previous);
-  }
+  if (editsDocument && juce::JSON::toString(previous, true) !=
+                           juce::JSON::toString(engine->persistentState(), true))
+    history.record(previous);
   ++revision;
   auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
   results[id] = result;
@@ -330,12 +344,32 @@ void BridgeSession::chooseFile(bool isPlugin) {
 }
 
 void BridgeSession::commitNativeEdit(const juce::var &previous) {
-  if (undo.size() == 32)
-    undo.erase(undo.begin());
-  undo.push_back(previous);
+  if (juce::JSON::toString(previous, true) ==
+      juce::JSON::toString(engine->persistentState(), true))
+    return;
+  if (revision == 9007199254740991LL) {
+    restoreCheckpoint(previous, engine->persistentState());
+    lastError = juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다.");
+    return;
+  }
+  history.record(previous);
   ++revision;
   if (!persist())
     lastError = juce::String::fromUTF8("로컬 변경 저장에 실패했습니다.");
+}
+
+bool BridgeSession::restoreCheckpoint(const juce::var &target, const juce::var &previous) {
+  const auto error = engine->restore(target);
+  if (error.isEmpty())
+    return true;
+  const auto rollbackError = engine->restore(previous);
+  lastError = error;
+  if (rollbackError.isNotEmpty()) {
+    storageWritable = false;
+    engine->setPlaying(false);
+    lastError += juce::String::fromUTF8(" 이전 상태 복원도 실패해 편집을 중단했습니다: ") + rollbackError;
+  }
+  return false;
 }
 
 void BridgeSession::pollPluginChanges() {

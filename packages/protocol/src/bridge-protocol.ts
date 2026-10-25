@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const BRIDGE_URL = "http://127.0.0.1:45821";
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const identifier = z.string().min(1).max(128);
@@ -23,6 +23,7 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
     bypassed: z.boolean(),
   }),
   z.strictObject({ type: z.literal("project.undo") }),
+  z.strictObject({ type: z.literal("project.redo") }),
 ]);
 
 export const bridgeCommandSchema = z.strictObject({
@@ -61,6 +62,7 @@ export const bridgeSnapshotSchema = z.strictObject({
     })
     .nullable(),
   canUndo: z.boolean(),
+  canRedo: z.boolean(),
   audioDevice: z.string(),
   lastError: z.string(),
 });

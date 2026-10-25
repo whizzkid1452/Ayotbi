@@ -11,7 +11,7 @@ import {
 } from "./bridge-session-storage";
 
 const initialSnapshot: BridgeSnapshot = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   projectId: "phase0",
   revision: 0,
   playing: false,
@@ -19,6 +19,7 @@ const initialSnapshot: BridgeSnapshot = {
   sample: null,
   plugin: null,
   canUndo: false,
+  canRedo: false,
   audioDevice: "device",
   lastError: "",
 };
@@ -39,7 +40,7 @@ function createFixture() {
     checkVersion: vi.fn(async () => {}),
     pair: vi.fn(async () => ({
       token: "a".repeat(64),
-      protocolVersion: 1 as const,
+      protocolVersion: 2 as const,
       expiresInSeconds: 1800,
     })),
     readSnapshot: vi.fn(async () => snapshot),
@@ -78,6 +79,51 @@ function createFixture() {
 }
 
 describe("웹 브리지 제어와 복구", () => {
+  test.each(["applied", "unknown"])(
+    "이전 버전의 미완료 명령은 ID로만 조회하고 새 버전으로 재전송하지 않는다: %s",
+    async (outcome) => {
+      const fixture = createFixture();
+      fixture.storage.write({
+        token: "a".repeat(64),
+        pendingCommand: {
+          protocolVersion: 1,
+          commandId: "legacy-command",
+          expectedRevision: 0,
+          operation: { type: "project.undo" },
+        },
+      });
+      if (outcome === "unknown") {
+        fixture.remotes.readCommandResult = vi.fn(async () => {
+          throw new BridgeRequestError(
+            404,
+            "COMMAND_UNKNOWN",
+            "완료 기록 없음",
+          );
+        });
+      } else {
+        fixture.remotes.readCommandResult = vi.fn(async () => ({
+          commandId: "legacy-command",
+          status: "applied" as const,
+          revision: 1,
+        }));
+      }
+      const controller = fixture.createController();
+      await controller.reconnect();
+      await controller.retryPending();
+      expect(fixture.remotes.readCommandResult).toHaveBeenCalledWith({
+        token: "a".repeat(64),
+        commandId: "legacy-command",
+      });
+      expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+      if (outcome === "unknown") {
+        expect(fixture.storage.read().pendingCommand?.commandId).toBe(
+          "legacy-command",
+        );
+        expect(controller.getSnapshot().error).toContain("이전 버전");
+      } else expect(fixture.storage.read().pendingCommand).toBeNull();
+    },
+  );
+
   test("브리지 리비전으로 편집하고 새로고침한 컨트롤러가 서버 상태를 복구한다", async () => {
     const fixture = createFixture();
     const first = fixture.createController();
@@ -86,7 +132,7 @@ describe("웹 브리지 제어와 복구", () => {
     expect(fixture.remotes.applyCommand).toHaveBeenCalledWith({
       token: "a".repeat(64),
       command: {
-        protocolVersion: 1,
+        protocolVersion: 2,
         commandId: "command-1",
         expectedRevision: 0,
         operation: { type: "output.setGain", value: 0.5 },

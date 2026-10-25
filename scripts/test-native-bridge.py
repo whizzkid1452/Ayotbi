@@ -65,12 +65,12 @@ class BridgeTests(unittest.TestCase):
 
     def pair(self):
         code = json.loads((self.folder / "pairing.json").read_text())["code"]
-        status, body, _ = self.request("POST", "/pair", {"protocolVersion": 1, "code": code})
+        status, body, _ = self.request("POST", "/pair", {"protocolVersion": 2, "code": code})
         self.assertEqual(status, 200)
         self.token = body["token"]
 
     def command(self, revision, operation, command_id="test-1"):
-        return {"protocolVersion": 1, "commandId": command_id, "expectedRevision": revision, "operation": operation}
+        return {"protocolVersion": 2, "commandId": command_id, "expectedRevision": revision, "operation": operation}
 
     def test_origin_session_and_pairing_are_independent(self):
         denied = self.request("GET", "/health", origin="https://untrusted.example")
@@ -79,7 +79,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/snapshot")[0], 401)
         self.assertEqual(self.request("OPTIONS", "/commands")[0], 204)
         self.assertEqual(self.request("GET", "/health", extra_headers={"Host": "untrusted.example"})[0], 403)
-        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 1, "code": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 2, "code": "wrong"})[0], 401)
         self.pair()
         self.assertEqual(self.request("GET", "/snapshot")[0], 200)
         self.assertEqual(os.stat(self.folder / "pairing.json").st_mode & 0o777, 0o600)
@@ -113,7 +113,7 @@ class BridgeTests(unittest.TestCase):
             {"type": "plugin.setParameter", "index": 0.5, "value": 0.2},
         ]:
             self.assertEqual(self.request("POST", "/commands", self.command(0, operation))[0], 400)
-        invalid_version = self.command(0, {"type": "transport.stop"}) | {"protocolVersion": 2}
+        invalid_version = self.command(0, {"type": "transport.stop"}) | {"protocolVersion": 1}
         self.assertEqual(self.request("POST", "/commands", invalid_version)[0], 400)
         self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "transport.play"}))[1]["code"], "SAMPLE_REQUIRED")
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
@@ -129,8 +129,76 @@ class BridgeTests(unittest.TestCase):
 
     def test_pairing_attempts_are_limited(self):
         for _ in range(5):
-            self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 1, "code": "wrong"})[0], 401)
-        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 1, "code": "wrong"})[0], 429)
+            self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 2, "code": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 2, "code": "wrong"})[0], 429)
+
+    def test_undo_redo_survive_restart_and_new_edits_discard_redo(self):
+        self.pair()
+        def apply(revision, operation, identifier):
+            response = self.request("POST", "/commands", self.command(revision, operation, identifier))
+            self.assertEqual(response[0], 200, response[1])
+        apply(0, {"type": "output.setGain", "value": 0.4}, "gain-a")
+        apply(1, {"type": "output.setGain", "value": 0.7}, "gain-b")
+        apply(2, {"type": "project.undo"}, "undo-b")
+        self.stop()
+        self.start()
+        self.pair()
+        restored = self.request("GET", "/snapshot")[1]
+        self.assertEqual(restored["revision"], 3)
+        self.assertTrue(restored["canUndo"])
+        self.assertTrue(restored["canRedo"])
+        self.assertAlmostEqual(restored["outputGain"], 0.4, places=5)
+        apply(3, {"type": "transport.stop"}, "stop")
+        apply(4, {"type": "project.redo"}, "redo-b")
+        self.assertAlmostEqual(self.request("GET", "/snapshot")[1]["outputGain"], 0.7, places=5)
+        apply(5, {"type": "project.undo"}, "undo-again")
+        apply(6, {"type": "output.setGain", "value": 0.9}, "new-branch")
+        self.assertFalse(self.request("GET", "/snapshot")[1]["canRedo"])
+        self.assertEqual(self.request("POST", "/commands", self.command(7, {"type": "project.redo"}, "empty"))[1]["code"], "REDO_EMPTY")
+        saved = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(saved["history"]["version"], 1)
+        self.assertEqual(len(saved["history"]["undo"]), 2)
+        self.assertEqual(saved["history"]["redo"], [])
+
+    def test_history_retains_the_latest_128_edits(self):
+        self.pair()
+        for index in range(132):
+            response = self.request("POST", "/commands", self.command(index, {"type": "output.setGain", "value": 0.3 if index % 2 == 0 else 0.6}, f"edit-{index}"))
+            self.assertEqual(response[0], 200)
+        saved = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(len(saved["history"]["undo"]), 128)
+        self.assertEqual(saved["revision"], 132)
+
+    def test_invalid_history_is_preserved_and_blocks_edits(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.4}))
+        self.stop()
+        document = json.loads((self.folder / "project.json").read_text())
+        document["history"] = {"version": 1, "undo": [{"unknown": True}], "redo": []}
+        source = json.dumps(document)
+        (self.folder / "project.json").write_text(source)
+        self.start()
+        self.pair()
+        response = self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "invalid"))
+        self.assertEqual(response[1]["code"], "RECOVERY_REQUIRED")
+        self.assertEqual((self.folder / "project.json").read_text(), source)
+
+    def test_failed_undo_restores_current_state_and_keeps_revision(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.4}))
+        self.stop()
+        document = json.loads((self.folder / "project.json").read_text())
+        missing = dict(document["engine"], samplePath=str(self.folder / "missing.wav"))
+        document["history"] = {"version": 1, "undo": [missing], "redo": []}
+        (self.folder / "project.json").write_text(json.dumps(document))
+        self.start()
+        self.pair()
+        response = self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "failed"))
+        self.assertEqual(response[1]["code"], "RESTORE_FAILED")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["revision"], 1)
+        self.assertAlmostEqual(snapshot["outputGain"], 0.4, places=5)
+        self.assertTrue(snapshot["canUndo"])
 
     def test_device_start_does_not_block_connection_server(self):
         self.stop()

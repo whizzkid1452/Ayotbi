@@ -3,6 +3,8 @@ import {
   bridgeCommandSchema,
   bridgeSnapshotSchema,
   exportStatusSchema,
+  commandResultSchema,
+  sampleEditsSchema,
 } from "./bridge-protocol";
 
 const command = {
@@ -105,4 +107,59 @@ test("WAV 저장 결과는 유효한 프레임·피크·고정 리비전만 받�
       exportStatusSchema.safeParse({ ...result, ...changes }).success,
     ).toBe(false);
   }
+});
+describe("비파괴 샘플 편집 계약", () => {
+  const edits = {
+    startFrame: 10,
+    endFrame: 48000,
+    gain: 0.8,
+    reversed: true,
+    pitchSemitones: 12,
+    timeStretch: 1.5,
+    fadeInFrames: 100,
+    fadeOutFrames: 100,
+  };
+  test("편집과 변환 중·실패·적용 결과를 구분한다", () => {
+    expect(
+      bridgeCommandSchema.parse({
+        ...command,
+        operation: { type: "sample.setEdits", edits },
+      }).operation.type,
+    ).toBe("sample.setEdits");
+    expect(
+      commandResultSchema.parse({
+        commandId: "render-1",
+        status: "pending",
+        revision: 0,
+      }).status,
+    ).toBe("pending");
+    expect(
+      commandResultSchema.parse({
+        commandId: "render-1",
+        status: "failed",
+        revision: 0,
+        code: "RENDER_INTERRUPTED",
+        message: "적용하지 않음",
+      }).status,
+    ).toBe("failed");
+  });
+  test.each([
+    { startFrame: 48000 },
+    { endFrame: 0 },
+    { endFrame: 48000 * 120 + 1 },
+    { startFrame: 0.5 },
+    { gain: NaN },
+    { gain: 1.01 },
+    { reversed: "true" },
+    { pitchSemitones: 25 },
+    { timeStretch: 0.49 },
+    { timeStretch: 2.01 },
+    { fadeInFrames: 72000 },
+    { fadeOutFrames: -1 },
+    { path: "/private/wav" },
+  ])("경계와 모르는 필드를 거절한다: %j", (changes) => {
+    expect(sampleEditsSchema.safeParse({ ...edits, ...changes }).success).toBe(
+      false,
+    );
+  });
 });

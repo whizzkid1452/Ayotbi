@@ -5,6 +5,7 @@ import { Waveform } from "./bridge/components/waveform";
 import { SampleImport } from "./bridge/components/sample-import";
 import { ValueControl } from "./bridge/components/value-control";
 import { ExportPanel } from "./bridge/components/export-panel";
+import { SampleEditor } from "./bridge/components/sample-editor";
 
 const statusLabels = {
   disconnected: "연결 대기",
@@ -159,8 +160,7 @@ export function App({ controller }: { controller: BridgeController }) {
               <>
                 <Waveform peaks={snapshot.sample.waveform} />
                 <p className="sample-meta">
-                  48 kHz · {snapshot.sample.duration.toFixed(2)}초 · 프로젝트에
-                  보관한 원본
+                  48 kHz · {snapshot.sample.duration.toFixed(2)}초 · 편집된 소리
                 </p>
               </>
             ) : (
@@ -216,6 +216,21 @@ export function App({ controller }: { controller: BridgeController }) {
                 void controller.execute({ type: "output.setGain", value });
               }}
             />
+            {snapshot?.sample?.edits && snapshot.sample.originalFrames && (
+              <SampleEditor
+                key={JSON.stringify([
+                  snapshot.sample.name,
+                  snapshot.sample.originalFrames,
+                  snapshot.sample.edits,
+                ])}
+                edits={snapshot.sample.edits}
+                originalFrames={snapshot.sample.originalFrames}
+                disabled={disabled}
+                onApply={(edits) => {
+                  void controller.execute({ type: "sample.setEdits", edits });
+                }}
+              />
+            )}
           </section>
           <section className="panel plugin">
             <div className="section-title">

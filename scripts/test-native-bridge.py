@@ -2,6 +2,8 @@
 import base64
 import hashlib
 import io
+import math
+import struct
 import wave
 import http.client
 import json
@@ -192,6 +194,111 @@ class BridgeTests(unittest.TestCase):
         self.stop()
         self.start()
         self.assertFalse(list((self.folder / "uploads").iterdir()))
+
+    def seed_sample(self, frames=48000):
+        self.stop()
+        sample = self.folder / "original.wav"
+        with wave.open(str(sample), "wb") as audio:
+            audio.setnchannels(2)
+            audio.setsampwidth(2)
+            audio.setframerate(48000)
+            second = b"".join(struct.pack("<hh", int(math.sin(frame * 2 * math.pi * 440 / 48000) * 10000),
+                                           int(math.sin(frame * 2 * math.pi * 440 / 48000) * 5000))
+                              for frame in range(48000))
+            audio.writeframes((second * math.ceil(frames / 48000))[:frames * 4])
+        saved = {"storageVersion": 1, "revision": 0, "commands": [], "engine": {
+            "samplePath": str(sample), "pluginPath": "", "pluginState": "", "outputGain": 0.2,
+            "bypassed": False,
+        }}
+        (self.folder / "project.json").write_text(json.dumps(saved))
+        self.start()
+        self.pair()
+        return sample
+
+    def wait_command(self, command_id):
+        for _ in range(300):
+            status, result, _ = self.request("GET", "/commands/" + command_id)
+            self.assertEqual(status, 200)
+            if result["status"] != "pending":
+                return result
+            time.sleep(0.1)
+        self.fail("샘플 변환 완료 시간 초과")
+
+    def test_sample_edits_preserve_source_and_restore_after_restart(self):
+        sample = self.seed_sample()
+        digest = hashlib.sha256(sample.read_bytes()).hexdigest()
+        edits = {"startFrame": 12000, "endFrame": 36000, "gain": 0.5, "reversed": True,
+                 "pitchSemitones": 12, "timeStretch": 1.5, "fadeInFrames": 240, "fadeOutFrames": 120}
+        command = self.command(0, {"type": "sample.setEdits", "edits": edits}, "sample-edit")
+        status, pending, _ = self.request("POST", "/commands", command)
+        self.assertEqual((status, pending["status"]), (202, "pending"))
+        result = self.wait_command("sample-edit")
+        self.assertEqual(result["status"], "applied")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["sample"]["edits"], edits)
+        self.assertAlmostEqual(snapshot["sample"]["duration"], 0.75)
+        self.assertEqual(snapshot["sample"]["originalFrames"], 48000)
+        self.assertEqual(self.request("POST", "/commands", command)[1], result)
+        self.assertEqual(hashlib.sha256(sample.read_bytes()).hexdigest(), digest)
+        self.stop()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sample"]["edits"], edits)
+        # A subsequent change can be undone to the restored edited sound.
+        self.request("POST", "/commands", self.command(1, {"type": "output.setGain", "value": 0.4}, "gain"))
+        self.request("POST", "/commands", self.command(2, {"type": "project.undo"}, "undo-gain"))
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sample"]["edits"], edits)
+
+    def test_sample_edit_undo_and_actual_source_bounds(self):
+        self.seed_sample()
+        edits = {"startFrame": 0, "endFrame": 48001, "gain": 1, "reversed": False,
+                 "pitchSemitones": 0, "timeStretch": 1, "fadeInFrames": 0, "fadeOutFrames": 0}
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "sample.setEdits", "edits": edits}))[0], 422)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+        edits["endFrame"] = 48000
+        no_op = self.request("POST", "/commands", self.command(0, {"type": "sample.setEdits", "edits": edits}, "no-op"))
+        self.assertEqual((no_op[0], no_op[1]["revision"]), (200, 0))
+        self.assertFalse(self.request("GET", "/snapshot")[1]["canUndo"])
+        edits["endFrame"] = 24000
+        self.request("POST", "/commands", self.command(0, {"type": "sample.setEdits", "edits": edits}, "trim"))
+        self.assertEqual(self.wait_command("trim")["status"], "applied")
+        self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "undo-trim"))
+        sample = self.request("GET", "/snapshot")[1]["sample"]
+        self.assertEqual(sample["edits"]["endFrame"], 48000)
+        self.assertAlmostEqual(sample["duration"], 1)
+
+    def test_pending_sample_job_does_not_block_snapshot_or_health(self):
+        self.seed_sample(frames=48000 * 120)
+        edits = {"startFrame": 0, "endFrame": 48000 * 120, "gain": 1, "reversed": False,
+                 "pitchSemitones": 12, "timeStretch": 2, "fadeInFrames": 0, "fadeOutFrames": 0}
+        command = self.command(0, {"type": "sample.setEdits", "edits": edits}, "long-render")
+        self.assertEqual(self.request("POST", "/commands", command)[0], 202)
+        started = time.monotonic()
+        self.assertEqual(self.request("GET", "/health")[0], 200)
+        self.assertEqual(self.request("GET", "/snapshot")[0], 200)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.4}, "blocked"))[1]["code"], "JOB_RUNNING")
+        self.assertEqual(self.request("POST", "/commands", command)[1]["status"], "pending")
+        result = self.wait_command("long-render")
+        self.assertEqual(result["status"], "applied")
+        self.assertAlmostEqual(self.request("GET", "/snapshot")[1]["sample"]["duration"], 240)
+
+    def test_interrupted_sample_job_is_reported_as_failed_without_applying(self):
+        self.seed_sample()
+        self.stop()
+        path = self.folder / "project.json"
+        saved = json.loads(path.read_text())
+        command = self.command(0, {"type": "transport.stop"}, "interrupted")
+        saved["commands"] = [{"body": json.dumps(command), "result": {
+            "commandId": "interrupted", "status": "pending", "revision": 0,
+        }}]
+        path.write_text(json.dumps(saved))
+        self.start()
+        self.pair()
+        result = self.request("GET", "/commands/interrupted")[1]
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["code"], "RENDER_INTERRUPTED")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
 
     def test_origin_session_and_pairing_are_independent(self):
         denied = self.request("GET", "/health", origin="https://untrusted.example")

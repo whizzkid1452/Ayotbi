@@ -9,6 +9,50 @@ juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> prope
   return juce::var(value);
 }
 
+namespace {
+juce::var sampleEditsState(const SampleEdits &edits) {
+  return object({{"startFrame", edits.startFrame}, {"endFrame", edits.endFrame},
+                 {"gain", edits.gain}, {"reversed", edits.reversed},
+                 {"pitchSemitones", edits.pitchSemitones}, {"timeStretch", edits.timeStretch},
+                 {"fadeInFrames", edits.fadeInFrames}, {"fadeOutFrames", edits.fadeOutFrames}});
+}
+juce::var samplePeaks(const juce::AudioBuffer<float> &buffer) {
+  juce::Array<juce::var> peaks;
+  const auto count = std::min(128, buffer.getNumSamples());
+  for (int index = 0; index < count; ++index) {
+    const auto start = index * buffer.getNumSamples() / count;
+    const auto end = (index + 1) * buffer.getNumSamples() / count;
+    peaks.add(juce::jlimit(0.0f, 1.0f, buffer.getMagnitude(start, end - start)));
+  }
+  return peaks;
+}
+} // namespace
+
+bool readSampleEdits(const juce::var &value, SampleEdits &edits) {
+  auto *object = value.getDynamicObject();
+  if (!object || object->getProperties().size() != 8)
+    return false;
+  for (const auto *name : {"startFrame", "endFrame", "gain", "pitchSemitones", "timeStretch",
+                           "fadeInFrames", "fadeOutFrames"}) {
+    const auto number = value[name];
+    if ((!number.isInt() && !number.isInt64() && !number.isDouble()) ||
+        !std::isfinite(static_cast<double>(number)))
+      return false;
+  }
+  if (!value["reversed"].isBool())
+    return false;
+  for (const auto *name : {"startFrame", "endFrame", "fadeInFrames", "fadeOutFrames"}) {
+    const auto number = static_cast<double>(value[name]);
+    if (number < 0 || number > 48000 * 240 || std::floor(number) != number)
+      return false;
+  }
+  edits = {static_cast<int>(value["startFrame"]), static_cast<int>(value["endFrame"]),
+           static_cast<double>(value["gain"]), static_cast<bool>(value["reversed"]),
+           static_cast<double>(value["pitchSemitones"]), static_cast<double>(value["timeStretch"]),
+           static_cast<int>(value["fadeInFrames"]), static_cast<int>(value["fadeOutFrames"])};
+  return validateSampleEdits(edits, 48000 * 120).empty();
+}
+
 AudioEngine::AudioEngine() {
   formats.registerBasicFormats();
   juce::addDefaultFormatsToManager(pluginFormats);
@@ -80,20 +124,53 @@ juce::String AudioEngine::loadSample(const juce::File &file) {
     return juce::String::fromUTF8("WAV를 읽지 못했습니다.");
   if (reader->numChannels == 1)
     next.copyFrom(1, 0, next, 0, 0, next.getNumSamples());
-  juce::Array<juce::var> peaks;
-  for (int index = 0; index < 128; ++index) {
-    const auto start = index * next.getNumSamples() / 128;
-    const auto end = std::max(start + 1, (index + 1) * next.getNumSamples() / 128);
-    peaks.add(juce::jlimit(0.0f, 1.0f, next.getMagnitude(0, start, end - start)));
+  SampleChannels originals(2);
+  for (int channel = 0; channel < 2; ++channel) {
+    const auto *data = next.getReadPointer(channel);
+    originals[channel].assign(data, data + next.getNumSamples());
+    if (!std::all_of(originals[channel].begin(), originals[channel].end(),
+                     [](float value) { return std::isfinite(value); }))
+      return juce::String::fromUTF8("WAV에 유한하지 않은 오디오 값이 있습니다.");
   }
+  const auto peaks = samplePeaks(next);
   detachDevice();
   playing.store(false);
+  originalSamples = std::move(originals);
+  sampleEdits = SampleEdits{.endFrame = next.getNumSamples()};
   samples = std::move(next);
   position = 0;
   sampleFile = file;
   waveform = peaks;
   attachDevice();
   return {};
+}
+
+juce::String AudioEngine::setSampleEdits(const juce::var &value) {
+  SampleEdits nextEdits;
+  if (originalSamples.empty())
+    return juce::String::fromUTF8("먼저 WAV를 선택해 주세요.");
+  if (!readSampleEdits(value, nextEdits))
+    return juce::String::fromUTF8("샘플 편집 값이 잘못됐습니다.");
+  if (nextEdits == sampleEdits)
+    return {};
+  auto rendered = renderSample(originalSamples, nextEdits);
+  if (!rendered.error.empty())
+    return juce::String::fromUTF8(rendered.error.c_str());
+  applySampleRender(std::move(rendered), nextEdits);
+  return {};
+}
+
+void AudioEngine::applySampleRender(SampleRenderResult rendered, const SampleEdits &nextEdits) {
+  juce::AudioBuffer<float> next(2, static_cast<int>(rendered.channels[0].size()));
+  for (int channel = 0; channel < 2; ++channel)
+    next.copyFrom(channel, 0, rendered.channels[channel].data(), next.getNumSamples());
+  const auto peaks = samplePeaks(next);
+  detachDevice();
+  samples = std::move(next);
+  sampleEdits = nextEdits;
+  waveform = peaks;
+  position = 0;
+  attachDevice();
 }
 
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
@@ -167,6 +244,8 @@ juce::var AudioEngine::snapshot() const {
   if (hasSample())
     sampleState = object({{"name", sampleFile.getFileName()},
                           {"duration", samples.getNumSamples() / 48000.0},
+                          {"originalFrames", static_cast<int>(originalSamples[0].size())},
+                          {"edits", sampleEditsState(sampleEdits)},
                           {"waveform", waveform}});
   if (plugin) {
     juce::PluginDescription description;
@@ -216,6 +295,7 @@ juce::var AudioEngine::persistentState() const {
     plugin->getStateInformation(state);
   }
   return object({{"samplePath", sampleFile.getFullPathName()},
+                 {"sampleEdits", hasSample() ? sampleEditsState(sampleEdits) : juce::var()},
                  {"pluginPath", pluginFile.getFullPathName()},
                  {"pluginState", state.toBase64Encoding()},
                  {"outputGain", gain.load()},
@@ -230,11 +310,22 @@ juce::String AudioEngine::restore(const juce::var &state) {
     detachDevice();
     playing.store(false);
     samples.setSize(0, 0);
+    originalSamples.clear();
+    sampleEdits = {};
     sampleFile = juce::File();
     position = 0;
     attachDevice();
   } else if (samplePath != sampleFile.getFullPathName())
     error = loadSample(juce::File(samplePath));
+  if (error.isNotEmpty())
+    return error;
+  if (samplePath.isNotEmpty()) {
+    const auto restoredEdits = state.getProperty("sampleEdits", juce::var());
+    const auto defaults = SampleEdits{.endFrame = static_cast<int>(originalSamples[0].size())};
+    error = setSampleEdits(restoredEdits.isVoid() ? sampleEditsState(defaults) : restoredEdits);
+    if (error.isNotEmpty())
+      return error;
+  }
   if (pluginPath.isEmpty()) {
     detachDevice();
     editorWindow.reset();

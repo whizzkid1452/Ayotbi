@@ -1,4 +1,5 @@
 #pragma once
+#include "../sample-dsp/sample-dsp.h"
 #include <atomic>
 #include "../render/offline-render.h"
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -11,6 +12,9 @@ public:
   ~AudioEngine() override;
   juce::String startDevice(const juce::String &outputDevice = {});
   juce::String loadSample(const juce::File &file);
+  juce::String setSampleEdits(const juce::var &value);
+  SampleChannels copyOriginalSamples() const { return originalSamples; }
+  void applySampleRender(SampleRenderResult result, const SampleEdits &edits);
   juce::String loadPlugin(const juce::File &file);
   void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
   void releaseResources() override;
@@ -62,6 +66,8 @@ private:
   juce::AudioFormatManager formats;
   juce::AudioPluginFormatManager pluginFormats;
   juce::AudioBuffer<float> samples;
+  SampleChannels originalSamples;
+  SampleEdits sampleEdits;
   juce::File sampleFile, pluginFile;
   juce::var waveform;
   std::unique_ptr<juce::AudioPluginInstance> plugin;
@@ -73,5 +79,6 @@ private:
   double deviceRate = 48000;
   bool deviceAttached = false;
 };
+bool readSampleEdits(const juce::var &value, SampleEdits &edits);
 juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> properties);
 } // namespace ayotbi

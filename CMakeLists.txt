@@ -13,8 +13,18 @@ set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(JUCE httplib)
+FetchContent_Declare(signalsmith-linear
+  URL https://github.com/Signalsmith-Audio/linear/archive/refs/tags/0.6.6.tar.gz
+  URL_HASH SHA256=e6d6a914189894fd728111b2a3209445ecd065aa9a5c1958f41b64ac3cef8b32)
+FetchContent_Declare(signalsmith-stretch
+  URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da.tar.gz
+  URL_HASH SHA256=4dc468e46f208415ca66567cacfd8fb22b01d321fcdb4c2452278fee2426b09d)
+FetchContent_MakeAvailable(JUCE httplib signalsmith-linear signalsmith-stretch)
+add_library(AyotbiSampleDsp STATIC native/sample-dsp/sample-dsp.cpp)
+target_link_libraries(AyotbiSampleDsp PRIVATE signalsmith-stretch)
+target_include_directories(AyotbiSampleDsp PUBLIC native/sample-dsp)
 juce_add_gui_app(AyotbiBridge PRODUCT_NAME "Ayotbi Bridge" BUNDLE_ID "com.ayotbi.bridge.phase0")
+juce_add_bundle_resources_directory(AyotbiBridge "${CMAKE_CURRENT_SOURCE_DIR}/licenses")
 target_sources(AyotbiBridge PRIVATE
   native/bridge/main.cpp
   native/bridge/bridge-session.cpp
@@ -26,7 +36,7 @@ target_compile_definitions(AyotbiBridge PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
 target_link_libraries(AyotbiBridge PRIVATE
-  juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography httplib::httplib
+  juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography httplib::httplib AyotbiSampleDsp
   juce::juce_recommended_config_flags)
 enable_testing()
 
@@ -39,3 +49,6 @@ target_compile_definitions(AyotbiRenderTests PRIVATE
 target_link_libraries(AyotbiRenderTests PRIVATE
   juce::juce_audio_formats juce::juce_audio_processors juce::juce_recommended_config_flags)
 add_test(NAME offline-render COMMAND AyotbiRenderTests)
+add_executable(AyotbiSampleDspTests native/sample-dsp/sample-dsp.test.cpp)
+target_link_libraries(AyotbiSampleDspTests PRIVATE AyotbiSampleDsp)
+add_test(NAME sample-dsp COMMAND AyotbiSampleDspTests)

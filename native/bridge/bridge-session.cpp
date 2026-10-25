@@ -52,6 +52,10 @@ bool isValidCommand(const juce::var &command) {
     return false;
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  if (type == "sample.setEdits") {
+    SampleEdits edits;
+    return keys(operation, {"type", "edits"}) && readSampleEdits(operation["edits"], edits);
+  }
   if (type == "output.setGain")
     return keys(operation, {"type", "value"}) && normalized(operation["value"]);
   if (type == "sample.useAsset")
@@ -124,6 +128,10 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
         for (const auto &entry : *savedCommands) {
           const auto id = entry["result"]["commandId"].toString();
           results[id] = entry["result"];
+          if (results[id]["status"].toString() == "pending")
+            results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                                  {"code", "RENDER_INTERRUPTED"},
+                                  {"message", juce::String::fromUTF8("변환 중 브리지가 종료돼 적용하지 않았습니다.")}});
           commandBodies[id] = entry["body"].toString();
         }
     }
@@ -368,6 +376,10 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
   const auto previous = engine->persistentState();
+  if (pendingSampleEditId.isNotEmpty() && type != "transport.stop")
+    return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
+  if (type == "sample.setEdits")
+    return startSampleEdit(command, previous);
   if (type == "transport.play") {
     if (!engine->hasSample())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
@@ -439,6 +451,84 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   }
   lastError.clear();
   return {200, result};
+}
+
+Reply BridgeSession::startSampleEdit(const juce::var &command, const juce::var &previous) {
+  SampleEdits edits;
+  auto source = engine->copyOriginalSamples();
+  if (source.empty() || !readSampleEdits(command["operation"]["edits"], edits))
+    return failure(422, "SAMPLE_EDIT_REJECTED", juce::String::fromUTF8("편집할 WAV와 유효한 값이 필요합니다."));
+  const auto error = validateSampleEdits(edits, static_cast<int>(source[0].size()));
+  if (!error.empty())
+    return failure(422, "SAMPLE_EDIT_REJECTED", juce::String::fromUTF8(error.c_str()));
+  const auto id = command["commandId"].toString();
+  SampleEdits currentEdits;
+  if (readSampleEdits(previous["sampleEdits"], currentEdits) && currentEdits == edits) {
+    auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
+    results[id] = result;
+    commandBodies[id] = juce::JSON::toString(command, true);
+    if (!persist()) {
+      results.erase(id);
+      commandBodies.erase(id);
+      return failure(507, "SAVE_FAILED", juce::String::fromUTF8("명령 완료 기록을 저장하지 못했습니다."));
+    }
+    return {200, result};
+  }
+  auto result = object({{"commandId", id}, {"status", "pending"}, {"revision", revision}});
+  results[id] = result;
+  commandBodies[id] = juce::JSON::toString(command, true);
+  if (!persist()) {
+    results.erase(id);
+    commandBodies.erase(id);
+    return failure(507, "SAVE_FAILED", juce::String::fromUTF8("변환 복구 정보를 저장하지 못해 시작하지 않았습니다."));
+  }
+  pendingSampleEditId = id;
+  std::thread([source = std::move(source), edits, id, sourceRevision = revision, previous,
+               active = alive, state = this]() mutable {
+    SampleRenderResult rendered;
+    try {
+      rendered = renderSample(source, edits);
+    } catch (const std::exception &) {
+      rendered.error = "샘플 변환에 필요한 메모리나 처리 자원이 부족합니다.";
+    }
+    juce::MessageManager::callAsync([active, state, id, sourceRevision, previous, edits,
+                                     rendered = std::move(rendered)]() mutable {
+      if (active->load())
+        state->finishSampleEdit(id, sourceRevision, previous, edits, std::move(rendered));
+    });
+  }).detach();
+  return {202, result};
+}
+
+void BridgeSession::finishSampleEdit(const juce::String &id, juce::int64 sourceRevision,
+                                     const juce::var &previous, const SampleEdits &edits,
+                                     SampleRenderResult rendered) {
+  if (pendingSampleEditId != id)
+    return;
+  pendingSampleEditId.clear();
+  if (sourceRevision != revision || !rendered.error.empty()) {
+    const auto message = sourceRevision != revision
+        ? juce::String::fromUTF8("변환 중 프로젝트가 바뀌어 결과를 적용하지 않았습니다.")
+        : juce::String::fromUTF8(rendered.error.c_str());
+    results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                          {"code", sourceRevision != revision ? "REVISION_CONFLICT" : "SAMPLE_RENDER_FAILED"},
+                          {"message", message}});
+    lastError = message;
+    persist();
+    return;
+  }
+  try {
+    engine->applySampleRender(std::move(rendered), edits);
+  } catch (const std::exception &) {
+    lastError = juce::String::fromUTF8("변환 결과를 적용할 메모리가 부족해 프로젝트를 유지했습니다.");
+    results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+                          {"code", "SAMPLE_RENDER_FAILED"}, {"message", lastError}});
+    persist();
+    return;
+  }
+  results[id] = object({{"commandId", id}, {"status", "applied"}, {"revision", revision + 1}});
+  lastError.clear();
+  commitNativeEdit(previous);
 }
 
 void BridgeSession::chooseFile(bool isPlugin) {

@@ -214,6 +214,7 @@ export function PadSequencer({
         <label>
           트랙
           <select
+            aria-label="트랙"
             disabled={disabled}
             value={clipTrack}
             onChange={(event) =>

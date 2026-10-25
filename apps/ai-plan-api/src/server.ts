@@ -148,6 +148,11 @@ export function createAiPlanServer({
           configured: !problem,
           code: problem,
           model: config.model === AI_MODEL ? AI_MODEL : "",
+          evaluationLimits: {
+            maximumRequests,
+            maximumBudgetUsd: maximumBudget,
+            perRequestReservationUsd: reservation,
+          },
         });
         return;
       }

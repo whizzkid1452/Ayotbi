@@ -238,6 +238,11 @@ describe("local AI plan HTTP boundary", () => {
     expect(await (await get("/health")).json()).toMatchObject({
       configured: false,
       code: "PROVIDER_KEY_REQUIRED",
+      evaluationLimits: {
+        maximumRequests: 100,
+        maximumBudgetUsd: 1,
+        perRequestReservationUsd: 0.1,
+      },
     });
     expect((await send()).status).toBe(503);
     expect(captures).toHaveLength(0);

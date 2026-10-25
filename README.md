@@ -2,7 +2,7 @@
 
 웹에서 의도를 말하고 샘플을 편집하는 AI DAW. 로컬 Audio Bridge로 사용자가 설치·인증한 외부 플러그인을 활용하고, 제작·공연·모바일·SDK·커뮤니티로 확장한다.
 
-현재 **Phase 0 로컬 기술 프로토타입**을 구현했다. 웹 연결 화면·공통 편집 계약·최소 macOS Audio Bridge를 제공하며, WAV·선택한 VST3 이펙트·로컬 상태 복원과 자동 검증을 갖췄다. UAD Native·실제 브라우저 연결 승인 이후의 조작·HTTPS 연결·고객 검증은 완료하지 않았다. MVP 전체 구현 상태와 구분한다.
+현재 **Phase 0 기술 프로토타입**을 구현했다. 2026-10-25에 HTTPS 웹과 macOS Audio Bridge를 연결해 WAV·UAD Native 조절, 실제 청취, Undo, 새로고침·재시작 복구를 확인했다. Chrome 로컬 접근 권한의 거절·철회, 장시간 오디오 품질, 고객 검증은 남아 있어 G0 전체 통과와 MVP 완료로 표시하지 않는다.
 
 개발·실행·테스트 방법과 남은 조건은 [Phase 0 개발과 검증](docs/PHASE0_DEVELOPMENT.md), 의존성·플러그인·개인정보 범위는 [Phase 0 의존성](docs/PHASE0_DEPENDENCIES.md)을 따른다.
 
@@ -10,6 +10,7 @@
 - [현재 실행 계약과 후속 문서 계약](docs/PHASE0_PROTOCOL.md)
 - [환경·의존성 기록과 CI 산출물](docs/PHASE0_EVIDENCE.md)
 - [연결 선택 근거와 직접 검증 재개 조건](docs/PHASE0_DECISIONS.md)
+- [2026-10-25 HTTPS·UAD 직접 검증 결과](docs/G0_VALIDATION_2026-10-25.md)
 
 ## 개발 기준 문서
 

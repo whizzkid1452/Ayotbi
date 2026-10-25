@@ -6,6 +6,8 @@ import {
   projectHistoryV2Schema,
 } from "./project-v2";
 import v1 from "./fixtures/project-v1.json";
+import nativeV2 from "./fixtures/project-v2.json";
+import nativeHistoryV2 from "./fixtures/history-v2.json";
 
 const project = () => ({
   format: "ayotbi.project",
@@ -43,6 +45,15 @@ const project = () => ({
   },
 });
 describe("portable project v2", () => {
+  it("accepts the real native conversion fixture without discarding fields", () => {
+    const document = projectDocumentV2Schema.parse(nativeV2);
+    const history = projectHistoryV2Schema.parse(nativeHistoryV2);
+    expect(document.state.preview?.edits?.timeStretch).toBe(2);
+    expect(document.state.preview?.edits?.fadeOutFrames).toBe(40);
+    expect(document.assets[0]?.frameCount).toBe(48);
+    expect(history.entries[0]?.origin).toBe("migration-surrogate");
+    expect(document.candidateRecipes[0]?.recipe.seed).toBe(42);
+  });
   it("keeps the strict original v1 validator", () => {
     expect(projectDocumentSchema.safeParse(v1).success).toBe(true);
     expect(projectDocumentSchema.safeParse(project()).success).toBe(false);

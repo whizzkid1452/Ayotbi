@@ -96,6 +96,17 @@ void tests(const juce::File &folder) {
   require(ayotbi::ProjectPackage::write(package, active, native).wasOk(), "create valid portable backup");
   auto packed = readEntry(package, "project.json");
   require(packed["commands"].isArray() && packed["commands"].size() == 0, "command identities excluded from archive");
+  {
+    auto legacyManifest = readEntry(package, "manifest.json");
+    legacyManifest.getDynamicObject()->setProperty("schemaVersion", 1);
+    for (auto &entry : *legacyManifest["assets"].getArray()) entry.getDynamicObject()->removeProperty("metadata");
+    const auto legacyFile = folder.getChildFile("legacy-v1.ayotbi");
+    rebuild(package, legacyFile, "manifest.json", juce::JSON::toString(legacyManifest));
+    ayotbi::PreparedProjectPackage legacyPrepared;
+    require(ayotbi::ProjectPackage::prepare(legacyFile, folder, legacyPrepared).wasOk(), "original private-backup v1 remains readable");
+    require(juce::JSON::parse(legacyPrepared.stagingDirectory.getChildFile("asset-metadata/" + id + ".json"))["rights"]["basis"].toString() == "unknown", "legacy missing rights explicitly remain unknown");
+    legacyPrepared.stagingDirectory.deleteRecursively();
+  }
   juce::ZipFile zip(package);
   require(zip.getNumEntries() == 3 && zip.getIndexOfFileName("pairing.json") < 0, "only manifest project and referenced blob exported");
   {

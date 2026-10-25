@@ -23,6 +23,10 @@ public:
   juce::Result importFile(const juce::File &source, StoredAsset &asset);
   juce::Result find(const juce::String &id, StoredAsset &asset) const;
   juce::String nameForSampleFileName(const juce::String &fileName) const;
+  juce::var metadataSnapshot() const;
+  void invalidateMetadata() { cachedMetadata = juce::var(); }
+  juce::var metadataFor(const juce::String &) const;
+  juce::Result setMetadata(const juce::String &, const juce::var &);
   void clearUploads();
   void removeExpiredUploads();
   static constexpr juce::int64 maximumBytes = 64 * 1024 * 1024;
@@ -39,6 +43,8 @@ private:
                       const juce::String &expectedHash, StoredAsset &asset);
   juce::Result validateWave(const juce::File &file) const;
   juce::File blobs, metadata, pending;
+  mutable juce::Time metadataStamp;
+  mutable juce::var cachedMetadata;
   std::map<juce::String, Upload> uploads;
   std::map<juce::String, juce::var> completed;
 };

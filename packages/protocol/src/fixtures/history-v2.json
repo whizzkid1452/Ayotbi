@@ -1,0 +1,21 @@
+{
+  "cursor": 1,
+  "documentRevision": 12,
+  "entries": [
+    {
+      "afterCheckpoint": {
+        "byteLength": 13416,
+        "sha256": "3c0e06ab40820d18d62efe0f8c0d44aa4a0695637ac153ae8500b8e35e14fbf9"
+      },
+      "beforeCheckpoint": {
+        "byteLength": 12719,
+        "sha256": "bc8c15a8c6ac5e79bf396c4c60f6cf273e6bf18a8d84456ff8d475bd46f6f221"
+      },
+      "commandId": "migration-1-b887bbd74b5c634f9bc223c3",
+      "origin": "migration-surrogate"
+    }
+  ],
+  "format": "ayotbi.history",
+  "projectId": "bridge-01234567890123456789012345678901",
+  "schemaVersion": 2
+}

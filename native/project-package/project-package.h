@@ -25,6 +25,11 @@ public:
   static juce::Result validateDocument(const juce::var &document, bool checkInstalledPlugins = true);
   static juce::var resolveEngineState(const juce::var &state, const juce::String &sampleAssetId,
                                       const juce::File &directory);
+  // Shared bounded archive IO; v2 validates JSON and blob references separately.
+  static juce::Result extractContentArchive(const juce::File &, const juce::File &parent,
+                                            juce::File &staging, const std::atomic<bool> * = nullptr);
+  static juce::Result createContentArchive(const juce::File &, const juce::File &staging);
+  static juce::var readCheckedJson(const juce::File &);
   static constexpr juce::int64 maximumAssetBytes = 64 * 1024 * 1024;
   static constexpr juce::int64 maximumTotalBytes = 600 * 1024 * 1024;
 };

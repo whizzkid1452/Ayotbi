@@ -79,9 +79,11 @@ public:
       const auto index = args.indexOf(name);
       return index >= 0 && index + 1 < args.size() ? args[index + 1].unquoted() : fallback;
     };
-    if (args.contains("--verify-plugin")) {
+    if (args.contains("--verify-plugin") || args.contains("--verify-track-plugins")) {
       AudioEngine engine;
-      const auto result = engine.verifyPlugin(juce::File(option("--verify-plugin", "")));
+      const auto result = args.contains("--verify-track-plugins")
+          ? engine.verifyTrackPlugins(juce::File(option("--verify-track-plugins", "")))
+          : engine.verifyPlugin(juce::File(option("--verify-plugin", "")));
       const auto report = option("--report", "");
       if (report.isNotEmpty())
         juce::File(report).replaceWithText(juce::JSON::toString(result));

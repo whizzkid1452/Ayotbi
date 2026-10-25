@@ -1,5 +1,6 @@
 #pragma once
 #include "../sample-dsp/sample-dsp.h"
+#include "../mixer/track-plugin-rack.h"
 #include <atomic>
 #include "../render/offline-render.h"
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -27,6 +28,13 @@ public:
   SampleChannels copyOriginalSamples() const { return originalSamples; }
   void applySampleRender(SampleRenderResult result, const SampleEdits &edits);
   juce::String loadPlugin(const juce::File &file);
+  juce::String loadTrackPlugin(int track, const juce::File &file);
+  juce::String editMixer(const juce::var &operation);
+  void removeMasterPlugin();
+  void closeTrackEditor(int track) { trackRack.closeEditor(track); }
+  unsigned changedTrackMask() const { return changedTracks; }
+  std::unique_ptr<TrackPluginRack> captureTrackRackForRender(juce::String &error);
+  juce::var verifyTrackPlugins(const juce::File &file);
   using AssetResolver = std::function<juce::File(const juce::String &, juce::String &)>;
   void setAssetResolver(AssetResolver resolver) { assetResolver = std::move(resolver); }
   juce::String editSequence(const juce::var &operation);
@@ -60,9 +68,7 @@ public:
   void setBypassed(bool value) {
     bypassed.store(value);
   }
-  bool consumePluginChange() {
-    return pluginChanged.exchange(false);
-  }
+  bool consumePluginChange();
   OfflineRenderInput captureOfflineRender();
   juce::var verifyPlugin(const juce::File &file);
 
@@ -80,6 +86,12 @@ private:
   private:
     std::atomic<bool> &dirty;
   };
+  struct DeviceMutation {
+    explicit DeviceMutation(AudioEngine &engine) : engine(engine) { ++engine.mutationDepth; engine.detachDevice(); }
+    ~DeviceMutation() { --engine.mutationDepth; engine.attachDevice(); }
+    AudioEngine &engine;
+  };
+  int mutationDepth = 0;
   juce::String restoreNonSampleState(const juce::var &state);
   void applyPreparedSample(PreparedSample prepared);
   void detachDevice();
@@ -95,6 +107,10 @@ private:
   SampleEdits sampleEdits;
   juce::File sampleFile, pluginFile;
   juce::var waveform;
+  TrackPluginRack trackRack;
+  unsigned changedTracks = 0;
+  std::array<juce::AudioBuffer<float>, mixerTrackCount> trackBuffers;
+  juce::AudioBuffer<float> mixedBuffer;
   std::unique_ptr<juce::AudioPluginInstance> plugin;
   std::unique_ptr<juce::DocumentWindow> editorWindow;
   std::atomic<bool> playing{false}, bypassed{false}, pluginChanged{false};

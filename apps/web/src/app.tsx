@@ -1,3 +1,4 @@
+import { TrackMixer } from "./bridge/components/track-mixer";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BridgeController } from "./bridge/bridge-controller";
 import { useEditorLease } from "./bridge/hooks/use-editor-lease";
@@ -241,88 +242,108 @@ export function App({ controller }: { controller: BridgeController }) {
               />
             )}
           </section>
-          <section className="panel plugin">
-            <div className="section-title">
-              <div>
-                <p className="eyebrow">03 · PLUGIN</p>
-                <h2>{plugin?.name || "내 플러그인으로 소리 다듬기"}</h2>
-              </div>
-              <button
-                disabled={disabled}
-                className="subtle"
-                onClick={() => {
-                  void controller.execute({ type: "plugin.choose" });
-                }}
-              >
-                VST3 선택
-              </button>
-            </div>
-            {plugin ? (
-              <>
-                <p>
-                  {plugin.manufacturer} · {plugin.version}
-                </p>
-                <div className="plugin-actions">
-                  <button
-                    disabled={disabled}
-                    className="subtle"
-                    onClick={() => {
-                      void controller.execute({ type: "plugin.openEditor" });
-                    }}
-                  >
-                    플러그인 창 열기 ↗
-                  </button>
-                  <button
-                    disabled={disabled}
-                    className="subtle"
-                    onClick={() => {
-                      void controller.execute({
-                        type: "plugin.setBypass",
-                        bypassed: !plugin.bypassed,
-                      });
-                    }}
-                  >
-                    {plugin.bypassed ? "이펙트 적용" : "바이패스"}
-                  </button>
+          {snapshot?.mixer && (
+            <TrackMixer
+              mixer={snapshot.mixer}
+              disabled={disabled}
+              onExecute={(operation) => {
+                void controller.execute(operation);
+              }}
+            />
+          )}
+          {(!snapshot?.mixer || plugin) && (
+            <section className="panel plugin">
+              <div className="section-title">
+                <div>
+                  <p className="eyebrow">03 · PLUGIN</p>
+                  <h2>{plugin?.name || "내 플러그인으로 소리 다듬기"}</h2>
                 </div>
-                <label className="parameter-select">
-                  공개 파라미터
-                  <select
-                    value={parameterIndex}
-                    onChange={(event) =>
-                      setParameterIndex(Number(event.currentTarget.value))
-                    }
-                  >
-                    {plugin.parameters.map((entry, index) => (
-                      <option key={entry.index} value={index}>
-                        {entry.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {parameter && (
-                  <ValueControl
-                    key={`${plugin.name}-${parameter.index}`}
-                    label={parameter.name}
-                    value={parameter.value}
-                    disabled={disabled}
-                    onApply={(value) => {
-                      void controller.execute({
-                        type: "plugin.setParameter",
-                        index: parameter.index,
-                        value,
-                      });
-                    }}
-                  />
-                )}
-              </>
-            ) : (
-              <p className="plugin-empty">
-                설치·인증된 스테레오 VST3 이펙트 한 개를 연결해요. 제조사 고유
-                화면은 PC 창으로 열려요.
-              </p>
-            )}
-          </section>
+                <button
+                  disabled={disabled}
+                  className="subtle"
+                  onClick={() => {
+                    void controller.execute({ type: "plugin.choose" });
+                  }}
+                >
+                  VST3 선택
+                </button>
+              </div>
+              {plugin ? (
+                <>
+                  <p>
+                    {plugin.manufacturer} · {plugin.version}
+                  </p>
+                  <div className="plugin-actions">
+                    <button
+                      disabled={disabled}
+                      className="subtle"
+                      onClick={() => {
+                        void controller.execute({ type: "plugin.openEditor" });
+                      }}
+                    >
+                      플러그인 창 열기 ↗
+                    </button>
+                    <button
+                      disabled={disabled}
+                      className="subtle"
+                      onClick={() => {
+                        void controller.execute({
+                          type: "plugin.setBypass",
+                          bypassed: !plugin.bypassed,
+                        });
+                      }}
+                    >
+                      {plugin.bypassed ? "이펙트 적용" : "바이패스"}
+                    </button>
+                    <button
+                      className="text-button"
+                      disabled={disabled}
+                      onClick={() => {
+                        void controller.execute({ type: "plugin.remove" });
+                      }}
+                    >
+                      마스터 이펙트 제거
+                    </button>
+                  </div>
+                  <label className="parameter-select">
+                    공개 파라미터
+                    <select
+                      value={parameterIndex}
+                      onChange={(event) =>
+                        setParameterIndex(Number(event.currentTarget.value))
+                      }
+                    >
+                      {plugin.parameters.map((entry, index) => (
+                        <option key={entry.index} value={index}>
+                          {entry.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {parameter && (
+                    <ValueControl
+                      key={`${plugin.name}-${parameter.index}`}
+                      label={parameter.name}
+                      value={parameter.value}
+                      disabled={disabled}
+                      onApply={(value) => {
+                        void controller.execute({
+                          type: "plugin.setParameter",
+                          index: parameter.index,
+                          value,
+                        });
+                      }}
+                    />
+                  )}
+                </>
+              ) : (
+                <p className="plugin-empty">
+                  설치·인증된 스테레오 VST3 이펙트 한 개를 연결해요. 제조사 고유
+                  화면은 PC 창으로 열려요.
+                </p>
+              )}
+            </section>
+          )}
           {snapshot?.sequence && (
             <PadSequencer
               sequence={snapshot.sequence}

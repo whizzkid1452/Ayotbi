@@ -72,6 +72,13 @@ void BridgeSession::chooseProjectPackage(bool opening) {
 }
 
 void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening) {
+  if (!opening && !storageWritable) {
+    packageBusy = false;
+    projectFilesStatus = object({{"status", "failed"}, {"action", "save"},
+      {"message", juce::String::fromUTF8("저장을 확인하지 못해 새 백업 보관을 중단했습니다. 기존 파일을 보존했습니다.")},
+      {"rollback", "restored"}});
+    return;
+  }
   if (packageWorker.joinable())
     packageWorker.join();
   packageCancelled = std::make_shared<std::atomic<bool>>(false);

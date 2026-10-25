@@ -5,7 +5,7 @@ import { createAiContext } from "./ai-context";
 test("cloud projection excludes filenames, waveforms, opaque state, paths, authentication and asset hashes", () => {
   const snapshot = bridgeSnapshotSchema.parse({
     protocolVersion: PROTOCOL_VERSION,
-    projectId: "project",
+    projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     revision: 2,
     playing: false,
     outputGain: 0.5,

@@ -91,6 +91,20 @@ class AiPlanTests(module.BridgeTests):
         self.assertEqual(snapshot["mixer"]["tracks"][1]["gain"], 1)
         self.assertAlmostEqual(snapshot["outputGain"], 0.2)
 
+    def test_ai_outer_envelope_reuses_common_recovery_guard(self):
+        self.pair()
+        command = self.plan_command([{"type": "output.setGain", "value": 0.7}])
+        stale = command | {"projectId": "bridge-" + "f" * 32}
+        self.assertEqual(self.request("POST", "/commands", stale)[1]["code"], "PROJECT_CONFLICT")
+        missing = dict(command)
+        missing.pop("projectId")
+        self.assertEqual(self.request("POST", "/commands", missing)[0], 400)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+        self.assertEqual(self.request("POST", "/commands", command)[0], 202)
+        result = self.wait_command("ai-plan")
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(self.request("POST", "/commands", command)[1], result)
+
     def test_ai_sample_and_numeric_plan_are_one_async_commit(self):
         self.seed_sample()
         edits = {"startFrame": 0, "endFrame": 24000, "gain": 0.5, "reversed": True,

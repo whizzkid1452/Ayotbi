@@ -13,6 +13,7 @@ const lock = {
 };
 const command = {
   protocolVersion: PROTOCOL_VERSION,
+  projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   commandId: "lock-kick",
   expectedRevision: 4,
   operation: lock,
@@ -62,7 +63,7 @@ describe("Intent Locks 실행 계약", () => {
     ).toBe(false);
     const snapshot = {
       protocolVersion: PROTOCOL_VERSION,
-      projectId: "phase0",
+      projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       revision: 4,
       playing: false,
       outputGain: 0.2,

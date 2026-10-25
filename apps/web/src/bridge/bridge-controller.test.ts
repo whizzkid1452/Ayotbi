@@ -11,8 +11,8 @@ import {
 } from "./bridge-session-storage";
 
 const initialSnapshot: BridgeSnapshot = {
-  protocolVersion: 2,
-  projectId: "phase0",
+  protocolVersion: 3,
+  projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   revision: 0,
   playing: false,
   outputGain: 0.2,
@@ -40,7 +40,7 @@ function createFixture() {
     checkVersion: vi.fn(async () => {}),
     pair: vi.fn(async () => ({
       token: "a".repeat(64),
-      protocolVersion: 2 as const,
+      protocolVersion: 3 as const,
       expiresInSeconds: 1800,
     })),
     readSnapshot: vi.fn(async () => snapshot),
@@ -114,13 +114,13 @@ describe("웹 브리지 제어와 복구", () => {
         padIndex: 3,
         startBar: 6,
         barCount: 2,
-        projectId: "phase0",
+        projectId: initialSnapshot.projectId,
         baselineRevision: 0,
       },
     });
-    expect(controller.getSnapshot().pendingCommand?.operation.type).toBe(
-      "branch.select",
-    );
+    expect(controller.getSnapshot().pendingCommand).toMatchObject({
+      operation: { type: "branch.select" },
+    });
     fixture.setSnapshot({ ...initialSnapshot, revision: 1, canUndo: true });
     await controller.reconnect();
     expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
@@ -132,6 +132,33 @@ describe("웹 브리지 제어와 복구", () => {
     expect(controller.getSnapshot().pendingCommand).toBeNull();
   });
 
+  test.each([1, 2] as const)(
+    "이전 v%s의 원문을 보존하고 현재 버전으로 재전송하지 않는다",
+    async (version) => {
+      const fixture = createFixture();
+      const original = {
+        protocolVersion: version,
+        commandId: "legacy-unknown",
+        expectedRevision: 0,
+        operation: {
+          type: "retired.operation",
+          originalValues: { sample: [1, 2], text: "보존" },
+        },
+      };
+      fixture.storage.write({
+        token: "a".repeat(64),
+        pendingCommand: original,
+      });
+      fixture.remotes.readCommandResult = vi.fn(async () => {
+        throw new BridgeRequestError(404, "COMMAND_UNKNOWN", "기록 없음");
+      });
+      const controller = fixture.createController();
+      await controller.reconnect();
+      await controller.retryPending();
+      expect(fixture.storage.read().pendingCommand).toEqual(original);
+      expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    },
+  );
   test.each(["applied", "unknown"])(
     "이전 버전의 미완료 명령은 ID로만 조회하고 새 버전으로 재전송하지 않는다: %s",
     async (outcome) => {
@@ -239,7 +266,8 @@ describe("웹 브리지 제어와 복구", () => {
     expect(fixture.remotes.applyCommand).toHaveBeenCalledWith({
       token: "a".repeat(64),
       command: {
-        protocolVersion: 2,
+        protocolVersion: 3,
+        projectId: initialSnapshot.projectId,
         commandId: "command-1",
         expectedRevision: 0,
         operation: { type: "output.setGain", value: 0.5 },
@@ -307,6 +335,76 @@ describe("웹 브리지 제어와 복구", () => {
     await controller.execute({ type: "output.setGain", value: 0.5 });
     expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
     expect(controller.getSnapshot().error).toContain("보내지 않았습니다");
+  });
+
+  test("완료 후 storage 저장이 실패해도 미완료 ID를 보존하고 재연결로 조회한다", async () => {
+    const fixture = createFixture();
+    let writes = 0;
+    const controller = fixture.createController({
+      ...fixture.storage,
+      write: (session) => {
+        ++writes;
+        if (writes === 3) throw new Error("quota after response");
+        fixture.storage.write(session);
+      },
+    });
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    expect(controller.getSnapshot().pendingCommand?.commandId).toBe(
+      "command-1",
+    );
+    expect(controller.getSnapshot().error).toContain("복구");
+    await controller.reconnect();
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+    expect(fixture.remotes.readCommandResult).toHaveBeenCalledTimes(1);
+  });
+
+  test("브라우저 복구 정보를 읽지 못하면 원문을 덮어쓰거나 새 연결을 승인하지 않는다", async () => {
+    const fixture = createFixture();
+    const write = vi.fn();
+    const controller = fixture.createController({
+      ...fixture.storage,
+      read: () => {
+        throw new Error("storage unavailable");
+      },
+      write,
+    });
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "transport.stop" });
+    expect(fixture.remotes.pair).not.toHaveBeenCalled();
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().error).toContain("복구 정보");
+  });
+
+  test("프로젝트가 바뀌면 이전 미완료 명령의 수동 재전송도 보내지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      throw new TypeError("response lost");
+    });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    const previous = fixture.storage.read().pendingCommand;
+    fixture.setSnapshot({
+      ...initialSnapshot,
+      projectId: "bridge-" + "b".repeat(32),
+    });
+    await controller.retryPending();
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+    expect(fixture.storage.read().pendingCommand).toEqual(previous);
+    expect(controller.getSnapshot().error).toContain("다른 프로젝트");
+  });
+
+  test("브리지 저장 실패 상태에서는 추가 편집을 만들지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({ ...initialSnapshot, recoveryRequired: true });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().error).toContain("복구");
   });
 
   test("세션 만료와 버전 불일치를 편집 가능한 연결로 표시하지 않는다", async () => {
@@ -408,7 +506,8 @@ describe("웹 브리지 제어와 복구", () => {
     expect(fixture.remotes.applyCommand).toHaveBeenCalledWith(
       expect.objectContaining({
         command: {
-          protocolVersion: 2,
+          protocolVersion: 3,
+          projectId: initialSnapshot.projectId,
           commandId: "import-command",
           expectedRevision: 0,
           operation: { type: "sample.useAsset", assetId },
@@ -441,6 +540,31 @@ describe("웹 브리지 제어와 복구", () => {
     expect(controller.getSnapshot().status).toBe("connected");
     expect(controller.getSnapshot().error).toContain("체크섬");
   });
+
+  test("파일 업로드 중 프로젝트가 바뀌면 현재 프로젝트에 자동으로 적용하지 않는다", async () => {
+    const fixture = createFixture();
+    const controller = createBridgeController({
+      remotes: fixture.remotes,
+      sessionStorage: fixture.storage,
+      sampleUploader: {
+        upload: async () => {
+          fixture.setSnapshot({
+            ...initialSnapshot,
+            projectId: "bridge-" + "b".repeat(32),
+          });
+          return {
+            assetId: "a".repeat(64),
+            name: "sample.wav",
+            byteLength: 100,
+          };
+        },
+      },
+    });
+    await controller.pair({ code: "12345678" });
+    await controller.uploadSample(new File(["wave"], "sample.wav"));
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().error).toContain("프로젝트가 바뀌어");
+  });
 });
 
 test("AI 계획은 요청 ID와 원래 기준 리비전을 한 개 명령으로 보존한다", async () => {
@@ -455,7 +579,7 @@ test("AI 계획은 요청 ID와 원래 기준 리비전을 한 개 명령으로 
       format: "ayotbi.ai-plan",
       schemaVersion: 1,
       requestId: "original-request",
-      projectId: "phase0",
+      projectId: initialSnapshot.projectId,
       expectedRevision: 5,
       operations: [
         { type: "output.setGain", value: 0.4 },

@@ -18,10 +18,11 @@ import {
 } from "./sequence-protocol";
 export type { SequenceSnapshot } from "./sequence-protocol";
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const BRIDGE_URL = "http://127.0.0.1:45821";
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const identifier = z.string().min(1).max(128);
+export const bridgeProjectIdSchema = z.string().regex(/^bridge-[a-f0-9]{32}$/);
 const normalizedValue = z.number().min(0).max(1);
 
 export const commandOperationSchema = z.discriminatedUnion("type", [
@@ -66,6 +67,7 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
 
 export const bridgeCommandSchema = z.strictObject({
   protocolVersion: z.literal(PROTOCOL_VERSION),
+  projectId: bridgeProjectIdSchema,
   commandId: identifier,
   expectedRevision: revision,
   operation: commandOperationSchema,
@@ -114,7 +116,7 @@ export const projectFilesStatusSchema = z.discriminatedUnion("status", [
 
 export const bridgeSnapshotSchema = z.strictObject({
   protocolVersion: z.literal(PROTOCOL_VERSION),
-  projectId: identifier,
+  projectId: bridgeProjectIdSchema,
   revision,
   playing: z.boolean(),
   outputGain: normalizedValue,
@@ -149,6 +151,7 @@ export const bridgeSnapshotSchema = z.strictObject({
   preparingSample: z.boolean().optional(),
   locks: intentLocksSchema.optional(),
   branch: branchSnapshotSchema.nullable().optional(),
+  recoveryRequired: z.boolean().optional(),
   sequence: sequenceSnapshotSchema.optional(),
   sequenceStep: z.number().int().min(0).max(127).optional(),
   projectFilesStatus: projectFilesStatusSchema.nullable().optional(),

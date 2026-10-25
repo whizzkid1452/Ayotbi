@@ -72,12 +72,13 @@ class BridgeTests(unittest.TestCase):
 
     def pair(self):
         code = json.loads((self.folder / "pairing.json").read_text())["code"]
-        status, body, _ = self.request("POST", "/pair", {"protocolVersion": 2, "code": code})
+        status, body, _ = self.request("POST", "/pair", {"protocolVersion": 3, "code": code})
         self.assertEqual(status, 200)
         self.token = body["token"]
+        self.project_id = self.request("GET", "/snapshot")[1]["projectId"]
 
     def command(self, revision, operation, command_id="test-1"):
-        return {"protocolVersion": 2, "commandId": command_id, "expectedRevision": revision, "operation": operation}
+        return {"protocolVersion": 3, "projectId": self.project_id, "commandId": command_id, "expectedRevision": revision, "operation": operation}
 
     def wave_contents(self):
         contents = io.BytesIO()
@@ -499,7 +500,6 @@ class BridgeTests(unittest.TestCase):
         path = self.folder / "project.json"
         saved = json.loads(path.read_text())
         saved["sampleAssetId"] = ""
-        saved["sampleName"] = ""
         saved["engine"].pop("sampleEdits", None)
         saved["history"] = {"version": 1, "undo": [], "redo": []}
         path.write_text(json.dumps(saved))
@@ -737,7 +737,7 @@ class BridgeTests(unittest.TestCase):
         self.start()
         self.pair()
         rejected = self.request("POST", "/commands", self.command(1, {"type": "transport.stop"}, "invalid-lock-document"))
-        self.assertEqual(rejected[1]["code"], "RECOVERY_REQUIRED")
+        self.assertEqual((rejected[0], rejected[1]["revision"]), (200, 1))
         self.assertEqual((self.folder / "project.json").read_text(), source)
 
     def seed_branch_pattern(self):
@@ -872,7 +872,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/snapshot")[0], 401)
         self.assertEqual(self.request("OPTIONS", "/commands")[0], 204)
         self.assertEqual(self.request("GET", "/health", extra_headers={"Host": "untrusted.example"})[0], 403)
-        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 2, "code": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 3, "code": "wrong"})[0], 401)
         self.pair()
         self.assertEqual(self.request("GET", "/snapshot")[0], 200)
         self.assertEqual(os.stat(self.folder / "pairing.json").st_mode & 0o777, 0o600)
@@ -927,6 +927,218 @@ class BridgeTests(unittest.TestCase):
         self.pair()
         self.assertEqual(self.request("GET", "/snapshot")[1]["projectId"], snapshot["projectId"])
 
+    def test_every_new_command_requires_current_project_identity(self):
+        self.pair()
+        original = self.request("GET", "/snapshot")[1]
+        for operation in [{"type": "output.setGain", "value": 0.4}, {"type": "transport.stop"},
+                          {"type": "project.openPackage"}, {"type": "sequence.setTempo", "tempoBpm": 90}]:
+            stale = self.command(0, operation, "stale-project") | {"projectId": "bridge-" + "f" * 32}
+            self.assertEqual(self.request("POST", "/commands", stale)[1]["code"], "PROJECT_CONFLICT")
+        missing = self.command(0, {"type": "transport.stop"})
+        missing.pop("projectId")
+        self.assertEqual(self.request("POST", "/commands", missing)[0], 400)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], original["revision"])
+        self.assertFalse(self.request("GET", "/snapshot")[1]["canUndo"])
+
+    def test_legacy_ledgers_preserve_original_bodies_for_lookup_only(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}))
+        self.stop()
+        path = self.folder / "project.json"
+        document = json.loads(path.read_text())
+        records = []
+        for version, status in [(1, "applied"), (2, "pending")]:
+            body = json.dumps({"protocolVersion": version, "commandId": f"legacy-{version}",
+                               "expectedRevision": 0, "operation": {"type": "retired.operation", "unrecognized": ["원문", {"value": 2}]}}, ensure_ascii=False, indent=2)
+            records.append({"body": body, "result": {"commandId": f"legacy-{version}", "status": status, "revision": 1}})
+        document["commands"] = records
+        path.write_text(json.dumps(document, ensure_ascii=False))
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/commands/legacy-1")[1]["status"], "applied")
+        self.assertEqual(self.request("GET", "/commands/legacy-2")[1]["code"], "RENDER_INTERRUPTED")
+        for record in records:
+            body = json.loads(record["body"])
+            self.assertEqual(self.request("POST", "/commands", body)[0], 400)
+            migrated = body | {"protocolVersion": 3, "projectId": self.project_id,
+                               "expectedRevision": 1, "operation": {"type": "transport.stop"}}
+            self.assertEqual(self.request("POST", "/commands", migrated)[1]["code"], "COMMAND_ID_REUSED")
+        persisted = json.loads(path.read_text())["commands"]
+        self.assertEqual([record["body"] for record in persisted], [record["body"] for record in records])
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 1)
+
+    def test_failed_save_blocks_further_edits_but_preserves_results_and_stop(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}, "saved"))
+        source = (self.folder / "project.json").read_bytes()
+        blocker = self.folder / "project.pending.json"
+        blocker.mkdir()
+        (blocker / "preserve").write_text("block replacement")
+        command = self.command(1, {"type": "output.setGain", "value": 0.4}, "unsaved")
+        self.assertEqual(self.request("POST", "/commands", command)[0], 507)
+        current = self.request("GET", "/snapshot")[1]
+        self.assertTrue(current["recoveryRequired"])
+        self.assertEqual(current["revision"], 2)
+        self.assertEqual(self.request("GET", "/commands/unsaved")[1]["status"], "applied")
+        self.assertEqual(self.request("POST", "/commands", command)[1]["revision"], 2)
+        self.assertEqual(self.request("POST", "/commands", self.command(2, {"type": "output.setGain", "value": 0.9}, "blocked"))[1]["code"], "RECOVERY_REQUIRED")
+        stop = self.request("POST", "/commands", self.command(2, {"type": "transport.stop"}, "readonly-stop"))
+        self.assertEqual((stop[0], stop[1]["revision"]), (200, 2))
+        self.assertFalse(self.request("GET", "/snapshot")[1]["playing"])
+        self.assertEqual((self.folder / "project.json").read_bytes(), source)
+        self.stop()
+        (blocker / "preserve").unlink()
+        blocker.rmdir()
+        self.start()
+        self.pair()
+        restored = self.request("GET", "/snapshot")[1]
+        self.assertEqual(restored["revision"], 1)
+        self.assertAlmostEqual(restored["outputGain"], 0.3, places=5)
+        self.assertFalse(restored["recoveryRequired"])
+
+    def test_response_loss_recovers_the_same_durable_result_without_new_edit(self):
+        self.pair()
+        command = self.command(0, {"type": "output.setGain", "value": 0.4}, "lost-response")
+        connection = http.client.HTTPConnection("127.0.0.1", 45821, timeout=8)
+        connection.request("POST", "/commands", json.dumps(command), {"Origin": ORIGIN,
+                           "Content-Type": "application/json", "Authorization": "Bearer " + self.token})
+        connection.close()  # 응답을 읽기 전에 연결을 닫는다.
+        for _ in range(100):
+            status, result, _ = self.request("GET", "/commands/lost-response")
+            if status == 200:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("응답이 유실된 명령 결과를 찾지 못했습니다.")
+        self.assertEqual((result["status"], result["revision"]), ("applied", 1))
+        self.assertEqual(self.request("POST", "/commands", command)[1], result)
+        self.stop()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/commands/lost-response")[1], result)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 1)
+
+    def test_hard_crash_during_pending_job_restores_previous_document_and_id(self):
+        self.seed_sample(frames=48000 * 120)
+        edits = {"startFrame": 0, "endFrame": 48000 * 120, "gain": 0.5, "reversed": True,
+                 "pitchSemitones": 12, "timeStretch": 2, "fadeInFrames": 0, "fadeOutFrames": 0}
+        command = self.command(0, {"type": "sample.setEdits", "edits": edits}, "crashed-job")
+        self.assertEqual(self.request("POST", "/commands", command)[0], 202)
+        self.process.kill()
+        self.process.wait(timeout=10)
+        self.process = None
+        pending = json.loads((self.folder / "project.json").read_text())
+        original_body = pending["commands"][0]["body"]
+        self.assertEqual(pending["commands"][0]["result"]["status"], "pending")
+        self.start()
+        self.pair()
+        result = self.request("GET", "/commands/crashed-job")[1]
+        self.assertEqual((result["status"], result["code"]), ("failed", "RENDER_INTERRUPTED"))
+        self.assertEqual(self.request("POST", "/commands", command)[1], result)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+        self.assertEqual(json.loads((self.folder / "project.json").read_text())["commands"][0]["body"], original_body)
+
+    def test_save_failure_during_pending_job_blocks_worker_commit(self):
+        self.seed_sample(frames=48000 * 120)
+        edits = {"startFrame": 0, "endFrame": 48000 * 120, "gain": 0.5, "reversed": True,
+                 "pitchSemitones": 12, "timeStretch": 2, "fadeInFrames": 0, "fadeOutFrames": 0}
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "sample.setEdits", "edits": edits}, "pending-save"))[0], 202)
+        path = self.folder / "project.json"
+        pending_source = path.read_bytes()
+        blocker = self.folder / "project.pending.json"
+        blocker.mkdir()
+        (blocker / "preserve").write_text("block replacement")
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "transport.stop"}, "stop-fails-save"))[0], 507)
+        self.assertEqual(self.wait_command("pending-save")["status"], "failed")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertTrue(snapshot["recoveryRequired"])
+        self.assertEqual(snapshot["revision"], 0)
+        self.assertEqual(snapshot["sample"]["edits"]["gain"], 1)
+        self.assertEqual(path.read_bytes(), pending_source)
+        self.stop()
+        (blocker / "preserve").unlink()
+        blocker.rmdir()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/commands/pending-save")[1]["code"], "RENDER_INTERRUPTED")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+
+    def test_sequence_worker_does_not_swap_after_readonly_transition(self):
+        self.seed_sample(frames=48000 * 120)
+        asset_id = self.request("GET", "/snapshot")[1]["sample"]["assetId"]
+        edits = {"startFrame": 0, "endFrame": 48000 * 120, "gain": 0.5, "reversed": True,
+                 "pitchSemitones": 12, "timeStretch": 2, "fadeInFrames": 0, "fadeOutFrames": 0}
+        operation = {"type": "sequence.assignPad", "padIndex": 0, "assetId": asset_id, "edits": edits}
+        self.assertEqual(self.request("POST", "/commands", self.command(0, operation, "pending-sequence"))[0], 202)
+        original = (self.folder / "project.json").read_bytes()
+        blocker = self.folder / "project.pending.json"
+        blocker.mkdir()
+        (blocker / "preserve").write_text("block replacement")
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "transport.stop"}, "stop-sequence-fails"))[0], 507)
+        result = self.wait_command("pending-sequence")
+        self.assertEqual(result["status"], "failed")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertTrue(snapshot["recoveryRequired"])
+        self.assertEqual(snapshot["revision"], 0)
+        self.assertEqual(snapshot["sequence"]["pads"][0]["assetId"], "")
+        self.assertEqual((self.folder / "project.json").read_bytes(), original)
+
+    def test_command_byte_limit_refuses_new_commands_before_applying(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}, "saved"))
+        self.stop()
+        path = self.folder / "project.json"
+        document = json.loads(path.read_text())
+        records, used = [], 0
+        target = 64 * 1024 * 1024 - 12000
+        while used < target:
+            identifier = f"retained-{len(records)}"
+            body = {"protocolVersion": 2, "commandId": identifier, "expectedRevision": 0,
+                    "operation": {"type": "retired.operation", "retained": ""}}
+            result = {"commandId": identifier, "status": "applied", "revision": 1}
+            overhead = len(json.dumps(body).encode()) + len(json.dumps(result).encode())
+            body["operation"]["retained"] = "x" * min(95000, target - used - overhead)
+            text = json.dumps(body)
+            records.append({"body": text, "result": result})
+            used += len(text.encode()) + len(json.dumps(result).encode())
+        document["commands"] = records
+        path.write_text(json.dumps(document))
+        self.start()
+        self.pair()
+        response = self.request("POST", "/commands", self.command(1, {"type": "output.setGain", "value": 0.9}, "over-bytes"))
+        self.assertEqual(response[1]["code"], "SESSION_BYTES_LIMIT", response[1])
+        self.assertEqual(self.request("GET", "/commands/retained-0")[1]["status"], "applied")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 1)
+        self.assertFalse(self.request("GET", "/snapshot")[1]["recoveryRequired"])
+
+    def test_invalid_ledger_and_deep_documents_remain_readonly_and_unchanged(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}, "saved"))
+        self.stop()
+        path = self.folder / "project.json"
+        valid = json.loads(path.read_text())
+        for corruption in ["duplicate", "body", "result-id", "revision", "count", "depth", "size", "unsupported-state"]:
+            with self.subTest(corruption=corruption):
+                document = json.loads(json.dumps(valid))
+                if corruption == "duplicate": document["commands"] *= 2
+                elif corruption == "body": document["commands"][0]["body"] = "{}"
+                elif corruption == "result-id": document["commands"][0]["result"]["commandId"] = "other"
+                elif corruption == "revision": document["commands"][0]["result"]["revision"] = 2
+                elif corruption == "count": document["commands"] *= 65537
+                elif corruption == "depth": document["engine"]["unexpected"] = json.loads("[" * 65 + "0" + "]" * 65)
+                elif corruption == "unsupported-state": document["engine"]["futureEngineField"] = {"preserve": True}
+                if corruption == "size":
+                    with path.open("wb") as output: output.truncate(128 * 1024 * 1024 + 1)
+                else: path.write_text(json.dumps(document))
+                source_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.start()
+                self.pair()
+                snapshot = self.request("GET", "/snapshot")[1]
+                self.assertTrue(snapshot["recoveryRequired"])
+                self.assertEqual(self.request("POST", "/commands", self.command(snapshot["revision"], {"type": "output.setGain", "value": 0.9}, "blocked"))[1]["code"], "RECOVERY_REQUIRED")
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), source_hash)
+                self.stop()
+
     def test_corrupt_document_is_preserved(self):
         self.stop()
         source = '{"storageVersion": 99, "original": "preserve me"}'
@@ -938,8 +1150,8 @@ class BridgeTests(unittest.TestCase):
 
     def test_pairing_attempts_are_limited(self):
         for _ in range(5):
-            self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 2, "code": "wrong"})[0], 401)
-        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 2, "code": "wrong"})[0], 429)
+            self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 3, "code": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 3, "code": "wrong"})[0], 429)
 
     def test_undo_redo_survive_restart_and_new_edits_discard_redo(self):
         self.pair()

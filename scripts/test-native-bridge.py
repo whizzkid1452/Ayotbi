@@ -337,6 +337,102 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["code"], "RENDER_INTERRUPTED")
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
 
+    def test_sequence_pads_clips_and_tempo_survive_restart(self):
+        self.pair()
+        asset = self.upload_wave(self.wave_contents())
+        operations = [
+            {"type": "sequence.assignPad", "padIndex": 15, "assetId": asset["assetId"]},
+            {"type": "sequence.setStep", "padIndex": 15, "step": 127, "velocity": 0.75},
+            {"type": "sequence.setTempo", "tempoBpm": 90.25},
+            {"type": "sequence.setEnabled", "enabled": True},
+            {"type": "sequence.placeClip", "clipId": "last-clip", "assetId": asset["assetId"],
+             "trackIndex": 7, "startTick": 30480, "lengthTicks": 240},
+        ]
+        for revision, operation in enumerate(operations):
+            response = self.request("POST", "/commands", self.command(revision, operation, f"sequence-{revision}"))
+            self.assertEqual(response[0], 200, response[1])
+        first = self.request("GET", "/snapshot")[1]
+        self.assertEqual(first["revision"], 5)
+        self.assertEqual(first["sequence"]["pads"][15]["steps"][127], 0.75)
+        self.assertEqual(first["sequence"]["tempoBpm"], 90.25)
+        self.assertTrue(first["sequence"]["enabled"])
+        self.assertEqual(first["sequence"]["clips"][0]["trackIndex"], 7)
+        self.stop()
+        self.start()
+        self.pair()
+        restored = self.request("GET", "/snapshot")[1]
+        self.assertEqual(restored["sequence"], first["sequence"])
+        self.assertEqual(restored["revision"], 5)
+        self.assertEqual(restored["lastError"], "")
+
+    def test_sequence_rejects_missing_assets_and_out_of_range_without_edit(self):
+        self.pair()
+        for operation in [
+            {"type": "sequence.setStep", "padIndex": 16, "step": 0, "velocity": 1},
+            {"type": "sequence.setStep", "padIndex": 0, "step": 128, "velocity": 1},
+            {"type": "sequence.setTempo", "tempoBpm": 301},
+            {"type": "sequence.placeClip", "clipId": "outside", "assetId": "a" * 64,
+             "trackIndex": 0, "startTick": 0, "lengthTicks": 240},
+            {"type": "sequence.placeClip", "clipId": "outside", "assetId": "a" * 64,
+             "trackIndex": 1, "startTick": 30480, "lengthTicks": 241},
+        ]:
+            self.assertEqual(self.request("POST", "/commands", self.command(0, operation))[0], 400)
+        for operation in [
+            {"type": "sequence.setStep", "padIndex": 0, "step": 0, "velocity": 1},
+            {"type": "sequence.assignPad", "padIndex": 0, "assetId": "a" * 64},
+        ]:
+            self.assertEqual(self.request("POST", "/commands", self.command(0, operation))[1]["code"], "SEQUENCE_EDIT_REJECTED")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+
+    def test_sequence_undo_restores_pad_pattern_without_removing_asset(self):
+        self.pair()
+        asset = self.upload_wave(self.wave_contents())
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {
+            "type": "sequence.assignPad", "padIndex": 0, "assetId": asset["assetId"],
+        }, "assign"))[0], 200)
+        self.assertEqual(self.request("POST", "/commands", self.command(1, {
+            "type": "sequence.setStep", "padIndex": 0, "step": 0, "velocity": 1,
+        }, "step"))[0], 200)
+        self.assertEqual(self.request("POST", "/commands", self.command(2, {"type": "project.undo"}, "undo-step"))[0], 200)
+        restored = self.request("GET", "/snapshot")[1]["sequence"]["pads"][0]
+        self.assertEqual(restored["assetId"], asset["assetId"])
+        self.assertEqual(restored["steps"][0], 0)
+
+    def seed_command_records(self, count):
+        self.pair()
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {
+            "type": "output.setGain", "value": 0.3,
+        }))[0], 200)
+        self.stop()
+        document = json.loads((self.folder / "project.json").read_text())
+        document["revision"] = count
+        document["commands"] = [{
+            "body": json.dumps(self.command(index, {"type": "transport.stop"}, f"past-{index}"), separators=(",", ":")),
+            "result": {"commandId": f"past-{index}", "status": "applied", "revision": index + 1},
+        } for index in range(count)]
+        (self.folder / "project.json").write_text(json.dumps(document))
+        self.start()
+        self.pair()
+
+    def test_sequence_can_continue_after_phase0_command_record_limit(self):
+        self.seed_command_records(2048)
+        response = self.request("POST", "/commands", self.command(2048, {
+            "type": "sequence.setTempo", "tempoBpm": 95,
+        }, "after-phase0-limit"))
+        self.assertEqual(response[0], 200, response[1])
+        self.assertEqual(response[1]["revision"], 2049)
+        self.assertEqual(self.request("GET", "/commands/past-2047")[1]["revision"], 2048)
+
+    def test_command_limit_refuses_new_edits_and_preserves_prior_results(self):
+        self.seed_command_records(65536)
+        response = self.request("POST", "/commands", self.command(65536, {
+            "type": "sequence.setTempo", "tempoBpm": 95,
+        }, "over-limit"))
+        self.assertEqual(response[0], 409)
+        self.assertEqual(response[1]["code"], "SESSION_LIMIT")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 65536)
+        self.assertEqual(self.request("GET", "/commands/past-65535")[1]["revision"], 65536)
+
     def test_origin_session_and_pairing_are_independent(self):
         denied = self.request("GET", "/health", origin="https://untrusted.example")
         self.assertEqual(denied[0], 403)

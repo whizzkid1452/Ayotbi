@@ -174,6 +174,94 @@ void AudioEngine::applySampleRender(SampleRenderResult rendered, const SampleEdi
   attachDevice();
 }
 
+std::unique_ptr<PreparedSequence> AudioEngine::prepareSequenceGraph(const SequenceDocument &document, juce::String &error) {
+  auto graph = std::make_unique<PreparedSequence>();
+  graph->document = document;
+  std::map<std::string, std::shared_ptr<const SequenceSample>> loaded;
+  error.clear();
+  juce::int64 decodedBytes = 0;
+  auto resolve = [&](const std::string &id) -> std::shared_ptr<const SequenceSample> {
+    if (id.empty()) return {};
+    if (loaded.contains(id)) return loaded.at(id);
+    auto sample = sequenceSamples[id].lock();
+    if (!sample) {
+      if (!assetResolver) {
+        error = juce::String::fromUTF8("프로젝트 원본 보관소를 연결해 주세요.");
+        return {};
+      }
+      const auto file = assetResolver(juce::String(id), error);
+      if (error.isNotEmpty()) return {};
+      std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+      if (!reader || reader->sampleRate != 48000 || reader->numChannels < 1 || reader->numChannels > 2 ||
+          reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 120) {
+        error = juce::String::fromUTF8("패턴에 사용할 원본을 읽지 못했습니다.");
+        return {};
+      }
+      juce::AudioBuffer<float> buffer(2, static_cast<int>(reader->lengthInSamples));
+      if (!reader->read(&buffer, 0, buffer.getNumSamples(), 0, true, true)) {
+        error = juce::String::fromUTF8("패턴 원본 오디오를 읽지 못했습니다.");
+        return {};
+      }
+      auto next = std::make_shared<SequenceSample>();
+      next->left.assign(buffer.getReadPointer(0), buffer.getReadPointer(0) + buffer.getNumSamples());
+      const auto right = buffer.getReadPointer(reader->numChannels == 1 ? 0 : 1);
+      next->right.assign(right, right + buffer.getNumSamples());
+      if (!std::all_of(next->left.begin(), next->left.end(), [](float value) { return std::isfinite(value); }) ||
+          !std::all_of(next->right.begin(), next->right.end(), [](float value) { return std::isfinite(value); })) {
+        error = juce::String::fromUTF8("원본에 유효하지 않은 오디오 값이 있습니다.");
+        return {};
+      }
+      sample = next;
+      sequenceSamples[id] = sample;
+    }
+    decodedBytes += static_cast<juce::int64>(sample->left.size()) * 2 * sizeof(float);
+    if (decodedBytes > 512 * 1024 * 1024) {
+      error = juce::String::fromUTF8("패턴 원본 메모리 한도 512MB를 초과했습니다.");
+      return {};
+    }
+    loaded[id] = sample;
+    return sample;
+  };
+  for (int index = 0; index < sequencePadCount; ++index) {
+    graph->pads[index] = resolve(document.pads[index].assetId);
+    if (error.isNotEmpty()) return {};
+  }
+  for (size_t index = 0; index < document.clips.size(); ++index) {
+    graph->clips[index] = resolve(document.clips[index].assetId);
+    if (error.isNotEmpty()) return {};
+  }
+  if (!prepareSequenceEvents(*graph)) {
+    error = juce::String::fromUTF8("패턴의 범위와 원본을 확인해 주세요.");
+    return {};
+  }
+  return graph;
+}
+
+std::unique_ptr<PreparedSequence> AudioEngine::prepareSequenceRenderGraph(juce::String &error) {
+  return prepareSequenceGraph(sequence.document(), error);
+}
+
+juce::String AudioEngine::prepareSequence(const SequenceDocument &document) {
+  juce::String error;
+  auto graph = prepareSequenceGraph(document, error);
+  if (!graph) return error;
+  detachDevice();
+  sequence.setGraph(std::move(graph));
+  sequenceStep.store(static_cast<int>(sequence.framePosition() * sequenceStepCount / sequence.loopLength()));
+  attachDevice();
+  for (auto entry = sequenceSamples.begin(); entry != sequenceSamples.end();) {
+    if (entry->second.expired()) entry = sequenceSamples.erase(entry);
+    else ++entry;
+  }
+  return {};
+}
+
+juce::String AudioEngine::editSequence(const juce::var &operation) {
+  auto document = sequence.document();
+  const auto edited = ayotbi::editSequence(operation, document);
+  return edited.failed() ? edited.getErrorMessage() : prepareSequence(document);
+}
+
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
   if (!file.isDirectory() || !file.hasFileExtension("vst3"))
     return juce::String::fromUTF8("VST3 번들을 선택해 주세요.");
@@ -223,9 +311,24 @@ bool AudioEngine::setParameter(int index, float value) {
 
 void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo &block) {
   block.clearActiveBufferRegion();
-  if (!playing.load() || samples.getNumSamples() == 0)
+  if (sequenceReset.exchange(false)) {
+    sequence.reset();
+    sequenceStep.store(0);
+  }
+  if (!playing.load() || !hasPlayableContent())
     return;
-  for (int frame = 0; frame < block.numSamples; ++frame) {
+  if (sequence.enabled()) {
+    SequenceRenderer::TrackFrame tracks;
+    for (int frame = 0; frame < block.numSamples; ++frame) {
+      sequence.renderNextFrame(tracks);
+      for (int channel = 0; channel < std::min(2, block.buffer->getNumChannels()); ++channel) {
+        float mixed = 0;
+        for (const auto &track : tracks) mixed += track[channel];
+        block.buffer->setSample(channel, block.startSample + frame, mixed);
+      }
+    }
+    sequenceStep.store(static_cast<int>(sequence.framePosition() * sequenceStepCount / sequence.loopLength()));
+  } else for (int frame = 0; frame < block.numSamples; ++frame) {
     for (int channel = 0; channel < std::min(2, block.buffer->getNumChannels()); ++channel)
       block.buffer->setSample(channel, block.startSample + frame,
                               samples.getSample(channel, position));
@@ -242,7 +345,7 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo &block) {
 
 juce::var AudioEngine::snapshot() const {
   juce::var sampleState, pluginState;
-  if (hasSample())
+  if (samples.getNumSamples() > 0)
     sampleState = object({{"name", sampleFile.getFileName()},
                           {"duration", samples.getNumSamples() / 48000.0},
                           {"originalFrames", static_cast<int>(originalSamples[0].size())},
@@ -263,7 +366,9 @@ juce::var AudioEngine::snapshot() const {
                           {"bypassed", bypassed.load()},
                           {"parameters", parameters}});
   }
-  return object({{"playing", playing.load()},
+  return object({{"sequence", serializeSequence(sequence.document())},
+                 {"sequenceStep", sequenceStep.load()},
+                 {"playing", playing.load()},
                  {"outputGain", gain.load()},
                  {"sample", sampleState},
                  {"plugin", pluginState},
@@ -295,8 +400,9 @@ juce::var AudioEngine::persistentState() const {
     const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->getStateInformation(state);
   }
-  return object({{"samplePath", sampleFile.getFullPathName()},
-                 {"sampleEdits", hasSample() ? sampleEditsState(sampleEdits) : juce::var()},
+  return object({{"sequence", serializeSequence(sequence.document())},
+                 {"samplePath", sampleFile.getFullPathName()},
+                 {"sampleEdits", !originalSamples.empty() ? sampleEditsState(sampleEdits) : juce::var()},
                  {"pluginPath", pluginFile.getFullPathName()},
                  {"pluginState", state.toBase64Encoding()},
                  {"outputGain", gain.load()},
@@ -403,6 +509,14 @@ juce::String AudioEngine::restore(const juce::var &state) {
 }
 
 juce::String AudioEngine::restoreNonSampleState(const juce::var &state) {
+  SequenceDocument restoredSequence;
+  if (state.hasProperty("sequence") && !parseSequence(state["sequence"], restoredSequence))
+    return juce::String::fromUTF8("저장한 패턴 형식이 잘못됐습니다.");
+  if (juce::JSON::toString(serializeSequence(sequence.document()), true) !=
+      juce::JSON::toString(serializeSequence(restoredSequence), true)) {
+    const auto sequenceError = prepareSequence(restoredSequence);
+    if (sequenceError.isNotEmpty()) return sequenceError;
+  }
   juce::String error;
   const auto pluginPath = state.getProperty("pluginPath", "").toString();
   if (pluginPath.isEmpty()) {

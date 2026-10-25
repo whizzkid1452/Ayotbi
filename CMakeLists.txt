@@ -30,6 +30,8 @@ target_sources(AyotbiBridge PRIVATE
   native/bridge/bridge-session.cpp
   native/bridge/bridge-http-server.cpp
   native/assets/asset-store.cpp
+  native/sequencer/sequence-document.cpp
+  native/sequencer/sequence-renderer.cpp
   native/audio-engine/audio-engine.cpp
   native/render/offline-render.cpp)
 target_compile_definitions(AyotbiBridge PRIVATE
@@ -52,3 +54,5 @@ add_test(NAME offline-render COMMAND AyotbiRenderTests)
 add_executable(AyotbiSampleDspTests native/sample-dsp/sample-dsp.test.cpp)
 target_link_libraries(AyotbiSampleDspTests PRIVATE AyotbiSampleDsp)
 add_test(NAME sample-dsp COMMAND AyotbiSampleDspTests)
+add_executable(AyotbiSequenceTests native/sequencer/sequence-renderer.cpp native/sequencer/sequence-renderer.test.cpp)
+add_test(NAME sequencer COMMAND AyotbiSequenceTests)

@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BridgeController } from "./bridge/bridge-controller";
 import { useEditorLease } from "./bridge/hooks/use-editor-lease";
 import { Waveform } from "./bridge/components/waveform";
+import { PadSequencer } from "./bridge/components/pad-sequencer";
 import { SampleImport } from "./bridge/components/sample-import";
 import { ValueControl } from "./bridge/components/value-control";
 import { ExportPanel } from "./bridge/components/export-panel";
@@ -25,6 +26,13 @@ export function App({ controller }: { controller: BridgeController }) {
   const [parameterIndex, setParameterIndex] = useState(0);
   const { snapshot } = state;
   const plugin = snapshot?.plugin;
+  const hasPlaybackContent = snapshot?.sequence?.enabled
+    ? snapshot.sequence.clips.length > 0 ||
+      snapshot.sequence.pads.some(
+        (pad) =>
+          pad.assetId !== "" && pad.steps.some((velocity) => velocity > 0),
+      )
+    : !!snapshot?.sample;
   const parameter = plugin?.parameters[parameterIndex];
   const disabled =
     !hasLease ||
@@ -177,7 +185,7 @@ export function App({ controller }: { controller: BridgeController }) {
             <div className="transport">
               <button
                 disabled={
-                  disabled || !snapshot?.sample || !snapshot.audioDevice
+                  disabled || !hasPlaybackContent || !snapshot?.audioDevice
                 }
                 onClick={() => {
                   void controller.execute({
@@ -315,6 +323,24 @@ export function App({ controller }: { controller: BridgeController }) {
               </p>
             )}
           </section>
+          {snapshot?.sequence && (
+            <PadSequencer
+              sequence={snapshot.sequence}
+              currentStep={snapshot.sequenceStep ?? 0}
+              currentAsset={
+                snapshot.sample?.assetId
+                  ? {
+                      assetId: snapshot.sample.assetId,
+                      name: snapshot.sample.name,
+                    }
+                  : null
+              }
+              disabled={disabled}
+              onExecute={(operation) => {
+                void controller.execute(operation);
+              }}
+            />
+          )}
           <ExportPanel
             snapshot={snapshot}
             disabled={disabled}

@@ -372,3 +372,105 @@ footer span {
 .sample-import input {
   max-width: 100%;
 }
+
+.sequence-tempo,
+.clip-placement {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  margin: 16px 0;
+}
+.sequence-tempo label,
+.clip-placement label {
+  display: grid;
+  gap: 6px;
+}
+.sequence-tempo input,
+.clip-placement input {
+  max-width: 100px;
+}
+.pad-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+.pad-grid button {
+  padding: 10px 4px;
+}
+.pad-grid small {
+  display: block;
+  font-size: 10px;
+  margin-top: 6px;
+}
+.sequencer button.selected {
+  background: #d6f98b;
+  color: #182310;
+  border-color: #d6f98b;
+}
+.bar-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 18px 0 12px;
+}
+.bar-tabs button {
+  padding: 8px;
+}
+.step-grid {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 4px;
+}
+.step-grid button {
+  padding: 12px 0;
+  min-width: 0;
+}
+.step-grid button.playhead {
+  outline: 2px solid #f8b26a;
+  outline-offset: 2px;
+}
+.clip-timeline {
+  margin: 16px 0;
+}
+.clip-track {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.clip-track > span {
+  font-size: 12px;
+}
+.clip-lane {
+  height: 36px;
+  position: relative;
+  border-bottom: 1px solid #394341;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent calc(12.5% - 1px),
+    #394341 calc(12.5% - 1px),
+    #394341 12.5%
+  );
+}
+.clip-block {
+  position: absolute;
+  top: 4px;
+  height: 28px;
+  padding: 2px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #73b2a5;
+  color: #10241e;
+  min-width: 3px;
+  font-size: 10px;
+}
+@media (max-width: 600px) {
+  .pad-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .step-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}

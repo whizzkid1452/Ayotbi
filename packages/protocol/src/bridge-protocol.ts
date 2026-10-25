@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  sequenceOperations,
+  sequenceSnapshotSchema,
+} from "./sequence-protocol";
+export type { SequenceSnapshot } from "./sequence-protocol";
 
 export const PROTOCOL_VERSION = 2;
 export const BRIDGE_URL = "http://127.0.0.1:45821";
@@ -51,6 +56,7 @@ export const sampleEditsSchema = z
 export type SampleEdits = z.infer<typeof sampleEditsSchema>;
 
 export const commandOperationSchema = z.discriminatedUnion("type", [
+  ...sequenceOperations,
   z.strictObject({ type: z.literal("transport.play") }),
   z.strictObject({ type: z.literal("transport.stop") }),
   z.strictObject({ type: z.literal("output.setGain"), value: normalizedValue }),
@@ -116,6 +122,10 @@ export const bridgeSnapshotSchema = z.strictObject({
   sample: z
     .strictObject({
       name: z.string(),
+      assetId: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
       duration: z.number().nonnegative(),
       waveform: z.array(z.number().min(-1).max(1)).max(256),
       originalFrames: z
@@ -137,6 +147,8 @@ export const bridgeSnapshotSchema = z.strictObject({
     })
     .nullable(),
   preparingSample: z.boolean().optional(),
+  sequence: sequenceSnapshotSchema.optional(),
+  sequenceStep: z.number().int().min(0).max(127).optional(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
   exportStatus: exportStatusSchema.nullable().optional(),

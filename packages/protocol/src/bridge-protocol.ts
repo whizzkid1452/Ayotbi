@@ -1,3 +1,7 @@
+import {
+  projectV2OperationSchemas,
+  projectAssetMetadataSchema,
+} from "./project-v2";
 import { aiPlanSchema } from "./ai-plan";
 import {
   branchOperationSchemas,
@@ -18,7 +22,7 @@ import {
 } from "./sequence-protocol";
 export type { SequenceSnapshot } from "./sequence-protocol";
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const BRIDGE_URL = "http://127.0.0.1:45821";
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const identifier = z.string().min(1).max(128);
@@ -30,6 +34,7 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
     type: z.literal("project.applyAiPlan"),
     plan: aiPlanSchema,
   }),
+  ...projectV2OperationSchemas,
   ...branchOperationSchemas,
   ...mixerOperationSchemas,
   z.strictObject({ type: z.literal("plugin.remove") }),
@@ -148,6 +153,7 @@ export const bridgeSnapshotSchema = z.strictObject({
     })
     .nullable(),
   mixer: mixerSnapshotSchema.optional(),
+  assetMetadata: z.array(projectAssetMetadataSchema).max(1024).optional(),
   preparingSample: z.boolean().optional(),
   locks: intentLocksSchema.optional(),
   branch: branchSnapshotSchema.nullable().optional(),
@@ -155,6 +161,7 @@ export const bridgeSnapshotSchema = z.strictObject({
   sequence: sequenceSnapshotSchema.optional(),
   sequenceStep: z.number().int().min(0).max(127).optional(),
   projectFilesStatus: projectFilesStatusSchema.nullable().optional(),
+  projectFilesKind: z.enum(["backup", "document-v2"]).optional(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
   exportStatus: exportStatusSchema.nullable().optional(),

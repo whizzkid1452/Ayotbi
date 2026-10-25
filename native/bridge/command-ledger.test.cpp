@@ -4,8 +4,8 @@
 
 using namespace ayotbi;
 
-juce::var record(const juce::String &id = "command-1", int version = 3) {
-  const auto project = version == 3 ? ",\"projectId\":\"bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"" : juce::String();
+juce::var record(const juce::String &id = "command-1", int version = 4) {
+  const auto project = version >= 3 ? ",\"projectId\":\"bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"" : juce::String();
   const auto body = "{\"protocolVersion\":" + juce::String(version) + project +
       ",\"commandId\":\"" + id + "\",\"expectedRevision\":0,\"operation\":{\"type\":\"transport.stop\"}}";
   auto value = juce::JSON::parse("{\"body\":\"\",\"result\":{\"commandId\":\"" + id + "\",\"status\":\"applied\",\"revision\":1}}");
@@ -15,7 +15,7 @@ juce::var record(const juce::String &id = "command-1", int version = 3) {
 
 int main() {
   size_t bytes = 0;
-  juce::Array<juce::var> valid{record("old-1", 1), record("old-2", 2), record()};
+  juce::Array<juce::var> valid{record("old-1", 1), record("old-2", 2), record("old-3", 3), record()};
   assert(validStoredCommandLedger(valid, 1, bytes) && bytes > 0);
   auto failed = record("atomic-failure");
   failed["result"].getDynamicObject()->setProperty("status", "failed");

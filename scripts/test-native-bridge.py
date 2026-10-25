@@ -72,13 +72,13 @@ class BridgeTests(unittest.TestCase):
 
     def pair(self):
         code = json.loads((self.folder / "pairing.json").read_text())["code"]
-        status, body, _ = self.request("POST", "/pair", {"protocolVersion": 3, "code": code})
+        status, body, _ = self.request("POST", "/pair", {"protocolVersion": 4, "code": code})
         self.assertEqual(status, 200)
         self.token = body["token"]
         self.project_id = self.request("GET", "/snapshot")[1]["projectId"]
 
     def command(self, revision, operation, command_id="test-1"):
-        return {"protocolVersion": 3, "projectId": self.project_id, "commandId": command_id, "expectedRevision": revision, "operation": operation}
+        return {"protocolVersion": 4, "projectId": self.project_id, "commandId": command_id, "expectedRevision": revision, "operation": operation}
 
     def wave_contents(self):
         contents = io.BytesIO()
@@ -872,7 +872,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/snapshot")[0], 401)
         self.assertEqual(self.request("OPTIONS", "/commands")[0], 204)
         self.assertEqual(self.request("GET", "/health", extra_headers={"Host": "untrusted.example"})[0], 403)
-        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 3, "code": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 4, "code": "wrong"})[0], 401)
         self.pair()
         self.assertEqual(self.request("GET", "/snapshot")[0], 200)
         self.assertEqual(os.stat(self.folder / "pairing.json").st_mode & 0o777, 0o600)
@@ -905,6 +905,8 @@ class BridgeTests(unittest.TestCase):
             {"type": "project.exportWav", "path": "/private/export.wav"},
             {"type": "project.savePackage", "path": "/private/backup.ayotbi"},
             {"type": "project.openPackage", "path": "/private/backup.ayotbi"},
+            {"type": "project.exportDocument", "path": "/private/project.ayotbi2"},
+            {"type": "project.importDocument", "path": "/private/project.ayotbi2"},
             {"type": "shell.execute", "command": "arbitrary"},
             {"type": "plugin.setParameter", "index": 0.5, "value": 0.2},
         ]:
@@ -940,6 +942,45 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], original["revision"])
         self.assertFalse(self.request("GET", "/snapshot")[1]["canUndo"])
 
+    def test_asset_metadata_persists_without_changing_sound_history(self):
+        self.pair()
+        asset = self.upload_wave(self.wave_contents())
+        self.apply_completed(0, {"type": "sample.useAsset", "assetId": asset["assetId"]}, "metadata-sample")
+        before = json.loads((self.folder / "project.json").read_text())
+        before_hash = hashlib.sha256((self.folder / "blobs" / (asset["assetId"] + ".wav")).read_bytes()).hexdigest()
+        metadata = {"sourceBpm": 92.5, "rights": {"basis": "unknown", "reference": "사용권 미확인 원본"}}
+        result = self.apply_completed(1, {"type": "asset.setMetadata", "assetId": asset["assetId"], "metadata": metadata}, "metadata-edit")
+        self.assertEqual(result["revision"], 2)
+        after = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(after["engine"], before["engine"])
+        self.assertEqual(after["history"], before["history"])
+        self.assertEqual(hashlib.sha256((self.folder / "blobs" / (asset["assetId"] + ".wav")).read_bytes()).hexdigest(), before_hash)
+        self.stop()
+        self.start()
+        self.pair()
+        current = self.request("GET", "/snapshot")[1]
+        self.assertFalse(current["recoveryRequired"])
+        self.assertEqual(current["protocolVersion"], 4)
+        stored = next(item for item in current["assetMetadata"] if item["assetId"] == asset["assetId"])
+        self.assertEqual(stored["rights"], metadata["rights"])
+        self.assertEqual(stored["sourceBpm"], 92.5)
+        self.assertEqual(self.request("GET", "/commands/metadata-edit")[1]["revision"], 2)
+
+    def test_asset_metadata_validation_preserves_previous_file(self):
+        self.pair()
+        asset = self.upload_wave(self.wave_contents())
+        metadata_file = self.folder / "asset-metadata" / (asset["assetId"] + ".json")
+        original = metadata_file.read_bytes()
+        for index, metadata in enumerate([
+            {"sourceBpm": 0, "rights": {"basis": "unknown", "reference": ""}},
+            {"sourceBpm": None, "rights": {"basis": "licensed", "reference": ""}},
+            {"sourceBpm": None, "rights": {"basis": "unknown", "reference": "", "approved": True}},
+        ]):
+            reply = self.request("POST", "/commands", self.command(0, {"type": "asset.setMetadata", "assetId": asset["assetId"], "metadata": metadata}, f"invalid-metadata-{index}"))
+            self.assertEqual(reply[0], 400, reply[1])
+            self.assertEqual(metadata_file.read_bytes(), original)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+
     def test_legacy_ledgers_preserve_original_bodies_for_lookup_only(self):
         self.pair()
         self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}))
@@ -947,9 +988,11 @@ class BridgeTests(unittest.TestCase):
         path = self.folder / "project.json"
         document = json.loads(path.read_text())
         records = []
-        for version, status in [(1, "applied"), (2, "pending")]:
+        for version, status in [(1, "applied"), (2, "pending"), (3, "pending")]:
             body = json.dumps({"protocolVersion": version, "commandId": f"legacy-{version}",
                                "expectedRevision": 0, "operation": {"type": "retired.operation", "unrecognized": ["원문", {"value": 2}]}}, ensure_ascii=False, indent=2)
+            if version >= 3:
+                body = json.dumps(json.loads(body) | {"projectId": self.project_id}, ensure_ascii=False, indent=2)
             records.append({"body": body, "result": {"commandId": f"legacy-{version}", "status": status, "revision": 1}})
         document["commands"] = records
         path.write_text(json.dumps(document, ensure_ascii=False))
@@ -960,7 +1003,7 @@ class BridgeTests(unittest.TestCase):
         for record in records:
             body = json.loads(record["body"])
             self.assertEqual(self.request("POST", "/commands", body)[0], 400)
-            migrated = body | {"protocolVersion": 3, "projectId": self.project_id,
+            migrated = body | {"protocolVersion": 4, "projectId": self.project_id,
                                "expectedRevision": 1, "operation": {"type": "transport.stop"}}
             self.assertEqual(self.request("POST", "/commands", migrated)[1]["code"], "COMMAND_ID_REUSED")
         persisted = json.loads(path.read_text())["commands"]
@@ -1150,8 +1193,8 @@ class BridgeTests(unittest.TestCase):
 
     def test_pairing_attempts_are_limited(self):
         for _ in range(5):
-            self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 3, "code": "wrong"})[0], 401)
-        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 3, "code": "wrong"})[0], 429)
+            self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 4, "code": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/pair", {"protocolVersion": 4, "code": "wrong"})[0], 429)
 
     def test_undo_redo_survive_restart_and_new_edits_discard_redo(self):
         self.pair()

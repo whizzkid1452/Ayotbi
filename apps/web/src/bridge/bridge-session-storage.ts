@@ -7,7 +7,7 @@ const storedCommandSchema = z.union([
   // 과거 명령은 현재 operation 스키마로 변환하지 않고 조회할 원문을 보존한다.
   z
     .object({
-      protocolVersion: z.union([z.literal(1), z.literal(2)]),
+      protocolVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
       commandId: z.string().min(1).max(128),
       expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
       operation: z.unknown(),

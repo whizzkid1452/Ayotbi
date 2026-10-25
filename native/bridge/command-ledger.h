@@ -2,7 +2,7 @@
 #include <juce_core/juce_core.h>
 
 namespace ayotbi {
-constexpr int bridgeProtocolVersion = 3;
+constexpr int bridgeProtocolVersion = 4;
 constexpr size_t maximumCommandRecords = 65536;
 constexpr size_t maximumCommandLedgerBytes = 64 * 1024 * 1024;
 constexpr size_t maximumCommandBodyBytes = 96 * 1024;

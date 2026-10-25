@@ -68,7 +68,7 @@ IntentEffect classifyIntentEffect(const juce::var &operation, const juce::var &m
     effect.target = intentTargetFromVar(operation["target"]);
   } else if (type == "project.undo" || type == "project.redo")
     effect.kind = IntentEffectKind::History;
-  else if (type == "project.openPackage" || type == "project.restore" || type == "project.new")
+  else if (type == "project.openPackage" || type == "project.importDocument" || type == "project.restore" || type == "project.new")
     effect.kind = IntentEffectKind::ProjectReplace;
   else if (type == "sequence.setTempo" || type == "sequence.setEnabled" || type == "output.setGain" ||
            type == "plugin.choose" || type == "plugin.openEditor" || type == "plugin.setParameter" ||
@@ -95,7 +95,7 @@ IntentEffect classifyIntentEffect(const juce::var &operation, const juce::var &m
     effect.track = static_cast<int>(operation["trackIndex"]);
   } else if (type == "transport.play" || type == "transport.stop" || type == "sample.choose" || type == "sample.useAsset" ||
              type == "sample.setEdits" || type == "project.savePackage" ||
-             type == "project.exportWav") {
+             type == "project.exportWav" || type == "project.exportDocument" || type == "asset.setMetadata") {
     // 원본은 불변이며 미리듣기 편집은 패드·클립의 원본 참조를 변경하지 않는다.
     effect.kind = IntentEffectKind::None;
   }

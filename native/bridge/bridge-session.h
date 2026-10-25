@@ -9,6 +9,8 @@
 #include <thread>
 #include <optional>
 #include "../project-package/project-package.h"
+#include "../project-format/project-format.h"
+#include "../project-format/project-provenance.h"
 
 namespace ayotbi {
 struct ProjectPackageWork;
@@ -55,10 +57,11 @@ private:
   void finishSequenceEdit(const juce::String &id, juce::int64 sourceRevision, const juce::var &previous,
                           std::shared_ptr<PreparedProjectAudio> prepared);
   void finishTrustedPlan(std::shared_ptr<AiPlanWork> work);
-  void chooseProjectPackage(bool opening);
-  void startProjectPackageJob(const juce::File &file, bool opening);
+  void chooseProjectPackage(bool opening, bool portable = false);
+  void startProjectPackageJob(const juce::File &file, bool opening, bool portable = false);
   void finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork> work);
   juce::var projectFilesStatus;
+  juce::String projectFilesKind = "backup";
   bool packageBusy = false;
   std::shared_ptr<std::atomic<bool>> packageCancelled = std::make_shared<std::atomic<bool>>(false);
   std::thread packageWorker;
@@ -91,6 +94,7 @@ private:
   std::map<juce::String, juce::String> commandBodies;
   size_t commandLedgerBytes = 0;
   ProjectHistory history;
+  juce::var projectProvenance = emptyProjectProvenance();
   juce::var serializedHistory() const;
   bool restoreHistory(const juce::var &saved, bool legacy);
   bool restoreCheckpoint(const juce::var &target, const juce::var &previous);

@@ -38,19 +38,21 @@ juce::Result saveDocument(const juce::File &file, const juce::var &document) {
 }
 } // namespace
 
-void BridgeSession::chooseProjectPackage(bool opening) {
+void BridgeSession::chooseProjectPackage(bool opening, bool portable) {
   packageBusy = true;
+  projectFilesKind = portable ? "document-v2" : "backup";
   chooserOpen = true;
   projectFilesStatus = object({{"status", "choosing"}, {"action", opening ? "open" : "save"}});
+  const auto extension = portable ? "ayotbi2" : "ayotbi";
   chooser = std::make_unique<juce::FileChooser>(
-      opening ? juce::String::fromUTF8("Ayotbi 브리지 백업 열기")
+      portable ? juce::String::fromUTF8("Ayotbi 프로젝트 v2") : opening ? juce::String::fromUTF8("Ayotbi 브리지 백업 열기")
               : juce::String::fromUTF8("Ayotbi 브리지 백업 보관"),
       opening ? juce::File() : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                                  .getChildFile("Ayotbi-project.ayotbi"), "*.ayotbi");
+                                  .getChildFile("Ayotbi-project." + juce::String(extension)), "*." + juce::String(extension));
   const auto flags = opening ? juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                              : juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                                    juce::FileBrowserComponent::warnAboutOverwriting;
-  chooser->launchAsync(flags, [this, active = alive, opening](const juce::FileChooser &selected) {
+  chooser->launchAsync(flags, [this, active = alive, opening, portable, extension](const juce::FileChooser &selected) {
     if (!active->load())
       return;
     chooserOpen = false;
@@ -60,19 +62,20 @@ void BridgeSession::chooseProjectPackage(bool opening) {
       projectFilesStatus = juce::var();
       return;
     }
-    if (!file.hasFileExtension("ayotbi")) {
+    if (!file.hasFileExtension(extension)) {
       packageBusy = false;
       projectFilesStatus = object({{"status", "failed"}, {"action", opening ? "open" : "save"},
-                                    {"message", juce::String::fromUTF8(".ayotbi 확장자의 브리지 백업을 선택해 주세요.")},
+                                    {"message", juce::String::fromUTF8("선택한 작업에 맞는 프로젝트 파일 확장자를 확인해 주세요.")},
                                     {"rollback", "restored"}});
       return;
     }
-    startProjectPackageJob(file, opening);
+    startProjectPackageJob(file, opening, portable);
   });
 }
 
-void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening) {
-  if (!opening && !storageWritable) {
+void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening, bool portable) {
+  projectFilesKind = portable ? "document-v2" : "backup";
+  if (!opening && (!storageWritable || engine->hostFailed())) {
     packageBusy = false;
     projectFilesStatus = object({{"status", "failed"}, {"action", "save"},
       {"message", juce::String::fromUTF8("저장을 확인하지 못해 새 백업 보관을 중단했습니다. 기존 파일을 보존했습니다.")},
@@ -86,17 +89,23 @@ void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening)
   for (int track = 0; track < mixerTrackCount; ++track) engine->closeTrackEditor(track);
   pollPluginChanges();
   const auto previous = engine->persistentState();
-  const auto document = storedDocument();
+  if (!opening && engine->hostFailed()) {
+    packageBusy = false;
+    projectFilesStatus = object({{"status", "failed"}, {"action", "save"}, {"rollback", "restored"},
+      {"message", juce::String::fromUTF8("이펙트 상태를 확인하지 못해 내보내기를 중단했습니다. 기존 프로젝트는 보존했습니다.")}});
+    return;
+  }
+  const auto document = storedDocument(previous);
   const auto sourceRevision = revision;
   const auto cache = engine->sequenceCacheSnapshot();
   projectFilesStatus = object({{"status", opening ? "opening" : "saving"}, {"action", opening ? "open" : "save"}});
   packageWorker = std::thread([this, active = alive, cancelled = packageCancelled, file, opening,
-                                directory = directory, document, previous, sourceRevision, cache] {
+                                directory = directory, document, previous, sourceRevision, cache, portable] {
     auto work = std::make_shared<ProjectPackageWork>();
     work->fileName = file.getFileName();
     try {
       if (opening) {
-        const auto result = ProjectPackage::prepare(file, directory.getParentDirectory(), work->package, cancelled.get());
+        const auto result = portable ? ProjectFormatV2::prepare(file, directory.getParentDirectory(), work->package, nativeProjectPluginAccess(cancelled), cancelled.get()) : ProjectPackage::prepare(file, directory.getParentDirectory(), work->package, cancelled.get());
         if (result.failed()) work->error = result.getErrorMessage();
         else {
           const auto state = ProjectPackage::resolveEngineState(work->package.document["engine"],
@@ -113,7 +122,7 @@ void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening)
             work->previousSequence = AudioEngine::prepareSequenceState(previous, packageResolver(directory), work->error, cache);
         }
       } else {
-        const auto result = ProjectPackage::write(file, directory, document, cancelled.get());
+        const auto result = portable ? ProjectFormatV2::write(file, directory, document, nativeProjectPluginAccess(cancelled), cancelled.get()) : ProjectPackage::write(file, directory, document, cancelled.get());
         if (result.failed()) work->error = result.getErrorMessage();
       }
     } catch (...) {
@@ -142,6 +151,7 @@ void BridgeSession::startProjectPackageJob(const juce::File &file, bool opening)
 void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork> work) {
   const auto previous = engine->persistentState();
   const auto previousHistory = history;
+  const auto previousProvenance = projectProvenance;
   const auto previousRevision = revision;
   const auto previousProjectId = projectId;
   const auto previousWritable = storageWritable;
@@ -194,6 +204,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
     if (installed.failed()) error = installed.getErrorMessage();
     else {
       work->installed = true;
+      assets.invalidateMetadata();
       engine->setPlaying(false);
       work->sample.file = target["samplePath"].toString().isEmpty() ? juce::File() : juce::File(target["samplePath"].toString());
       try {
@@ -203,6 +214,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
       }
       if (error.isEmpty()) {
         history = std::move(nextHistory);
+        projectProvenance = imported.hasProperty("projectProvenance") ? imported["projectProvenance"] : emptyProjectProvenance();
         revision = previousRevision + 1;
         projectId = nextProjectId;
         storageWritable = true;
@@ -213,6 +225,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
   bool rollbackVerified = true;
   if (error.isNotEmpty() && work->installed) {
     const auto restoredDirectory = ProjectPackage::rollback(directory, backup);
+    assets.invalidateMetadata();
     work->previousSample.file = previous["samplePath"].toString().isEmpty() ? juce::File() : juce::File(previous["samplePath"].toString());
     juce::String restoredEngine;
     try {
@@ -221,6 +234,7 @@ void BridgeSession::finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork>
       restoredEngine = juce::String::fromUTF8("이전 엔진 복원에 실패했습니다.");
     }
     history = previousHistory;
+    projectProvenance = previousProvenance;
     revision = previousRevision;
     projectId = previousProjectId;
     storageWritable = previousWritable;

@@ -11,7 +11,10 @@ export function ProjectFiles({
   onSave: () => void;
   onOpen: () => void;
 }) {
-  const status = snapshot?.projectFilesStatus;
+  const status =
+    snapshot?.projectFilesKind === "document-v2"
+      ? null
+      : snapshot?.projectFilesStatus;
   return (
     <section
       className="panel project-files"

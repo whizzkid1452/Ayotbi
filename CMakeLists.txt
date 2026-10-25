@@ -106,3 +106,21 @@ add_executable(AyotbiIntentLockTests native/intent-locks/intent-lock-guard.cpp n
 add_test(NAME intent-locks COMMAND AyotbiIntentLockTests)
 add_executable(AyotbiCandidateTests native/branch-sampler/candidate-plan.cpp native/branch-sampler/candidate-plan.test.cpp)
 add_test(NAME candidate-plans COMMAND AyotbiCandidateTests)
+
+# VST3 discovery and execution load only in this helper process.
+juce_add_gui_app(AyotbiPluginWorker PRODUCT_NAME "Ayotbi Plugin Worker" BUNDLE_ID "com.ayotbi.plugin-worker")
+target_sources(AyotbiPluginWorker PRIVATE native/plugin-host/plugin-worker.cpp native/plugin-host/host-ipc.cpp)
+target_compile_definitions(AyotbiPluginWorker PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
+target_link_libraries(AyotbiPluginWorker PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
+add_dependencies(AyotbiBridge AyotbiPluginWorker)
+add_custom_command(TARGET AyotbiBridge POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:AyotbiBridge>/Contents/Helpers"
+  COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:AyotbiPluginWorker>" "$<TARGET_BUNDLE_DIR:AyotbiBridge>/Contents/Helpers/Ayotbi Plugin Worker")
+
+juce_add_console_app(AyotbiHostIpcTests PRODUCT_NAME "Ayotbi Host IPC Tests")
+target_sources(AyotbiHostIpcTests PRIVATE native/plugin-host/host-ipc.cpp native/plugin-host/worker-process.cpp native/plugin-host/host-ipc.test.cpp)
+target_compile_definitions(AyotbiHostIpcTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(AyotbiHostIpcTests PRIVATE juce::juce_core juce::juce_recommended_config_flags)
+target_compile_options(AyotbiHostIpcTests PRIVATE "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang,GNU>:-UNDEBUG>")
+add_test(NAME plugin-host-supervisor COMMAND AyotbiHostIpcTests "$<TARGET_FILE:AyotbiPluginWorker>")
+

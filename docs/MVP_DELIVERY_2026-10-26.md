@@ -4,13 +4,13 @@ macOS Audio Bridge와 웹에서 기본 제작, 저장·복구, 소리 고정·�
 
 ## 기준 소스와 통합 상태
 
-기준 통합은 `f7d76e5`다. 웹·호스트·복구·정지·패키징·AI 평가 도구와 문서 v2 UI를 포함한다. 네이티브와 CMake 소스는 `42f2214`에서 수행한 최종 네이티브 검사와 동일하다. 이 문서 변경은 실행 코드 변경과 별도다. 이후 수정이 있으면 같은 기준으로 다시 확인해야 한다.
+실행 코드와 최종 프리뷰 기준은 `20c3a875`다. `f7d76e5`의 기능 통합 뒤 프리뷰 실행 조건 검사만 보완했으며 네이티브 소리는 변경하지 않았다. 웹·호스트·복구·정지·패키징·AI 평가 도구와 문서 v2 UI를 포함한다. 네이티브와 CMake 소스는 `42f2214`에서 수행한 최종 네이티브 검사와 동일하다. 이 문서 변경은 실행 코드 변경과 별도다. 이후 수정이 있으면 같은 기준으로 다시 확인해야 한다.
 
 - 웹 연결 계약: 프로토콜 4. 현재 프로젝트 ID·리비전·명령 ID가 필수이며 버전 불일치에서 편집을 차단한다.
 - 브리지 개인 저장: `storageVersion: 2`. 원본·현재 상태·명령 기록·이력을 브리지가 소유한다.
 - 개인 백업: `ayotbi.bridge-backup` v2 쓰기와 v1 읽기. 실행 저장 구조를 보관하는 비공개 사본이다.
 - 이동 문서: `ayotbi.project`·`ayotbi.history` v2. 현재 소리·자산·이력·제품 참조를 명시적으로 변환해 옮긴다. [문서 v2](MVP_PROJECT_V2.md), [개인 백업](PROJECT_BACKUP.md)의 형식과 한도를 따른다.
-- PR 8-20은 머지된 구현 이력이다. 호스트 기반·소비자와 정지·패키징·평가·환경 보완·문서 v2는 목적별 후속 통합을 추적한다. PR의 최종 번호와 머지 상태는 게시 시점에 갱신한다. 로컬 통합 커밋을 원격 머지 완료로 해석하지 않는다.
+- PR 8-31은 목적별로 생성·검증·머지한 구현 이력이다. 호스트는 기반/소비자, 문서 v2는 계약/native/API/UI로 나눴다. 이 전달 문서는 실행 코드와 별도의 마지막 문서 PR로 반영한다.
 
 ## 구현한 제작 경로
 
@@ -48,21 +48,22 @@ Branch Sampler는 패드 한 개의 선택 범위에 대해 결정적 리듬 레
 
 ## 확인한 검사와 관찰
 
-최종 통합 `f7d76e5`에서 포맷·린트·타입 검사·웹 빌드와 웹 233/233, 증거 도구 14/14, 개발 프리뷰 10/10, AI 평가 실행기 14/14가 통과했다. 네이티브/CMake가 같은 `42f2214`에서 네이티브 회귀 51/51과 CTest 13/13이 통과했다. 숫자는 해당 소스·실행의 결과이며 미래 변경이나 모든 장치의 성공 보장이 아니다. 원격 PR 머지 상태는 별도 확인한다.
+최종 `20c3a875`에서 포맷·린트·타입 검사·웹 빌드와 웹 233/233, 증거 도구 14/14, 개발 프리뷰 14/14, AI 평가 실행기 14/14가 통과했다. 네이티브/CMake가 같은 `42f2214`에서 네이티브 회귀 51/51과 CTest 13/13이 통과했다. 숫자는 해당 소스·실행의 결과이며 미래 변경이나 모든 장치의 성공 보장이 아니다. 원격 PR 머지 상태는 별도 확인한다.
 
 ### 원격 CI 미실행과 로컬 검증
 
-PR 21-26 및 main의 PR 19·20 이후 push 검사는 GitHub 결제·사용 한도 문제로 job steps가 시작되지 않았다. 표시된 FAILURE는 테스트 코드 실패 결과가 아니다. annotation은 “The job was not started because recent account payments have failed or your spending limit needs to be increased”였다. PR 19·20의 직전 PR 검사 통과와 이후 push 검사 미실행은 서로 다른 결과다.
+PR 21 이후 및 main의 PR 19·20 이후 push 검사는 GitHub 결제·사용 한도 문제로 job steps가 시작되지 않았다. 표시된 FAILURE는 테스트 코드 실패 결과가 아니다. annotation은 “The job was not started because recent account payments have failed or your spending limit needs to be increased”였다. PR 19·20의 직전 PR 검사 통과와 이후 push 검사 미실행은 서로 다른 결과다.
 
 영향은 원격 실행 근거의 부재다. 위 로컬 실행 결과를 CI 통과로 바꾸어 기록하지 않는다. 이번 통합은 계정 설정이나 추가 비용을 변경하지 않고 동일 로컬 검사를 확인한 뒤 목적별 PR을 머지하는 판단을 채택했다. 원격 CI가 다시 실행될 때 그 결과를 별도로 기록해야 한다.
 
 - **네이티브 회귀:** 원본·편집·실제 출력 PCM, 이력·재시작, 후보 선택과 잠금, 파일 손상·누락 자산·저장 실패·강제 종료·응답 유실, 문서 v2 변환·제품 참조·권리 정보 검사.
+- **실제 AI 명령·호스트 경계:** 프로토콜 4와 실제 UAD Tube에서 네이티브 AI 명령 7/7, 호스트 교차 장애 검사 5/5를 모두 건너뜀 없이 통과했다. 이는 외부 모델 호출 없이 실제 플러그인에 구조화 명령을 적용한 검사다.
 - **실제 설치 제품:** UADx LA-2A Tube Compressor와 ValhallaSupermassive에서 분리한 인스턴스·실제 파라미터·상태·고유 창·오디오 변화·crash/hang을 확인했다. Valhalla 4개 랙과 분리 WAV도 확인했다. Silver·kHs Gain의 이 환경에서 확인하지 못한 효과를 지원 성공으로 합산하지 않는다.
 - **실제 화면:** 샘플 편집·패턴·믹서·백업·편집 소리 WAV 연결을 확인했다. 최종 Chrome에서 `.ayotbi2` 저장·열기를 수행해 19개 항목과 project/history schema 2, 원본 BPM 150·직접 생성 권리 근거의 저장·복원을 확인했다. 열기 뒤 새 프로젝트 ID와 r34→r35 증가, 비교 기준 엔진 상태 일치와 before-open 폴더 보존을 확인했다. host UI 검사에서는 UAD worker SIGKILL 뒤 브리지 유지·저장 바이트 보존과 명시적 제거·Undo 복원을 확인했다. 이 host UI 기록은 오디오 장치를 끈 조건이다.
 - **정지 검사:** 최종 프로토콜 4와 실제 Mac mini Speakers에서 출력 gain 0으로 확인했다. 60초 원본의 pitch +12·길이 200% 상태를 재생한 뒤 pitch +11·길이 150% 편집을 준비하는 동안 정지 버튼 활성·클릭을 확인했다. 완료 뒤 재생 버튼 활성과 파형 길이 90초를 관찰했다. 네이티브 ledger에는 재생 r38, 독립 정지 ID r38, 원래 `sample.setEdits` r39가 각각 `applied` 한 건으로 남았으며 보류 편집이 보존됐다. 이는 UI와 ledger 근거이며 원시 snapshot의 `playing: false`를 직접 읽은 검사가 아니다. 소리는 듣지 않았다.
 - **기존 직접 청취:** 2026-10-25 HTTPS 웹에서 Mac mini Speakers 출력과 UAD 적용 소리를 사용자가 확인했다. 당시 버전의 확인이며 최신 워커·문서 v2의 장시간 실장치 품질 검사를 대신하지 않는다.
 
-기존 `build/evidence/web-tests.raw.json`의 84개와 `native-tests.json`의 6개는 Phase 0 당시 실행 기록이다. 최신 통합의 233개·51개 결과와 혼용하지 않는다. `host-ui-review.json`, `stop-ui-review.json`, WAV 검토 기록과 `build/parallel-pr-assets` 화면 자료는 개발 기기의 ignored 근거이며 비공개 상태 파일·토큰을 Git에 올리지 않는다. 재현 가능한 코드·fixture와 기능별 문서를 함께 확인한다.
+Phase 0 당시의 웹 84개·native 6개 결과와 최신 통합의 233개·51개 결과를 혼용하지 않는다. 최신 로컬 근거는 `build/evidence/mvp-2026-10-26`에 별도로 보존했다. 경로·토큰을 제거한 [검증 요약](evidence/mvp-2026-10-26/verification.json)을 함께 기록한다. `host-ui-review.json`, `stop-ui-review.json`, WAV 검토 기록과 `build/parallel-pr-assets` 화면 자료는 개발 기기의 ignored 근거이며 비공개 상태 파일·토큰을 Git에 올리지 않는다. 재현 가능한 코드·fixture와 기능별 문서를 함께 확인한다.
 
 ## 실행과 자동 검사
 
@@ -90,7 +91,15 @@ pnpm dev
 
 Chrome의 `http://localhost:5173`에서 앱의 연결 코드를 입력한다. 코드는 화면·로그·Git에 보관하지 않는다. API 키 없이 검증하는 기본 AI 평가는 `pnpm eval:ai`다. 실제 호출은 이 전달 절차에 포함하지 않는다.
 
-개발 프리뷰는 깨끗한 최종 소스에서 `pnpm package:preview`로 앱·웹·워커를 함께 만든다. 생성 ZIP을 `python3 scripts/package-dev-preview.py --verify <ZIP 경로>`로 다시 확인한다. 해시·실행 권한·helper·라이선스를 확인하더라도 Apple 서명·공증과 일반 사용자 설치 완료를 뜻하지 않는다. 최종 f7 소스의 첫 Release ZIP은 생성했으며 CRC·SHA-256·arm64 helper 0755·웹 프로토콜 4·민감 파일 미포함을 확인했다. 다만 manifest의 최소 macOS가 null인 반면 실제 Mach-O의 최소 버전은 15.0이어서 메타데이터 수정과 최종 파일 재생성이 남아 있다. 서명·공증은 없다. 수정된 최종 파일의 전달 완료로 집계하지 않는다. [패키징 절차](DEVELOPMENT_PREVIEW.md)를 따른다.
+개발 프리뷰는 깨끗한 최종 소스에서 `pnpm package:preview`로 앱·웹·워커를 함께 만든다. 생성 ZIP을 `python3 scripts/package-dev-preview.py --verify <ZIP 경로>`로 다시 확인한다. 해시·실행 권한·helper·라이선스를 확인하더라도 Apple 서명·공증과 일반 사용자 설치 완료를 뜻하지 않는다. 최종 `20c3a875` 소스의 Release ZIP을 생성·재검사했다. CRC·SHA-256·arm64 Bridge/helper 0755·웹 프로토콜 4·민감 파일 미포함과 동일 입력 ZIP 바이트 일치를 확인했다. 실제 두 Mach-O와 manifest의 최소 macOS는 15.0이다. 압축에서 푼 앱과 동봉 웹을 실행해 연결 승인, Chrome의 일반 파일 선택 창에서 WAV 분할 전송, 4초 파형·원본 SHA 일치를 확인했다. 동봉 Helpers worker에서 실제 UADx LA-2A Tube Compressor 1.0.4가 별도 PID로 열리고 공개 파라미터가 표시되는 것도 확인했다. 이 smoke 검사는 오디오 장치를 끈 조건이며 청취 결과가 아니다. Apple Developer ID 서명·공증과 다른 사용자 설치는 확인하지 않았다. [패키징 절차](DEVELOPMENT_PREVIEW.md)를 따른다.
+
+### 전달 파일
+
+- 파일: `build/releases/Ayotbi-development-preview-20c3a875-arm64.zip`
+- 크기: 10,648,341 bytes, Apple Silicon arm64·macOS 15.0 이상 개발 프리뷰.
+- SHA-256: `6d6c1aa82fae4642fc85d51af6dbc5f9c860c468981a77f486d5ea4020f8203a`
+- 로컬 파일과 체크섬은 개발 기기에 보관하며 ZIP을 Git 소스나 공개 배포물로 게시하지 않았다.
+- 기존 HTTPS G0 테스트 사이트는 이전 버전이다. Git 머지가 사이트 배포를 갱신한 것으로 계산하지 않는다.
 
 ## 수동 확인 순서
 
@@ -110,6 +119,6 @@ Chrome의 `http://localhost:5173`에서 앱의 연결 코드를 입력한다. �
 - **G0:** Chrome 로컬 접근 권한 거절·철회 후 차단·다시 허용·재연결을 정상 보안 설정에서 확인. 기존 브리지 세션 해제 검사와 구분.
 - **실제 AI:** 150문장 실모델 실행, 명확한 명령의 기대 결과와 모호한 표현의 질문·포기 품질, 실제 UAD 챗 종단 적용과 청취. 공급자 호출·비용 기록 없이 통과율을 만들지 않음.
 - **실장치:** 장시간 청취·지연·드롭아웃·CPU/메모리·장치/버퍼별 최대 플러그인 조합, 실제 전원 장애와 종료 복구. 짧은 proxy 측정과 개발 회귀로 대체하지 않음.
-- **배포:** 최종 계약 4·문서 v2·워커를 포함한 clean 소스의 ZIP 생성·해시·권한·웹 버전 일치·실행 검사, Developer ID 서명·Apple 공증과 정상 사용자 설치. 보안 경고 우회로 설치 완료를 만들지 않음.
+- **배포:** 개발 프리뷰 ZIP 생성·해시·권한·웹 버전·실행 smoke는 완료. Developer ID 서명·Apple 공증과 정상 사용자 설치는 미완료. 보안 경고 우회로 설치 완료를 만들지 않음.
 - **사용자:** 대상 12명 인터뷰와 예비 5명·최종 20명의 제작·채택·수정·거절 이유·재편집/재사용 결과. 기술 구현과 별도.
 - **Phase 3-8:** Windows·편곡·자동화·검색·계정/동기화·결제, 웹 단독 오디오, 공연, 모바일, SDK·커뮤니티·마켓·정산은 이번 완료 범위에서 제외.

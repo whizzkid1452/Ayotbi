@@ -32,6 +32,9 @@ target_sources(AyotbiBridge PRIVATE
   native/ai-plan/ai-plan.cpp
   native/bridge/bridge-project-files.cpp
   native/project-package/project-package.cpp
+  native/bridge/branch-commands.cpp
+  native/branch-sampler/candidate-plan.cpp
+  native/branch-sampler/branch-comparison.cpp
   native/bridge/bridge-http-server.cpp
   native/assets/asset-store.cpp
   native/sample-dsp/sample-edit-state.cpp
@@ -56,6 +59,7 @@ enable_testing()
 juce_add_console_app(AyotbiRenderTests PRODUCT_NAME "Ayotbi Render Tests")
 target_sources(AyotbiRenderTests PRIVATE
   native/render/offline-render.cpp native/render/offline-render.test.cpp
+  native/branch-sampler/branch-comparison.cpp native/branch-sampler/branch-comparison.test.cpp
   native/render/track-render-source.cpp native/mixer/stereo-mixer.cpp
   native/mixer/track-plugin-rack.cpp native/sequencer/sequence-renderer.cpp)
 target_compile_definitions(AyotbiRenderTests PRIVATE
@@ -93,3 +97,5 @@ target_link_libraries(AyotbiPackageTests PRIVATE
 add_test(NAME project-package COMMAND AyotbiPackageTests)
 add_executable(AyotbiIntentLockTests native/intent-locks/intent-lock-guard.cpp native/intent-locks/intent-lock-guard.test.cpp)
 add_test(NAME intent-locks COMMAND AyotbiIntentLockTests)
+add_executable(AyotbiCandidateTests native/branch-sampler/candidate-plan.cpp native/branch-sampler/candidate-plan.test.cpp)
+add_test(NAME candidate-plans COMMAND AyotbiCandidateTests)

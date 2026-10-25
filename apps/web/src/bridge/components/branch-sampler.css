@@ -1,0 +1,62 @@
+.branch-range {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.branch-range label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.branch-range input,
+.branch-range select {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #383e43;
+  border-radius: 8px;
+  background: #101215;
+  color: inherit;
+}
+.branch-candidates {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.branch-candidates article {
+  border: 1px solid #303647;
+  border-radius: 12px;
+  padding: 16px;
+}
+.branch-candidates article.is-previewing {
+  border-color: #9bc7aa;
+  background: #9bc7aa0c;
+}
+.branch-candidates h3 {
+  font-size: 16px;
+  margin: 0 0 10px;
+}
+.branch-candidates p {
+  font-size: 12px;
+}
+.branch-candidates button {
+  width: 100%;
+  white-space: normal;
+  min-height: 44px;
+  font-size: 12px;
+  margin-top: 8px;
+  padding: 10px 8px;
+}
+.branch-actions {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+@media (max-width: 700px) {
+  .branch-range,
+  .branch-candidates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

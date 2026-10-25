@@ -1,4 +1,5 @@
 import { ChatPanel } from "./ai/chat-panel";
+import { BranchSampler } from "./bridge/components/branch-sampler";
 import { TrackMixer } from "./bridge/components/track-mixer";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BridgeController } from "./bridge/bridge-controller";
@@ -396,6 +397,15 @@ export function App({ controller }: { controller: BridgeController }) {
                     }
                   : null
               }
+              disabled={disabled}
+              onExecute={(operation) => {
+                void controller.execute(operation);
+              }}
+            />
+          )}
+          {snapshot?.sequence && (
+            <BranchSampler
+              snapshot={snapshot}
               disabled={disabled}
               onExecute={(operation) => {
                 void controller.execute(operation);

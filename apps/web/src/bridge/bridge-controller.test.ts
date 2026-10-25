@@ -79,6 +79,59 @@ function createFixture() {
 }
 
 describe("웹 브리지 제어와 복구", () => {
+  test("후보 준비·취소의 같은 리비전을 유지하고 응답 유실 선택은 ID로만 복구한다", async () => {
+    const fixture = createFixture();
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => ({
+      commandId: command.commandId,
+      status: "applied" as const,
+      revision: 0,
+    }));
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({
+      type: "branch.generate",
+      padIndex: 3,
+      startBar: 6,
+      barCount: 2,
+      seed: 42,
+    });
+    expect(controller.getSnapshot().snapshot?.revision).toBe(0);
+    await controller.execute({
+      type: "branch.cancel",
+      branchId: "local-branch",
+    });
+    expect(controller.getSnapshot().snapshot?.revision).toBe(0);
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      throw new Error("lost response");
+    });
+    await controller.execute({
+      type: "branch.select",
+      branchId: "local-branch",
+      candidateId: "a",
+      recipe: {
+        recipeVersion: 1,
+        seed: 42,
+        padIndex: 3,
+        startBar: 6,
+        barCount: 2,
+        projectId: "phase0",
+        baselineRevision: 0,
+      },
+    });
+    expect(controller.getSnapshot().pendingCommand?.operation.type).toBe(
+      "branch.select",
+    );
+    fixture.setSnapshot({ ...initialSnapshot, revision: 1, canUndo: true });
+    await controller.reconnect();
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+    expect(fixture.remotes.readCommandResult).toHaveBeenCalledWith({
+      token: "a".repeat(64),
+      commandId: "command-1",
+    });
+    expect(controller.getSnapshot().snapshot?.revision).toBe(1);
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+  });
+
   test.each(["applied", "unknown"])(
     "이전 버전의 미완료 명령은 ID로만 조회하고 새 버전으로 재전송하지 않는다: %s",
     async (outcome) => {

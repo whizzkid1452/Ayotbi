@@ -361,6 +361,17 @@ bool AudioEngine::setParameter(int index, float value) {
 
 void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo &block) {
   block.clearActiveBufferRegion();
+  {
+    const juce::ScopedLock lock(comparisonLock);
+    if (comparisonAudio && comparisonAudio->getNumSamples() > 0) {
+      for (int frame = 0; frame < block.numSamples; ++frame) {
+        for (int channel = 0; channel < block.buffer->getNumChannels(); ++channel)
+          block.buffer->setSample(channel, block.startSample + frame, comparisonAudio->getSample(std::min(channel, 1), comparisonPosition));
+        comparisonPosition = (comparisonPosition + 1) % comparisonAudio->getNumSamples();
+      }
+      return;
+    }
+  }
   if (sequenceReset.exchange(false)) {
     sequence.reset();
     trackRack.reset();
@@ -434,7 +445,7 @@ juce::var AudioEngine::snapshot() const {
                                      : juce::String()}});
 }
 
-OfflineRenderInput AudioEngine::captureOfflineRender() {
+OfflineRenderInput AudioEngine::captureOfflineRender(const juce::var &candidateSteps) {
   OfflineRenderInput input;
   input.outputGain = gain.load();
   input.bypassed = bypassed.load();
@@ -444,6 +455,14 @@ OfflineRenderInput AudioEngine::captureOfflineRender() {
   if (sequence.enabled()) {
     graph = prepareSequenceRenderGraph(error);
     if (!graph) throw std::runtime_error(error.toStdString());
+    if (const auto *operations = candidateSteps.getArray()) {
+      for (const auto &operation : *operations) {
+        if (operation["type"].toString() != "sequence.setStep" || !validSequenceOperation(operation))
+          throw std::runtime_error("Invalid candidate step operation");
+        graph->document.pads[static_cast<int>(operation["padIndex"])].steps[static_cast<int>(operation["step"])] = static_cast<float>(operation["velocity"]);
+      }
+      if (!prepareSequenceEvents(*graph)) throw std::runtime_error("Invalid candidate sequence");
+    }
   } else
     preview.makeCopyOf(samples);
   if (plugin && !input.bypassed) {
@@ -458,6 +477,28 @@ OfflineRenderInput AudioEngine::captureOfflineRender() {
   if (!rack) throw std::runtime_error(error.toStdString());
   input.source = std::make_shared<TrackRenderSource>(std::move(graph), std::move(preview), std::move(rack));
   return input;
+}
+
+void AudioEngine::startComparison(std::shared_ptr<const juce::AudioBuffer<float>> audio) {
+  std::shared_ptr<const juce::AudioBuffer<float>> previous;
+  {
+    const juce::ScopedLock lock(comparisonLock);
+    previous = std::move(comparisonAudio);
+    comparisonAudio = std::move(audio);
+    comparisonPosition = 0;
+  }
+}
+void AudioEngine::stopComparison() {
+  std::shared_ptr<const juce::AudioBuffer<float>> previous;
+  {
+    const juce::ScopedLock lock(comparisonLock);
+    previous = std::move(comparisonAudio);
+    comparisonPosition = 0;
+  }
+}
+bool AudioEngine::isComparing() const {
+  const juce::ScopedLock lock(comparisonLock);
+  return comparisonAudio != nullptr;
 }
 
 juce::var AudioEngine::persistentState() const {

@@ -740,6 +740,131 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(rejected[1]["code"], "RECOVERY_REQUIRED")
         self.assertEqual((self.folder / "project.json").read_text(), source)
 
+    def seed_branch_pattern(self):
+        self.pair()
+        asset = self.upload_wave(self.wave_contents())
+        operations = [
+            {"type": "sequence.assignPad", "padIndex": 0, "assetId": asset["assetId"]},
+            {"type": "sequence.assignPad", "padIndex": 3, "assetId": asset["assetId"]},
+            {"type": "sequence.setStep", "padIndex": 0, "step": 0, "velocity": 1},
+            {"type": "sequence.setStep", "padIndex": 3, "step": 0, "velocity": 0.8},
+            {"type": "sequence.setStep", "padIndex": 3, "step": 96, "velocity": 0.9},
+            {"type": "sequence.setStep", "padIndex": 3, "step": 100, "velocity": 0.7},
+            {"type": "sequence.setEnabled", "enabled": True},
+            {"type": "lock.set", "target": {"type": "pad", "id": "pad-0"}, "locked": True},
+        ]
+        for index, operation in enumerate(operations):
+            self.apply_completed(index, operation, f"branch-setup-{index}")
+        return self.request("GET", "/snapshot")[1]
+
+    def generate_branch(self):
+        baseline = self.request("GET", "/snapshot")[1]
+        response = self.request("POST", "/commands", self.command(baseline["revision"], {
+            "type": "branch.generate", "padIndex": 3, "startBar": 6, "barCount": 2, "seed": 42,
+        }, "generate-branch"))
+        self.assertEqual(response[0], 200, response[1])
+        return baseline
+
+    def branch_recipe(self, branch):
+        return {key: branch[key] for key in ("recipeVersion", "seed", "padIndex", "startBar", "barCount", "projectId", "baselineRevision")}
+
+    def wait_branch(self):
+        for _ in range(200):
+            snapshot = self.request("GET", "/snapshot")[1]
+            if snapshot["branch"]["status"] != "rendering":
+                self.assertEqual(snapshot["branch"]["status"], "ready", snapshot["branch"])
+                return snapshot["branch"]
+            time.sleep(0.05)
+        self.fail("후보 준비 시간 초과")
+
+    def test_branch_render_compare_select_is_one_atomic_undo_and_durable_id(self):
+        baseline = self.seed_branch_pattern()
+        original_file = (self.folder / "project.json").read_bytes()
+        history_before = len(json.loads(original_file)["history"]["undo"])
+        self.generate_branch()
+        started = time.monotonic()
+        self.assertEqual(self.request("GET", "/health")[0], 200)
+        self.assertLess(time.monotonic() - started, 0.5)
+        branch = self.wait_branch()
+        current = self.request("GET", "/snapshot")[1]
+        self.assertEqual(current["revision"], baseline["revision"])
+        self.assertEqual(current["sequence"], baseline["sequence"])
+        self.assertEqual((self.folder / "project.json").read_bytes(), original_file)
+        self.assertEqual(len(branch["candidates"]), 4)
+        self.assertEqual({entry["frames"] for entry in branch["candidates"]}, {192000})
+        levels = [entry["matchedRms"] for entry in branch["candidates"]]
+        self.assertLess(max(levels) - min(levels), 1e-8)
+        self.assertNotIn("pluginState", json.dumps(branch))
+        self.assertNotIn(".wav", json.dumps(branch))
+        preview = self.request("POST", "/commands", self.command(baseline["revision"], {
+            "type": "branch.preview", "branchId": branch["branchId"], "candidateId": "a",
+        }, "preview-no-device"))
+        self.assertEqual(preview[1]["code"], "DEVICE_REQUIRED")
+        selection = self.command(baseline["revision"], {"type": "branch.select", "branchId": branch["branchId"], "candidateId": "a", "recipe": self.branch_recipe(branch)}, "select-branch")
+        forged = selection | {"commandId": "forged-recipe", "operation": selection["operation"] | {"recipe": self.branch_recipe(branch) | {"seed": 99}}}
+        self.assertEqual(self.request("POST", "/commands", forged)[1]["code"], "CANDIDATE_RECIPE_MISMATCH")
+        self.assertEqual((self.folder / "project.json").read_bytes(), original_file)
+        response = self.request("POST", "/commands", selection)
+        self.assertIn(response[0], (200, 202), response[1])
+        result = self.wait_command("select-branch")
+        self.assertEqual((result["status"], result["revision"]), ("applied", baseline["revision"] + 1), result)
+        selected = self.request("GET", "/snapshot")[1]
+        self.assertEqual(selected["sequence"]["pads"][0], baseline["sequence"]["pads"][0])
+        self.assertEqual(selected["sequence"]["pads"][3]["steps"][:96], baseline["sequence"]["pads"][3]["steps"][:96])
+        self.assertNotEqual(selected["sequence"]["pads"][3]["steps"][96:], baseline["sequence"]["pads"][3]["steps"][96:])
+        stored = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(len(stored["history"]["undo"]), history_before + 1)
+        recorded = next(entry for entry in stored["commands"] if entry["result"]["commandId"] == "select-branch")
+        self.assertEqual(json.loads(recorded["body"])["operation"]["recipe"], self.branch_recipe(branch))
+        self.assertEqual(self.request("POST", "/commands", selection)[1], result)
+        self.stop(); self.start(); self.pair()
+        self.assertEqual(self.request("GET", "/commands/select-branch")[1], result)
+        self.assertEqual(self.request("POST", "/commands", selection)[1], result)
+        self.apply_completed(result["revision"], {"type": "project.undo"}, "undo-candidate")
+        restored = self.request("GET", "/snapshot")[1]
+        self.assertEqual(restored["sequence"], baseline["sequence"])
+        self.assertEqual(restored["locks"], baseline["locks"])
+
+    def test_branch_cancel_preserves_exact_baseline_document_and_stale_selection_rejects(self):
+        baseline = self.seed_branch_pattern()
+        original_file = (self.folder / "project.json").read_bytes()
+        self.generate_branch(); branch = self.wait_branch()
+        self.assertEqual(self.request("POST", "/commands", self.command(baseline["revision"], {
+            "type": "branch.cancel", "branchId": branch["branchId"],
+        }, "cancel-candidate"))[0], 200)
+        self.assertEqual((self.folder / "project.json").read_bytes(), original_file)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sequence"], baseline["sequence"])
+        # A fresh ID is required for a new temporary comparison session.
+        operation = {"type": "branch.generate", "padIndex": 3, "startBar": 6, "barCount": 2, "seed": 43}
+        self.assertEqual(self.request("POST", "/commands", self.command(baseline["revision"], operation, "generate-new"))[0], 200)
+        branch = self.wait_branch()
+        self.apply_completed(baseline["revision"], {"type": "sequence.setStep", "padIndex": 3, "step": 97, "velocity": 0.5}, "manual-after-generation")
+        changed = (self.folder / "project.json").read_bytes()
+        rejected = self.request("POST", "/commands", self.command(baseline["revision"] + 1, {
+            "type": "branch.select", "branchId": branch["branchId"], "candidateId": "b", "recipe": self.branch_recipe(branch),
+        }, "stale-candidate"))
+        self.assertEqual(rejected[1]["code"], "REVISION_CONFLICT")
+        self.assertEqual((self.folder / "project.json").read_bytes(), changed)
+
+    def test_branch_generation_respects_pad_and_parent_track_locks_and_strict_inputs(self):
+        baseline = self.seed_branch_pattern()
+        for target in [{"type": "pad", "id": "pad-3"}, {"type": "track", "id": "sampler"}]:
+            revision = self.request("GET", "/snapshot")[1]["revision"]
+            self.apply_completed(revision, {"type": "lock.set", "target": target, "locked": True}, "protect-" + target["id"])
+            revision += 1
+            denied = self.request("POST", "/commands", self.command(revision, {
+                "type": "branch.generate", "padIndex": 3, "startBar": 6, "barCount": 2, "seed": 1,
+            }, "locked-" + target["id"]))
+            self.assertEqual(denied[1]["code"], "LOCKED")
+            self.apply_completed(revision, {"type": "lock.set", "target": target, "locked": False}, "unprotect-" + target["id"])
+        revision = self.request("GET", "/snapshot")[1]["revision"]
+        for invalid in [
+            {"type": "branch.generate", "padIndex": 3, "startBar": 7, "barCount": 2, "seed": 1},
+            {"type": "branch.generate", "padIndex": 3, "startBar": 6, "barCount": 2, "seed": -1},
+            {"type": "branch.select", "branchId": "x", "candidateId": "a", "operations": []},
+        ]:
+            self.assertEqual(self.request("POST", "/commands", self.command(revision, invalid))[0], 400)
+
     def test_origin_session_and_pairing_are_independent(self):
         denied = self.request("GET", "/health", origin="https://untrusted.example")
         self.assertEqual(denied[0], 403)

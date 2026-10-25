@@ -75,7 +75,7 @@ public:
   void openEditor();
   void closeEditor() { editorWindow.reset(); }
   void setPlaying(bool value) {
-    if (!value) sequenceReset.store(true);
+    if (!value) { stopComparison(); sequenceReset.store(true); }
     playing.store(value);
   }
   bool isPlaying() const {
@@ -93,7 +93,10 @@ public:
     bypassed.store(value);
   }
   bool consumePluginChange();
-  OfflineRenderInput captureOfflineRender();
+  OfflineRenderInput captureOfflineRender(const juce::var &candidateSteps = {});
+  void startComparison(std::shared_ptr<const juce::AudioBuffer<float>>);
+  void stopComparison();
+  bool isComparing() const;
   juce::var verifyPlugin(const juce::File &file);
 
 private:
@@ -144,6 +147,9 @@ private:
   std::map<std::string, std::weak_ptr<const SequenceSample>> sequenceSamples;
   std::atomic<bool> sequenceReset{false};
   std::atomic<int> sequenceStep{0};
+  mutable juce::CriticalSection comparisonLock;
+  std::shared_ptr<const juce::AudioBuffer<float>> comparisonAudio;
+  int comparisonPosition = 0;
   std::vector<IntentTarget> intentLocks;
 };
 bool readSampleEdits(const juce::var &value, SampleEdits &edits);

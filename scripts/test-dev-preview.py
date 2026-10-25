@@ -16,6 +16,23 @@ preview = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview)
 
 
+def macho_fixture(cpu=0x0100000C, minimum=(15, 0, 0), legacy=False, endian="<"):
+    packed_version = minimum[0] << 16 | minimum[1] << 8 | minimum[2]
+    command = struct.pack(endian + "4I", 0x24, 16, packed_version, 0) if legacy else struct.pack(endian + "6I", 0x32, 24, 1, packed_version, 0, 0)
+    return struct.pack(endian + "8I", 0xFEEDFACF, cpu, 0, 2, 1, len(command), 0, 0) + command
+
+
+def universal_fixture(slices, fat64=False):
+    stride = 32 if fat64 else 20
+    offset = 8 + stride * len(slices)
+    entries, contents = [], []
+    for cpu, payload in slices:
+        entries.append(struct.pack(">IIQQII", cpu, 0, offset, len(payload), 0, 0) if fat64 else struct.pack(">IIIII", cpu, 0, offset, len(payload), 0))
+        contents.append(payload)
+        offset += len(payload)
+    return struct.pack(">II", 0xCAFEBABF if fat64 else 0xCAFEBABE, len(slices)) + b"".join(entries + contents)
+
+
 class PreviewTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="ayotbi-preview-test-")
@@ -26,7 +43,7 @@ class PreviewTests(unittest.TestCase):
         self.worker = self.app / "Contents/Helpers/Ayotbi Plugin Worker"
         for path in (self.bridge, self.worker):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0))
+            path.write_bytes(macho_fixture())
             path.chmod(0o755)
         (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "Ayotbi Bridge", "CFBundleShortVersionString": "0.1.0",
@@ -54,6 +71,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(first.with_suffix(".zip.sha256").read_text().startswith(preview.digest(first)))
         manifest = preview.verify_archive(first)
         self.assertEqual(manifest["app"]["architectures"], ["arm64"])
+        self.assertEqual(manifest["app"]["minimumMacOS"], "15.0")
         self.assertEqual(manifest["source"], self.source)
         self.assertEqual(manifest["protocolVersion"], preview.source_protocol_version(ROOT))
         self.assertEqual(manifest["stage"], "private-development-preview")
@@ -102,8 +120,63 @@ class PreviewTests(unittest.TestCase):
         self.worker.chmod(0o644)
         with self.assertRaises(preview.PreviewError): self.assemble()
         self.worker.chmod(0o755)
-        self.worker.write_bytes(struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 0, 2, 0, 0, 0, 0))
+        self.worker.write_bytes(macho_fixture(cpu=0x01000007))
         with self.assertRaises(preview.PreviewError): self.assemble()
+
+    def test_actual_load_commands_override_missing_or_inaccurate_plist_minimum(self):
+        info = plistlib.loads((self.app / "Contents/Info.plist").read_bytes())
+        for value in (None, "14.0"):
+            if value is None: info.pop("LSMinimumSystemVersion", None)
+            else: info["LSMinimumSystemVersion"] = value
+            (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+            self.assertEqual(preview.inspect_inputs(self.app, self.web)["minimumMacOS"], "15.0")
+        self.bridge.write_bytes(macho_fixture(legacy=True, minimum=(13, 4, 1), endian=">"))
+        self.worker.write_bytes(macho_fixture(legacy=True, minimum=(13, 4, 1)))
+        self.assertEqual(preview.inspect_inputs(self.app, self.web)["minimumMacOS"], "13.4.1")
+
+    def test_missing_conflicting_or_truncated_runtime_metadata_is_rejected(self):
+        for contents in (
+            struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0),
+            macho_fixture()[:-1],
+            macho_fixture()[:32] + struct.pack("<6I", 0x32, 24, 2, 15 << 16, 0, 0),
+            macho_fixture()[:32] + struct.pack("<6I", 0x32, 0xFFFFFFF0, 1, 15 << 16, 0, 0),
+        ):
+            self.worker.write_bytes(contents)
+            with self.assertRaises(preview.PreviewError): self.assemble()
+        self.worker.write_bytes(macho_fixture(minimum=(14, 0, 0)))
+        with self.assertRaises(preview.PreviewError): self.assemble()
+        repeated = macho_fixture()[32:]
+        self.worker.write_bytes(struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 2, 48, 0, 0) + repeated * 2)
+        with self.assertRaises(preview.PreviewError): self.assemble()
+        legacy = struct.pack("<4I", 0x24, 16, 14 << 16, 0)
+        self.worker.write_bytes(struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 2, 40, 0, 0) + repeated + legacy)
+        with self.assertRaises(preview.PreviewError): self.assemble()
+
+    def test_universal_slices_are_bounded_and_compared_by_architecture(self):
+        slices = [(0x0100000C, macho_fixture()), (0x01000007, macho_fixture(cpu=0x01000007, minimum=(14, 0, 0)))]
+        for fat64 in (False, True):
+            for executable in (self.bridge, self.worker): executable.write_bytes(universal_fixture(slices, fat64))
+            metadata = preview.inspect_inputs(self.app, self.web)
+            self.assertEqual(metadata["minimumMacOS"], "15.0")
+            self.assertEqual(metadata["architectures"], ["arm64", "x86_64"])
+            changed = [(0x0100000C, macho_fixture(minimum=(14, 0, 0))), slices[1]]
+            self.worker.write_bytes(universal_fixture(changed, fat64))
+            with self.assertRaises(preview.PreviewError): preview.inspect_inputs(self.app, self.web)
+        self.worker.write_bytes(universal_fixture(slices)[:-1])
+        with self.assertRaises(preview.PreviewError): self.assemble()
+        self.worker.write_bytes(universal_fixture([(0x01000007, macho_fixture())]))
+        with self.assertRaises(preview.PreviewError): self.assemble()
+
+    def test_zip_minimum_os_is_rechecked_against_the_executables(self):
+        output = self.assemble()
+        def change_manifest(entry, data):
+            if entry.filename == "manifest.json":
+                value = json.loads(data)
+                value["app"]["minimumMacOS"] = "14.0"
+                data = json.dumps(value).encode()
+            return entry, data
+        changed = self.rewritten(output, "wrong-minimum.zip", change_manifest)
+        with self.assertRaises(preview.PreviewError): preview.verify_archive(changed)
 
     def test_wrong_executable_or_missing_notice_is_rejected(self):
         original = self.worker.read_bytes()

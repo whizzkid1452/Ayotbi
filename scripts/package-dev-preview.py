@@ -41,27 +41,111 @@ def json_text(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
 
 
-def macho_architectures(path):
-    with path.open("rb") as source:
-        header = source.read(4096)
-    if len(header) < 32:
-        raise PreviewError("macOS 실행 파일이 없거나 잘렸습니다.")
-    magic = header[:4]
+def _macho_runtime_metadata(source, file_size):
     names = {0x01000007: "x86_64", 0x0100000C: "arm64"}
-    if magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
-        endian = "<" if magic == b"\xcf\xfa\xed\xfe" else ">"
-        values = [struct.unpack_from(endian + "I", header, 4)[0]]
-    elif magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
-        count = struct.unpack_from(">I", header, 4)[0]
-        stride = 32 if magic[-1] == 0xBF else 20
-        if count < 1 or count > 8 or len(header) < 8 + count * stride:
-            raise PreviewError("Universal 실행 파일의 구조가 잘못됐습니다.")
-        values = [struct.unpack_from(">I", header, 8 + index * stride)[0] for index in range(count)]
+
+    def read_at(offset, length):
+        if offset < 0 or length < 0 or offset + length > file_size:
+            raise PreviewError("Mach-O 실행 파일의 범위를 벗어난 메타데이터입니다.")
+        source.seek(offset)
+        value = source.read(length)
+        if len(value) != length:
+            raise PreviewError("Mach-O 실행 파일이 잘렸습니다.")
+        return value
+
+    def version(value):
+        result = (value >> 16, (value >> 8) & 255, value & 255)
+        if result[0] < 10:
+            raise PreviewError("실행 파일의 최소 macOS 버전이 잘못됐습니다.")
+        return result
+
+    def thin(offset, length, expected_cpu=None):
+        if length < 32:
+            raise PreviewError("64비트 Mach-O 실행 파일이 필요합니다.")
+        header = read_at(offset, 32)
+        endian = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}.get(header[:4])
+        if endian is None:
+            raise PreviewError("지원하는 64비트 Mach-O 실행 파일이 아닙니다.")
+        cpu, _, kind, count, command_bytes, _, _ = struct.unpack_from(endian + "7I", header, 4)
+        if cpu not in names or kind != 2 or (expected_cpu is not None and cpu != expected_cpu):
+            raise PreviewError("CPU 아키텍처 또는 실행 파일 형식이 잘못됐습니다.")
+        if count > 4096 or command_bytes > 1024 * 1024 or 32 + command_bytes > length:
+            raise PreviewError("Mach-O load command 크기 한도를 넘었습니다.")
+        commands = read_at(offset + 32, command_bytes)
+        cursor = 0
+        build_version = legacy_version = None
+        for _ in range(count):
+            if cursor + 8 > len(commands):
+                raise PreviewError("Mach-O load command가 잘렸습니다.")
+            command, size = struct.unpack_from(endian + "2I", commands, cursor)
+            if size < 8 or size % 4 or cursor + size > len(commands):
+                raise PreviewError("Mach-O load command의 범위가 잘못됐습니다.")
+            if command == 0x32:  # LC_BUILD_VERSION
+                if size < 24 or build_version is not None:
+                    raise PreviewError("LC_BUILD_VERSION이 없거나 중복됐습니다.")
+                platform, minimum, _, tools = struct.unpack_from(endian + "4I", commands, cursor + 8)
+                if platform != 1 or tools > 128 or size != 24 + 8 * tools:
+                    raise PreviewError("macOS LC_BUILD_VERSION 구조가 잘못됐습니다.")
+                build_version = version(minimum)
+            elif command == 0x24:  # LC_VERSION_MIN_MACOSX fallback
+                if size != 16 or legacy_version is not None:
+                    raise PreviewError("LC_VERSION_MIN_MACOSX 구조가 잘못됐습니다.")
+                legacy_version = version(struct.unpack_from(endian + "I", commands, cursor + 8)[0])
+            cursor += size
+        if cursor != command_bytes or (build_version is None and legacy_version is None):
+            raise PreviewError("실행 파일의 최소 macOS 버전을 확인하지 못했습니다.")
+        if build_version is not None and legacy_version is not None and build_version != legacy_version:
+            raise PreviewError("실행 파일의 최소 macOS 버전 선언이 서로 다릅니다.")
+        return names[cpu], build_version if build_version is not None else legacy_version
+
+    magic = read_at(0, 4)
+    fat_formats = {b"\xca\xfe\xba\xbe": (">", 20), b"\xca\xfe\xba\xbf": (">", 32),
+                   b"\xbe\xba\xfe\xca": ("<", 20), b"\xbf\xba\xfe\xca": ("<", 32)}
+    if magic in fat_formats:
+        endian, stride = fat_formats[magic]
+        count = struct.unpack(endian + "I", read_at(4, 4))[0]
+        if not 1 <= count <= 8:
+            raise PreviewError("Universal 실행 파일의 아키텍처 수가 잘못됐습니다.")
+        entries = read_at(8, count * stride)
+        slices = []
+        for index in range(count):
+            cpu = struct.unpack_from(endian + "I", entries, index * stride)[0]
+            offset, length = struct.unpack_from(endian + ("2Q" if stride == 32 else "2I"), entries, index * stride + 8)
+            if offset < 8 + count * stride or length < 32 or offset + length > file_size:
+                raise PreviewError("Universal 실행 파일의 slice 범위가 잘못됐습니다.")
+            slices.append((offset, length, cpu))
+        ordered = sorted(slices)
+        if any(first[0] + first[1] > second[0] for first, second in zip(ordered, ordered[1:])):
+            raise PreviewError("Universal 실행 파일의 slice가 겹칩니다.")
+        parsed = [thin(offset, length, cpu) for offset, length, cpu in slices]
     else:
-        raise PreviewError("macOS Mach-O 실행 파일이 필요합니다.")
-    if any(value not in names for value in values):
-        raise PreviewError("지원하는 64비트 macOS 실행 파일이 아닙니다.")
-    return sorted({names[value] for value in values})
+        parsed = [thin(0, file_size)]
+    if len({name for name, _ in parsed}) != len(parsed):
+        raise PreviewError("실행 파일의 CPU 아키텍처가 중복됐습니다.")
+
+    def text(value):
+        major, minor, patch = value
+        return f"{major}.{minor}" + (f".{patch}" if patch else "")
+
+    return {"architectures": sorted(name for name, _ in parsed),
+            "minimumMacOS": text(max(value for _, value in parsed)),
+            "minimumMacOSByArchitecture": {name: text(value) for name, value in sorted(parsed)}}
+
+
+def macho_runtime_metadata(path):
+    with path.open("rb") as source:
+        return _macho_runtime_metadata(source, path.stat().st_size)
+
+
+def macho_architectures(path):
+    return macho_runtime_metadata(path)["architectures"]
+
+
+def validate_runtime_pair(bridge, worker):
+    if bridge["architectures"] != worker["architectures"]:
+        raise PreviewError("Bridge와 plugin worker의 CPU 아키텍처가 다릅니다.")
+    if bridge["minimumMacOSByArchitecture"] != worker["minimumMacOSByArchitecture"]:
+        raise PreviewError("Bridge와 plugin worker의 최소 macOS 버전이 다릅니다.")
 
 
 def safe_files(root):
@@ -86,9 +170,8 @@ def inspect_inputs(app, web):
     for executable in (bridge, worker):
         if not executable.is_file() or executable.stat().st_mode & 0o111 == 0:
             raise PreviewError("Bridge와 Contents/Helpers/Ayotbi Plugin Worker 실행 파일이 모두 필요합니다.")
-    architectures = macho_architectures(bridge)
-    if not set(architectures).issubset(macho_architectures(worker)):
-        raise PreviewError("Bridge와 plugin worker의 CPU 아키텍처가 다릅니다.")
+    bridge_runtime, worker_runtime = macho_runtime_metadata(bridge), macho_runtime_metadata(worker)
+    validate_runtime_pair(bridge_runtime, worker_runtime)
     try:
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     except (OSError, plistlib.InvalidFileException) as error:
@@ -100,8 +183,8 @@ def inspect_inputs(app, web):
     for name in ("signalsmith-linear.txt", "signalsmith-stretch.txt"):
         if not (app / "Contents/Resources/licenses" / name).is_file():
             raise PreviewError("앱의 필수 라이선스 고지가 빠졌습니다.")
-    return {"architectures": architectures, "appVersion": info["CFBundleShortVersionString"],
-            "bundleId": info.get("CFBundleIdentifier"), "minimumMacOS": info.get("LSMinimumSystemVersion")}
+    return {"architectures": bridge_runtime["architectures"], "appVersion": info["CFBundleShortVersionString"],
+            "bundleId": info.get("CFBundleIdentifier"), "minimumMacOS": bridge_runtime["minimumMacOS"]}
 
 
 def source_protocol_version(repo):
@@ -209,6 +292,14 @@ def verify_archive(path):
         for executable in (APP_EXECUTABLE, WORKER_EXECUTABLE):
             if stat.S_IMODE(archive.getinfo(executable).external_attr >> 16) & 0o111 == 0:
                 raise PreviewError("앱 또는 worker 실행 권한이 없습니다.")
+        runtimes = []
+        for executable in (APP_EXECUTABLE, WORKER_EXECUTABLE):
+            with archive.open(executable) as source:
+                runtimes.append(_macho_runtime_metadata(source, archive.getinfo(executable).file_size))
+        validate_runtime_pair(*runtimes)
+        app = manifest.get("app")
+        if not isinstance(app, dict) or app.get("architectures") != runtimes[0]["architectures"] or app.get("minimumMacOS") != runtimes[0]["minimumMacOS"]:
+            raise PreviewError("파일 목록의 최소 macOS 버전·아키텍처가 실제 실행 파일과 다릅니다.")
         return manifest
 
 

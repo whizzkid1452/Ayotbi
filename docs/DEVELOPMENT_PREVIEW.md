@@ -25,7 +25,7 @@ CMake의 고정 소스 대신 이미 준비한 읽기 전용 의존성 소스를
 
 `AyotbiBridge` CMake 타깃이 `AyotbiPluginWorker`를 먼저 빌드하고 Helpers에 복사해야 한다. worker가 없거나 실행 권한이 없으면 ZIP을 만들지 않는다. Bridge가 지원하는 CPU 아키텍처를 worker도 지원해야 한다. 프로젝트 원본, 연결 코드, `.env`, 인증서와 개인 키를 복사하는 경로는 없다. 심볼릭 링크와 특수 파일도 거절한다.
 
-앱 버전과 최소 macOS 정보는 Info.plist에서 읽는다. Git 커밋, Node·pnpm·CMake·컴파일러·SDK 버전, lockfile과 패키징 도구의 해시도 보관한다. manifest의 외부 완료 조건은 자동으로 통과 처리하지 않는다.
+앱 버전은 Info.plist에서 읽고, 최소 macOS 버전은 두 실행 파일의 Mach-O `LC_BUILD_VERSION.minos`에서 읽는다. 구형 실행 파일은 `LC_VERSION_MIN_MACOSX.version`을 사용한다. Info.plist의 최소 버전으로 추측하거나 빌드 타깃을 낮추지 않는다. 두 실행 파일의 아키텍처별 최소 버전이 없거나 다르면 거절한다. Universal 파일은 모든 slice를 검사하고 가장 높은 최소 버전을 기록한다. 현재 실제 확인한 개발 프리뷰는 arm64·macOS 15.0 이상이다. Git 커밋, Node·pnpm·CMake·컴파일러·SDK 버전, lockfile과 패키징 도구의 해시도 보관한다. manifest의 외부 완료 조건은 자동으로 통과 처리하지 않는다.
 
 ## 다시 검사하고 실행
 
@@ -33,7 +33,7 @@ CMake의 고정 소스 대신 이미 준비한 읽기 전용 의존성 소스를
 python3 scripts/package-dev-preview.py --verify build/releases/Ayotbi-development-preview.zip
 ```
 
-이 검사는 누락·추가·중복 파일, 경로 이탈, 파일 크기·SHA256·실행 권한 불일치를 거절한다. ZIP 전체를 옆에 생성한 체크섬과 대조하려면 출력 폴더에서 실행한다.
+이 검사는 누락·추가·중복 파일, 경로 이탈, 파일 크기·SHA256·실행 권한 불일치를 거절한다. ZIP 안의 실제 Mach-O도 다시 읽어 manifest의 아키텍처·최소 macOS 정보와 대조한다. ZIP 전체를 옆에 생성한 체크섬과 대조하려면 출력 폴더에서 실행한다.
 
 ```sh
 cd build/releases

@@ -47,7 +47,7 @@ export function ExportPanel({
           <p>이 컴퓨터의 저장 창에서 위치를 선택해 주세요.</p>
         )}
         {status?.status === "rendering" && (
-          <p>리비전 {status.sourceRevision}의 소리를 저장하고 있어요.</p>
+          <p>지금 작업한 소리를 저장하고 있어요.</p>
         )}
         {status?.status === "failed" && (
           <p className="notice">{status.message}</p>
@@ -56,16 +56,25 @@ export function ExportPanel({
           <>
             <p>
               {status.fileName} 저장 완료 · {(status.frames / 48000).toFixed(2)}
-              초 · 리비전 {status.sourceRevision}
+              초
             </p>
-            <p>
-              최대 레벨{" "}
-              {status.peak > 0
-                ? `${(20 * Math.log10(status.peak)).toFixed(1)} dBFS`
-                : "무음"}
-              {status.clippedSamples > 0 &&
-                ` · 범위를 넘은 샘플 값 ${status.clippedSamples.toLocaleString()}개가 잘렸어요. 출력 볼륨을 낮춰 다시 저장해 주세요.`}
-            </p>
+            {status.clippedSamples > 0 && (
+              <p className="notice">
+                소리 크기가 범위를 넘어 일부가 잘렸어요. 출력 볼륨을 낮춰 다시
+                저장해 주세요.
+              </p>
+            )}
+            <details className="result-details">
+              <summary>저장 결과 자세히</summary>
+              <p>
+                최대 레벨{" "}
+                {status.peak > 0
+                  ? `${(20 * Math.log10(status.peak)).toFixed(1)} dBFS`
+                  : "무음"}{" "}
+                · 잘린 샘플 값 {status.clippedSamples.toLocaleString()}개 · 기준
+                리비전 {status.sourceRevision}
+              </p>
+            </details>
             {status.tailTruncated && (
               <p className="notice">
                 잔향이 10초 한도에 닿아 여기까지만 담았어요.

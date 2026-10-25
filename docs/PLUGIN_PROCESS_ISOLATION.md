@@ -12,7 +12,7 @@
 Ayotbi Bridge.app/Contents/Helpers/Ayotbi Plugin Worker
 ```
 
-worker가 없으면 플러그인 열기에 실패한다. 같은 프로세스로 다시 로드하는 경로는 없다. `AYOTBI_PLUGIN_WORKER_PATH`는 독립 개발 검사에서 helper 경로를 지정할 때만 사용하는 서버 환경 설정이다. 웹에서 실행 파일이나 worker 모드를 고를 수 없다.
+브리지와 WAV 검사 실행 파일은 `JUCE_PLUGINHOST_VST3=0`으로 빌드한다. 실제 VST3 호스팅 기능은 worker에만 포함한다. worker가 없으면 플러그인 열기에 실패한다. 같은 프로세스로 다시 로드하는 경로는 없다. `AYOTBI_PLUGIN_WORKER_PATH`는 독립 개발 검사에서 helper 경로를 지정할 때만 사용하는 서버 환경 설정이다. 웹에서 실행 파일이나 worker 모드를 고를 수 없다.
 
 제조사 창, 실제 노출 파라미터, 제품 설명, opaque 상태와 VST3 처리기는 worker 소유다. 마스터, 트랙 랙, WAV 출력은 공통 생성 함수를 사용한다. 브리지에는 포인터나 플러그인 내부 객체를 전달하지 않는다. JUCE 9.0.4의 실제 소스와 [AudioPluginInstance 문서](https://docs.juce.com/master/classjuce_1_1AudioPluginInstance.html), [파라미터 문서](https://docs.juce.com/master/classjuce_1_1AudioProcessorParameter.html)를 기준으로 호스팅 경계를 연결했다.
 
@@ -28,7 +28,7 @@ WAV 출력은 오디오 콜백 밖에서 동작하며 같은 worker의 완료를
 
 ## 제어와 장애 처리
 
-파라미터 값은 제한된 원자 메일박스로 전달한다. 파라미터 이름·인덱스·제품 버전은 실제 worker의 메타데이터를 사용하고 AI의 동일 대상 검사를 유지한다. 제조사 창 열기/닫기와 opaque 상태는 오디오 콜백 밖의 전용 소켓으로 전달한다.
+파라미터 값은 제한된 원자 메일박스로 전달한다. 파라미터 이름·인덱스·제품 버전은 실제 worker의 메타데이터를 사용하고 AI의 동일 대상 검사를 유지한다. 저장 형식에서 사용하는 stable parameter ID도 child의 `HostedAudioProcessorParameter::getParameterID()`를 그대로 전달한다. ID를 노출하지 않는 제품은 빈 ID로 반환하며 인덱스로 ID를 추측하지 않는다. 복원 뒤 ID·이름·순서가 달라지면 메타데이터 오류로 거절한다. 제조사 창 열기/닫기와 opaque 상태는 오디오 콜백 밖의 전용 소켓으로 전달한다.
 
 - 제어 응답 기본 3초, 스캔·로드 10초, 오프라인 오디오 블록 2초
 - 제어 프레임은 magic/version/길이를 검사하고 최대 16 MiB, JSON 중첩 64단계로 제한
@@ -50,4 +50,23 @@ WAV 출력은 오디오 콜백 밖에서 동작하며 같은 worker의 완료를
 
 `plugin-host-supervisor`는 준비된 worker의 crash/hang/불량 프레임, 제어 deadline과 매핑 보존을 검사한다. `plugin-host-audio`는 테스트 전용 gain 처리기, 오디오 crash/hang/불량 프레임, 콜백의 유한 반환과 마지막 opaque 상태 보존을 검사한다. 테스트 처리기는 production 생성 함수의 대체 경로로 제공하지 않는다.
 
-실제 설치 검사는 `AyotbiHostedPluginTests`에 VST3 경로를 지정해 별도 PID 처리, 파라미터·상태, 제조사 창, worker 강제 정지 시 deadline을 확인한다. ValhallaSupermassive에서 오디오 변화와 제조사 창·강제 정지를 확인했다. UAD의 실제 처리 결과와 전체 브리지·WAV 통합 회귀는 추가 확인 중이며, 독립 검사의 통과를 전체 지원 완료로 계산하지 않는다.
+실제 설치 검사는 `AyotbiHostedPluginTests`에 VST3 경로를 지정하고 제조사 창을 검사할 때 `AYOTBI_HOST_TEST_EDITOR=1`을 설정해 별도 PID 처리, 파라미터·상태, 제조사 창, worker 강제 정지 시 deadline을 확인한다. ValhallaSupermassive와 UADx LA-2A Tube Compressor에서 오디오 변화와 제조사 창·강제 정지를 확인했다. Silver 제품은 별도 테스트용 같은 프로세스 참조에서도 원음이어서 이 환경에서의 실제 효과 지원을 확인했다고 계산하지 않는다. 실제 Valhalla 4개를 분리한 랙 검사에서 다섯 번째 제한, 파라미터 독립성, bypass, 제거, opaque 복원을 확인했다. Valhalla WAV 소비자는 별도 worker 상태를 복사해 48 kHz·24-bit·stereo 파일을 만들었고 원본 인스턴스의 파라미터를 유지했다.
+
+`scripts/test-plugin-isolation.py`는 `AYOTBI_HOST_TEST_PLUGIN`으로 지정한 실제 설치 제품만 사용한다. 이번 검증은 `/Library/Audio/Plug-Ins/VST3/uaudio_teletronix_la-2a_tc.vst3`의 UADx LA-2A Tube Compressor로 다음 두 조건을 통과했다.
+
+- 실행 child에 SIGKILL: 브리지·HTTP 응답 유지, project.json 바이트와 원본 blob SHA-256 불변, 새 편집·저장 차단, 명시적 제거 뒤 Undo로 새로운 worker 생성 및 상태 복원
+- 실행 child에 SIGSTOP 뒤 상태를 캡처하는 편집 요청: 약 3초 제어 deadline 안에 실패, 리비전·gain 불변, project.json 바이트와 원본 blob SHA-256 불변
+
+UADx LA-2A Tube Compressor의 실시간 proxy도 256프레임 100블록을 6ms 간격으로 처리해 오디오 변화 100블록과 콜백 최대 26µs를 관찰했다. 이는 테스트 시점의 한 실행 결과이며 장치별 성능 보장이 아니다.
+
+이 검사는 테스트가 생성한 비공개 프로젝트에서 수행하며 실제 사용자 파일을 손상시키지 않는다. 설치 제품을 지정하지 않으면 성공으로 계산하지 않고 건너뛴다. 프로토콜 3·명령 복구·잠금 이력·후보 비교·5단계 화면을 합친 최신 브랜치에서 Bridge 49개, 실제 설치 제품을 포함한 AI 7개, CTest 11개와 웹 199개·증거 검사 14개를 통과했다. 이전 비동기 202 응답 fixture 불일치도 통합 브랜치에서 해소됐다. 최대 플러그인·실제 출력 장치에서 장시간 무중단 재생을 검증한 결과는 아니다.
+
+## 복구와 고정의 통합 경계
+
+프로토콜 3의 현재 projectId와 공통 명령 기록 검사를 먼저 수행한다. 따라서 worker가 죽어도 과거의 완료 명령은 같은 결과로 조회·재전송할 수 있고, 다른 프로젝트의 명령은 거절한다. 후보 선택이 넘기는 원래 명령 본문도 유지한다.
+
+저장은 정상 opaque 상태를 한 번 캡처해 disk 문서와 마지막 정상 체크포인트에 함께 사용한다. 캡처 직후와 임시 파일의 원자 교체 직전에 host 실패를 다시 검사한다. 실제 디스크 저장 실패는 기존 읽기 전용 복구 정책을 유지한다. host 실패 중 정지는 파일이나 리비전을 바꾸지 않으며, 준비된 AI 계획도 중단된 host 위에 적용하지 않는다.
+
+고정된 플러그인을 제거하거나 새로 선택하는 우회는 허용하지 않는다. 이 경우 브리지 재시작으로 같은 projectId·리비전·고정·정상 opaque 상태를 다시 불러오는 경로를 안내한다. 고정되지 않은 플러그인은 명시적 제거와 Undo로 새 worker를 만들 수 있다. 프로젝트의 고정 상태를 Undo로 해제하지 않는 기존 정책도 유지한다.
+
+추가 교차 검사는 worker 사망 뒤 고정·projectId·기존 완료 명령의 재시작 복원, AI·후보 생성 거절, 저장 실패로 읽기 전용이 된 뒤 worker도 죽는 경우의 정지·편집 차단을 확인한다. stable parameter ID 전달은 UADx LA-2A Tube Compressor의 실제 ID(첫 파라미터 48)를 독립 테스트의 실제 SDK 참조와 모든 파라미터에서 대조했다. 이 참조는 명시적 테스트 옵션이며 production의 대체 호스팅 경로가 아니다.

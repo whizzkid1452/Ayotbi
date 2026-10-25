@@ -1,3 +1,4 @@
+#include "../plugin-host/hosted-plugin.h"
 #include "offline-render.h"
 #include <cmath>
 #include <cstdio>
@@ -55,6 +56,7 @@ juce::String OfflineRenderJob::prepare() {
     processor->prepareToPlay(SAMPLE_RATE, BLOCK_SIZE);
     processor->setStateInformation(input.pluginState.getData(),
                                    static_cast<int>(input.pluginState.getSize()));
+    if (hostedPluginFailed(processor.get())) return hostedPluginError(processor.get());
     const auto masterLatency = processor->getLatencySamples();
     if (masterLatency < 0 || masterLatency > MAX_LATENCY_FRAMES ||
         sourceLatency > MAX_LATENCY_FRAMES - masterLatency) {
@@ -130,6 +132,7 @@ OfflineRenderResult OfflineRenderJob::render(const juce::File &destination) {
     if (processor && !input.bypassed) {
       midi.clear();
       processor->processBlock(block, midi);
+      if (hostedPluginFailed(processor.get())) return failed(hostedPluginError(processor.get()));
       if (processor->getLatencySamples() != latency - (input.source ? input.source->latencyFrames() : 0))
         return failed(juce::String::fromUTF8("렌더 중 플러그인의 지연 시간이 바뀌어 중단했습니다."));
     }
@@ -186,9 +189,7 @@ std::shared_ptr<OfflineRenderJob> prepareOfflineRender(OfflineRenderInput input,
                                                     juce::String &error) {
   std::unique_ptr<juce::AudioPluginInstance> plugin;
   if (input.pluginDescription && !input.bypassed) {
-    juce::AudioPluginFormatManager formats;
-    juce::addDefaultFormatsToManager(formats);
-    plugin = formats.createPluginInstance(*input.pluginDescription, SAMPLE_RATE, BLOCK_SIZE, error);
+    plugin = createHostedPlugin(*input.pluginDescription, SAMPLE_RATE, BLOCK_SIZE, true, error);
     if (!plugin) {
       error = juce::String::fromUTF8("내보내기용 플러그인을 열지 못했습니다: ") + error;
       return {};

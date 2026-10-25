@@ -1,4 +1,5 @@
 #include "offline-render.h"
+#include "../plugin-host/hosted-plugin.h"
 #include "track-render-source.h"
 #include <cmath>
 #include <cstring>
@@ -271,26 +272,20 @@ void tests(const juce::File &folder) {
 } // namespace
 
 void verifyInstalledPlugin(const juce::File &file, const juce::File &folder) {
-  juce::AudioPluginFormatManager formats;
-  juce::addDefaultFormatsToManager(formats);
-  juce::OwnedArray<juce::PluginDescription> descriptions;
-  for (auto *format : formats.getFormats())
-    if (format->getName() == "VST3")
-      format->findAllTypesForFile(descriptions, file.getFullPathName());
-  require(!descriptions.isEmpty(), "installed plugin discovered");
   juce::String error;
-  auto original = formats.createPluginInstance(*descriptions[0], 48000, 512, error);
-  require(original != nullptr, "installed plugin creates checkpoint instance");
-  original->setRateAndBufferSizeDetails(48000, 512);
-  original->prepareToPlay(48000, 512);
+  auto original = ayotbi::createHostedPlugin(file, 48000, 512, true, error);
+  require(original != nullptr, "installed plugin creates remote checkpoint instance");
+  juce::PluginDescription description;
+  original->fillInPluginDescription(description);
   const auto parameterValue = original->getParameters().isEmpty() ? 0.0f : 0.75f;
   if (!original->getParameters().isEmpty())
     original->getParameters()[0]->setValueNotifyingHost(parameterValue);
+  require(ayotbi::flushHostedPlugin(original.get()), "original parameter arrives before checkpoint");
   auto input = signal(48000);
   for (int channel = 0; channel < 2; ++channel)
     for (int frame = 0; frame < 48000; ++frame)
       input.samples.setSample(channel, frame, 0.25f * std::sin(frame * 0.0576f));
-  input.pluginDescription = *descriptions[0];
+  input.pluginDescription = description;
   original->getStateInformation(input.pluginState);
   auto job = ayotbi::prepareOfflineRender(std::move(input), error);
   require(job != nullptr, "installed plugin prepares isolated render instance");
@@ -309,7 +304,7 @@ void verifyInstalledPlugin(const juce::File &file, const juce::File &folder) {
     require(std::abs(original->getParameters()[0]->getValue() - parameterValue) < 0.001,
             "original instance parameters preserved");
   original->releaseResources();
-  std::cout << "Installed plugin render passed: " << descriptions[0]->name << ", frames="
+  std::cout << "Installed plugin render passed: " << description.name << ", frames="
             << result.frames << ", peak=" << result.peak << ", difference=" << difference << '\n';
 }
 

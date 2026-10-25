@@ -62,7 +62,10 @@ export function App({ controller }: { controller: BridgeController }) {
     !!state.pendingCommand;
 
   const disabled = connectionDisabled || !!snapshot?.recoveryRequired;
-  const globalSoundDisabled = disabled || (snapshot?.locks?.length ?? 0) > 0;
+  const globalSoundDisabled =
+    disabled ||
+    !!snapshot?.pluginHostError ||
+    (snapshot?.locks?.length ?? 0) > 0;
 
   useEffect(() => {
     if (!hasLease) return;
@@ -252,13 +255,23 @@ export function App({ controller }: { controller: BridgeController }) {
           열어 복구해 주세요. 마지막 저장 파일은 보존돼요.
         </p>
       )}
+      {snapshot?.pluginHostError && (
+        <p className="notice" role="alert">
+          플러그인 호스트가 응답하지 않아 재생을 멈췄어요. 기존 저장 상태는
+          보존했어요. 브리지 앱을 다시 실행하거나, 고정이 없는 플러그인을 제거한
+          뒤 다시 선택해 주세요.
+        </p>
+      )}
       <div className="studio-playback">
         <div className="transport">
           <button
             disabled={
               snapshot?.playing
                 ? connectionDisabled
-                : disabled || !hasPlaybackContent || !snapshot?.audioDevice
+                : disabled ||
+                  !!snapshot?.pluginHostError ||
+                  !hasPlaybackContent ||
+                  !snapshot?.audioDevice
             }
             onClick={() => {
               void controller.execute({
@@ -561,7 +574,7 @@ export function App({ controller }: { controller: BridgeController }) {
         <StudioPanel stage="ideas" active={stage}>
           <ChatPanel
             snapshot={snapshot}
-            disabled={disabled}
+            disabled={disabled || !!snapshot?.pluginHostError}
             onApply={(plan) => {
               void controller.execute({ type: "project.applyAiPlan", plan });
             }}

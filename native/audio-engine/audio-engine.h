@@ -73,11 +73,10 @@ public:
                                    std::unique_ptr<PreparedSequence> preparedSequence);
   bool setParameter(int index, float value);
   void openEditor();
-  void closeEditor() { editorWindow.reset(); }
-  void setPlaying(bool value) {
-    if (!value) { stopComparison(); sequenceReset.store(true); }
-    playing.store(value);
-  }
+  void closeEditor();
+  bool hostFailed() const noexcept;
+  juce::String pluginHostError() const;
+  void setPlaying(bool value);
   bool isPlaying() const {
     return playing.load();
   }
@@ -89,9 +88,7 @@ public:
   void setGain(float value) {
     gain.store(value);
   }
-  void setBypassed(bool value) {
-    bypassed.store(value);
-  }
+  void setBypassed(bool value);
   bool consumePluginChange();
   OfflineRenderInput captureOfflineRender(const juce::var &candidateSteps = {});
   void startComparison(std::shared_ptr<const juce::AudioBuffer<float>>);
@@ -124,7 +121,6 @@ private:
   juce::AudioDeviceManager devices;
   juce::AudioSourcePlayer player;
   juce::AudioFormatManager formats;
-  juce::AudioPluginFormatManager pluginFormats;
   juce::AudioBuffer<float> samples;
   SampleChannels originalSamples;
   SampleEdits sampleEdits;

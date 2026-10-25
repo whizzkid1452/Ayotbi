@@ -1,5 +1,6 @@
 #pragma once
 #include "../audio-engine/audio-engine.h"
+#include "project-history.h"
 #include <map>
 #include <vector>
 
@@ -38,7 +39,8 @@ private:
   juce::int64 revision = 0;
   std::map<juce::String, juce::var> results;
   std::map<juce::String, juce::String> commandBodies;
-  std::vector<juce::var> undo;
+  ProjectHistory history;
+  bool restoreCheckpoint(const juce::var &target, const juce::var &previous);
   std::unique_ptr<juce::FileChooser> chooser;
   bool chooserOpen = false;
   bool storageWritable = true;

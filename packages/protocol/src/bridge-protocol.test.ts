@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { bridgeCommandSchema, bridgeSnapshotSchema } from "./bridge-protocol";
 
 const command = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   commandId: "gain-1",
   expectedRevision: 3,
   operation: { type: "output.setGain", value: 0.25 },
@@ -14,7 +14,7 @@ describe("브리지 편집 계약", () => {
   });
 
   test.each([
-    { protocolVersion: 2 },
+    { protocolVersion: 1 },
     { expectedRevision: -1 },
     { expectedRevision: 1.1 },
     { expectedRevision: Number.MAX_SAFE_INTEGER + 1 },
@@ -34,7 +34,7 @@ describe("브리지 편집 계약", () => {
 
   test("웹 스냅샷에는 로컬 경로와 플러그인 바이너리를 노출하지 않는다", () => {
     const snapshot = {
-      protocolVersion: 1,
+      protocolVersion: 2,
       projectId: "phase0",
       revision: 0,
       playing: false,
@@ -42,6 +42,7 @@ describe("브리지 편집 계약", () => {
       sample: null,
       plugin: null,
       canUndo: false,
+      canRedo: false,
       audioDevice: "",
       lastError: "",
     };

@@ -188,6 +188,15 @@ export function App({ controller }: { controller: BridgeController }) {
               >
                 ↶ 되돌리기
               </button>
+              <button
+                className="text-button"
+                disabled={disabled || !snapshot?.canRedo}
+                onClick={() => {
+                  void controller.execute({ type: "project.redo" });
+                }}
+              >
+                ↷ 다시 실행
+              </button>
             </div>
             <ValueControl
               label="출력 볼륨"

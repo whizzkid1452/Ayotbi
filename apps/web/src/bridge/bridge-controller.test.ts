@@ -11,7 +11,7 @@ import {
 } from "./bridge-session-storage";
 
 const initialSnapshot: BridgeSnapshot = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   projectId: "phase0",
   revision: 0,
   playing: false,
@@ -19,6 +19,7 @@ const initialSnapshot: BridgeSnapshot = {
   sample: null,
   plugin: null,
   canUndo: false,
+  canRedo: false,
   audioDevice: "device",
   lastError: "",
 };
@@ -39,7 +40,7 @@ function createFixture() {
     checkVersion: vi.fn(async () => {}),
     pair: vi.fn(async () => ({
       token: "a".repeat(64),
-      protocolVersion: 1 as const,
+      protocolVersion: 2 as const,
       expiresInSeconds: 1800,
     })),
     readSnapshot: vi.fn(async () => snapshot),
@@ -86,7 +87,7 @@ describe("웹 브리지 제어와 복구", () => {
     expect(fixture.remotes.applyCommand).toHaveBeenCalledWith({
       token: "a".repeat(64),
       command: {
-        protocolVersion: 1,
+        protocolVersion: 2,
         commandId: "command-1",
         expectedRevision: 0,
         operation: { type: "output.setGain", value: 0.5 },

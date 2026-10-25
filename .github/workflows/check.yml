@@ -36,6 +36,7 @@ jobs:
       - run: cmake --build build/native --parallel 4
       - run: ctest --test-dir build/native --output-on-failure
       - run: python3 scripts/test-native-bridge.py
+      - run: python3 scripts/test-ai-plans.py
       - run: python3 scripts/collect-phase0-evidence.py --scope native
       - uses: actions/upload-artifact@v4
         with:

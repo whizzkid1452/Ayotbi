@@ -1,5 +1,4 @@
 import { z } from "zod";
-const normalizedValue = z.number().min(0).max(1);
 
 export const sampleEditsSchema = z
   .strictObject({
@@ -13,7 +12,7 @@ export const sampleEditsSchema = z
       .int()
       .min(1)
       .max(48000 * 120),
-    gain: normalizedValue,
+    gain: z.number().min(0).max(1),
     reversed: z.boolean(),
     pitchSemitones: z.number().min(-24).max(24),
     timeStretch: z.number().min(0.5).max(2),

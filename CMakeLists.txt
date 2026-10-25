@@ -28,6 +28,8 @@ juce_add_bundle_resources_directory(AyotbiBridge "${CMAKE_CURRENT_SOURCE_DIR}/li
 target_sources(AyotbiBridge PRIVATE
   native/bridge/main.cpp
   native/bridge/bridge-session.cpp
+  native/bridge/bridge-ai-plans.cpp
+  native/ai-plan/ai-plan.cpp
   native/bridge/bridge-project-files.cpp
   native/project-package/project-package.cpp
   native/bridge/bridge-http-server.cpp

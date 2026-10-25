@@ -1,0 +1,32 @@
+.ai-chat {
+  display: grid;
+  gap: 12px;
+}
+.ai-chat form {
+  display: grid;
+  gap: 10px;
+}
+.ai-chat textarea {
+  width: 100%;
+  resize: vertical;
+  background: var(--bg, #12131b);
+  color: inherit;
+  border: 1px solid #343642;
+  border-radius: 10px;
+  padding: 12px;
+  font: inherit;
+}
+.ai-chat .ai-question,
+.ai-plan {
+  border-left: 3px solid #a39bff;
+  padding-left: 14px;
+}
+.ai-chat .ai-plan li {
+  margin: 7px 0;
+  overflow-wrap: anywhere;
+}
+.ai-chat .ai-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}

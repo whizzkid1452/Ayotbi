@@ -117,7 +117,7 @@ export function createBridgeController({
     if (result.status === "pending") {
       update({
         error:
-          "샘플을 변환하고 있어요. 브리지 앱의 정지는 계속 사용할 수 있어요.",
+          "편집을 준비하고 있어요. 브리지 앱의 정지는 계속 사용할 수 있어요.",
       });
       return;
     }
@@ -178,7 +178,7 @@ export function createBridgeController({
           result.status === "failed"
             ? result.message
             : result.status === "pending"
-              ? "샘플을 변환하고 있어요. 완료되면 편집을 이어갈 수 있어요."
+              ? "편집을 준비하고 있어요. 완료되면 편집을 이어갈 수 있어요."
               : "",
       });
     } catch (error) {
@@ -229,8 +229,14 @@ export function createBridgeController({
         return;
       const command = bridgeCommandSchema.parse({
         protocolVersion: PROTOCOL_VERSION,
-        commandId: createCommandId(),
-        expectedRevision: state.snapshot.revision,
+        commandId:
+          operation.type === "project.applyAiPlan"
+            ? `ai-${operation.plan.requestId}`
+            : createCommandId(),
+        expectedRevision:
+          operation.type === "project.applyAiPlan"
+            ? operation.plan.expectedRevision
+            : state.snapshot.revision,
         operation,
       });
       try {

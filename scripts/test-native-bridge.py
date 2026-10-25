@@ -612,9 +612,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(path.read_text(), source)
     def apply_lock_operation(self, operation, identifier):
         revision = self.request("GET", "/snapshot")[1]["revision"]
-        response = self.request("POST", "/commands", self.command(revision, operation, identifier))
-        self.assertEqual(response[0], 200, response[1])
-        return response[1]
+        return self.apply_completed(revision, operation, identifier)
 
     def test_intent_lock_blocks_kick_edits_without_blocking_other_pads(self):
         self.pair()
@@ -670,22 +668,58 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 5)
         self.apply_lock_operation({"type": "sequence.placeClip", "clipId": "clip-b", "assetId": asset["assetId"], "trackIndex": 4, "startTick": 240, "lengthTicks": 240}, "unrelated-audio-track")
 
-    def test_intent_locks_survive_restart_and_undo_is_explicit(self):
+    def test_intent_locks_survive_restart_and_history_never_unlocks(self):
         self.pair()
+        self.apply_lock_operation({"type": "sequence.setTempo", "tempoBpm": 100}, "before-lock")
         operation = {"type": "lock.set", "target": {"type": "pad", "id": "pad-0"}, "locked": True}
         result = self.apply_lock_operation(operation, "lock-before-undo")
-        self.assertEqual(self.request("POST", "/commands", self.command(0, operation, "lock-before-undo"))[1], result)
-        self.apply_lock_operation({"type": "project.undo"}, "explicit-history-undo-lock")
-        self.assertEqual(self.request("GET", "/snapshot")[1]["locks"], [])
-        self.apply_lock_operation(operation, "lock-before-restart")
+        self.assertEqual(self.request("POST", "/commands", self.command(1, operation, "lock-before-undo"))[1], result)
+        rejected = self.request("POST", "/commands", self.command(2, {"type": "project.undo"}, "protected-history"))
+        self.assertEqual(rejected[1]["code"], "LOCKED")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["locks"], [operation["target"]])
         self.stop()
         self.start()
         self.pair()
         snapshot = self.request("GET", "/snapshot")[1]
-        self.assertEqual(snapshot["locks"], [{"type": "pad", "id": "pad-0"}])
-        self.assertEqual(snapshot["revision"], 3)
-        rejected = self.request("POST", "/commands", self.command(3, {"type": "sequence.setTempo", "tempoBpm": 90}, "after-restart"))
-        self.assertEqual(rejected[1]["code"], "LOCKED")
+        self.assertEqual(snapshot["locks"], [operation["target"]])
+        self.assertEqual(snapshot["revision"], 2)
+        self.apply_lock_operation(operation | {"locked": False}, "explicit-unlock-history")
+        self.apply_lock_operation({"type": "project.undo"}, "history-after-unlock")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["locks"], [])
+        self.assertEqual(snapshot["sequence"]["tempoBpm"], 120)
+
+    def test_unrelated_mixer_history_keeps_current_lock_on_undo_and_redo(self):
+        self.pair()
+        self.apply_lock_operation({"type": "mixer.setTrack", "trackIndex": 2, "gain": 0.4, "pan": 0, "muted": False, "solo": False}, "unrelated-before-lock")
+        target = {"type": "pad", "id": "pad-0"}
+        self.apply_lock_operation({"type": "lock.set", "target": target, "locked": True}, "protect-kick")
+        self.apply_lock_operation({"type": "project.undo"}, "undo-unrelated")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["locks"], [target])
+        self.assertEqual(snapshot["mixer"]["tracks"][2]["gain"], 1)
+        self.apply_lock_operation({"type": "project.redo"}, "redo-unrelated")
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["locks"], [target])
+        self.assertAlmostEqual(snapshot["mixer"]["tracks"][2]["gain"], 0.4, places=5)
+
+    def test_history_cannot_remove_locked_clip_or_change_its_parent_track(self):
+        self.pair()
+        asset = self.upload_wave(self.wave_contents())
+        clip = {"type": "sequence.placeClip", "clipId": "history-clip", "assetId": asset["assetId"], "trackIndex": 1, "startTick": 0, "lengthTicks": 240}
+        self.apply_lock_operation(clip, "history-clip-create")
+        target = {"type": "clip", "id": "history-clip"}
+        self.apply_lock_operation({"type": "lock.set", "target": target, "locked": True}, "history-clip-lock")
+        before = (self.folder / "project.json").read_bytes()
+        response = self.request("POST", "/commands", self.command(2, {"type": "project.undo"}, "history-clip-remove"))
+        self.assertEqual(response[1]["code"], "LOCKED")
+        self.assertEqual((self.folder / "project.json").read_bytes(), before)
+        self.apply_lock_operation({"type": "lock.set", "target": target, "locked": False}, "history-clip-unlock")
+        self.apply_lock_operation({"type": "mixer.setTrack", "trackIndex": 1, "gain": 0.4, "pan": 0, "muted": False, "solo": False}, "history-parent-edit")
+        self.apply_lock_operation({"type": "lock.set", "target": target, "locked": True}, "history-clip-relock")
+        response = self.request("POST", "/commands", self.command(5, {"type": "project.undo"}, "history-parent-undo"))
+        self.assertEqual(response[1]["code"], "LOCKED")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 5)
 
     def test_invalid_lock_document_is_preserved_and_source_cannot_be_forged(self):
         self.pair()

@@ -498,22 +498,32 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   } else if (type == "project.undo") {
     if (!history.canUndo())
       return failure(409, "UNDO_EMPTY", juce::String::fromUTF8("되돌릴 편집이 없습니다."));
-    if (engine->needsSamplePreparation(history.undoTarget()) || engine->needsSequencePreparation(history.undoTarget()))
-      return startCheckpointRestore(command, history.undoTarget(), previous, false);
-    if (!restoreCheckpoint(history.undoTarget(), previous))
+    auto target = history.undoTarget().clone();
+    const auto permission = checkIntentCheckpoint(previous, target);
+    if (permission != IntentGuardResult::Allowed)
+      return failure(409, "LOCKED", intentGuardMessage(permission));
+    target.getDynamicObject()->setProperty("locks", previous["locks"].clone());
+    if (engine->needsSamplePreparation(target) || engine->needsSequencePreparation(target))
+      return startCheckpointRestore(command, target, previous, false);
+    if (!restoreCheckpoint(target, previous))
       return failure(500, "RESTORE_FAILED", lastError);
     history.didUndo(previous);
   } else if (type == "project.redo") {
     if (!history.canRedo())
       return failure(409, "REDO_EMPTY", juce::String::fromUTF8("다시 실행할 편집이 없습니다."));
-    if (engine->needsSamplePreparation(history.redoTarget()) || engine->needsSequencePreparation(history.redoTarget()))
-      return startCheckpointRestore(command, history.redoTarget(), previous, true);
-    if (!restoreCheckpoint(history.redoTarget(), previous))
+    auto target = history.redoTarget().clone();
+    const auto permission = checkIntentCheckpoint(previous, target);
+    if (permission != IntentGuardResult::Allowed)
+      return failure(409, "LOCKED", intentGuardMessage(permission));
+    target.getDynamicObject()->setProperty("locks", previous["locks"].clone());
+    if (engine->needsSamplePreparation(target) || engine->needsSequencePreparation(target))
+      return startCheckpointRestore(command, target, previous, true);
+    if (!restoreCheckpoint(target, previous))
       return failure(500, "RESTORE_FAILED", lastError);
     history.didRedo(previous);
   }
   const auto editsDocument =
-      type == "lock.set" || type.startsWith("sequence.") || type.startsWith("mixer.") ||
+      type.startsWith("sequence.") || type.startsWith("mixer.") ||
       (type.startsWith("track.") && type != "track.choosePlugin" && type != "track.openPluginEditor") ||
       type == "plugin.remove" || type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass" || type == "sample.useAsset";
   if (editsDocument && juce::JSON::toString(previous, true) !=
@@ -611,6 +621,8 @@ void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 
   auto error = prepared->error;
   if (revision != sourceRevision)
     error = juce::String::fromUTF8("복원 중 프로젝트가 바뀌어 적용하지 않았습니다.");
+  if (error.isEmpty() && checkIntentCheckpoint(engine->persistentState(), target) != IntentGuardResult::Allowed)
+    error = juce::String::fromUTF8("복원 중 고정한 소리에 영향을 주는 변경을 발견해 적용하지 않았습니다.");
   if (error.isEmpty()) {
     error = engine->restorePreparedState(target, std::move(prepared->sample), std::move(prepared->sequence));
     if (error.isNotEmpty()) {

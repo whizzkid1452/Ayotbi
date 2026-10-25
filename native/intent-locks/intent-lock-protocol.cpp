@@ -1,4 +1,5 @@
 #include "intent-lock-protocol.h"
+#include "../sequencer/sequence-document.h"
 
 namespace ayotbi {
 namespace {
@@ -99,6 +100,53 @@ IntentEffect classifyIntentEffect(const juce::var &operation, const juce::var &m
     effect.kind = IntentEffectKind::None;
   }
   return effect;
+}
+
+IntentGuardResult checkIntentCheckpoint(const juce::var &current, const juce::var &target) {
+  SequenceDocument before, after;
+  if ((current.hasProperty("sequence") && !parseSequence(current["sequence"], before)) ||
+      (target.hasProperty("sequence") && !parseSequence(target["sequence"], after)))
+    return IntentGuardResult::UnknownEffect;
+  std::vector<IntentTarget> locks;
+  if (!parseIntentLocks(current["locks"], intentTopology(before), locks)) return IntentGuardResult::UnknownEffect;
+  if (locks.empty()) return IntentGuardResult::Allowed;
+  const auto equal = [](const juce::var &left, const juce::var &right) {
+    return juce::JSON::toString(left, true) == juce::JSON::toString(right, true);
+  };
+  for (const auto &key : {"outputGain", "bypassed", "pluginPath", "pluginState"})
+    if (!equal(current[key], target[key])) return IntentGuardResult::Locked;
+  if (before.enabled != after.enabled || before.tempoBpm != after.tempoBpm) return IntentGuardResult::Locked;
+  for (int track = 0; track < 8; ++track)
+    if (!equal(current["mixer"]["tracks"][track]["solo"], target["mixer"]["tracks"][track]["solo"]))
+      return IntentGuardResult::Locked;
+  const auto trackEqual = [&](int track) { return equal(current["mixer"]["tracks"][track], target["mixer"]["tracks"][track]); };
+  const auto clip = [](const juce::var &state, const std::string &id) {
+    if (const auto *clips = state["sequence"]["clips"].getArray())
+      for (const auto &value : *clips) if (value["clipId"].toString().toStdString() == id) return value;
+    return juce::var();
+  };
+  const auto trackClips = [](const juce::var &state, int track) {
+    juce::Array<juce::var> values;
+    if (const auto *clips = state["sequence"]["clips"].getArray())
+      for (const auto &value : *clips) if (static_cast<int>(value["trackIndex"]) == track) values.add(value);
+    return juce::var(values);
+  };
+  for (const auto &lock : locks) {
+    if (lock.kind == IntentTargetKind::Track) {
+      const auto track = lock.id == "sampler" ? 0 : juce::String(lock.id).fromLastOccurrenceOf("-", false, false).getIntValue();
+      if (!trackEqual(track)) return IntentGuardResult::Locked;
+      if (track == 0 ? !equal(current["sequence"]["pads"], target["sequence"]["pads"])
+                     : !equal(trackClips(current, track), trackClips(target, track))) return IntentGuardResult::Locked;
+    } else if (lock.kind == IntentTargetKind::Pad) {
+      const auto pad = juce::String(lock.id).fromLastOccurrenceOf("-", false, false).getIntValue();
+      if (!trackEqual(0) || !equal(current["sequence"]["pads"][pad], target["sequence"]["pads"][pad])) return IntentGuardResult::Locked;
+    } else {
+      const auto original = clip(current, lock.id), restored = clip(target, lock.id);
+      if (original.isVoid() || !equal(original, restored) || !trackEqual(static_cast<int>(original["trackIndex"])))
+        return IntentGuardResult::Locked;
+    }
+  }
+  return IntentGuardResult::Allowed;
 }
 
 juce::String intentGuardMessage(IntentGuardResult result) {

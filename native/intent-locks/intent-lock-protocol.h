@@ -10,5 +10,6 @@ bool parseIntentLocks(const juce::var &value, const IntentTopology &topology, st
 bool validIntentLockOperation(const juce::var &operation);
 IntentTarget intentTargetFromVar(const juce::var &value);
 IntentEffect classifyIntentEffect(const juce::var &operation, const juce::var &mixerSnapshot = {});
+IntentGuardResult checkIntentCheckpoint(const juce::var &current, const juce::var &target);
 juce::String intentGuardMessage(IntentGuardResult result);
 } // namespace ayotbi

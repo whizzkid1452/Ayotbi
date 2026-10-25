@@ -42,7 +42,7 @@ IntentGuardResult checkIntentLocks(const std::vector<IntentTarget> &locks, const
       return IntentGuardResult::ExplicitActionRequired;
     if (effect.kind == IntentEffectKind::LockChange && !intentTargetExists(topology, effect.target))
       return IntentGuardResult::TargetNotFound;
-    // 직접 누른 Undo/Redo는 잠금 상태를 포함한 체크포인트 자체를 되돌린다.
+    // History는 출처만 여기서 검사한다. 실제 대상은 checkIntentCheckpoint로 검사한다.
     return IntentGuardResult::Allowed;
   }
   if (effect.kind == IntentEffectKind::None) return IntentGuardResult::Allowed;

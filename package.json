@@ -21,6 +21,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "dev": "pnpm --filter @ayotbi/web dev",
+    "dev:ai": "pnpm --filter @ayotbi/ai-plan-api dev",
     "build": "pnpm typecheck && pnpm --filter @ayotbi/web build",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:evidence && pnpm build",
     "verify:plugin": "python3 scripts/verify-plugin.py"

@@ -1,0 +1,296 @@
+import { useState } from "react";
+import type { CommandOperation, SequenceSnapshot } from "@ayotbi/protocol";
+
+export function PadSequencer({
+  sequence,
+  currentStep,
+  currentAsset,
+  disabled,
+  onExecute,
+}: {
+  sequence: SequenceSnapshot;
+  currentStep: number;
+  currentAsset: { assetId: string; name: string } | null;
+  disabled: boolean;
+  onExecute: (operation: CommandOperation) => void;
+}) {
+  const [selectedPad, setSelectedPad] = useState(0);
+  const [selectedBar, setSelectedBar] = useState(0);
+  const [tempo, setTempo] = useState("");
+  const [selectedClip, setSelectedClip] = useState("");
+  const [clipTrack, setClipTrack] = useState(1);
+  const [clipStart, setClipStart] = useState(0);
+  const [clipLength, setClipLength] = useState(16);
+  const pad = sequence.pads[selectedPad];
+  const existingClip = sequence.clips.find(
+    (clip) => clip.clipId === selectedClip,
+  );
+
+  return (
+    <section className="panel sequencer">
+      <div className="section-title">
+        <div>
+          <p className="eyebrow">04 · EIGHT BAR STUDIO</p>
+          <h2>패드와 8마디 패턴</h2>
+        </div>
+        <button
+          disabled={disabled}
+          className="subtle"
+          aria-pressed={sequence.enabled}
+          onClick={() =>
+            onExecute({
+              type: "sequence.setEnabled",
+              enabled: !sequence.enabled,
+            })
+          }
+        >
+          {sequence.enabled ? "8마디 패턴 모드" : "샘플 미리듣기 모드"}
+        </button>
+      </div>
+      <p className="footnote">
+        패드에 원본을 할당하고 스텝을 눌러 비트를 만드세요. 패턴 모드에서는
+        8마디를 반복해요.
+      </p>
+      <form
+        className="sequence-tempo"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onExecute({
+            type: "sequence.setTempo",
+            tempoBpm: Number(tempo || sequence.tempoBpm),
+          });
+          setTempo("");
+        }}
+      >
+        <label>
+          템포 · BPM
+          <input
+            type="number"
+            min="20"
+            max="300"
+            step="0.01"
+            required
+            disabled={disabled}
+            value={tempo || sequence.tempoBpm}
+            onChange={(event) => setTempo(event.currentTarget.value)}
+          />
+        </label>
+        <button disabled={disabled} className="subtle">
+          템포 적용
+        </button>
+        <span>
+          4/4 · 16분음표 · 현재 {Math.floor(currentStep / 16) + 1}마디
+        </span>
+      </form>
+      <div className="pad-grid" aria-label="16개 샘플 패드">
+        {sequence.pads.map((entry, index) => (
+          <button
+            key={index}
+            className={selectedPad === index ? "selected" : "subtle"}
+            aria-pressed={selectedPad === index}
+            onClick={() => setSelectedPad(index)}
+          >
+            패드 {String(index + 1).padStart(2, "0")}
+            <small>{entry.assetId ? "원본 있음" : "비어 있음"}</small>
+          </button>
+        ))}
+      </div>
+      <div className="plugin-actions">
+        <button
+          disabled={disabled || !currentAsset}
+          className="subtle"
+          onClick={() => {
+            if (currentAsset)
+              onExecute({
+                type: "sequence.assignPad",
+                padIndex: selectedPad,
+                assetId: currentAsset.assetId,
+              });
+          }}
+        >
+          현재 원본 → 패드 {selectedPad + 1}
+        </button>
+        <button
+          disabled={disabled || !pad?.assetId}
+          className="text-button"
+          onClick={() =>
+            onExecute({ type: "sequence.clearPad", padIndex: selectedPad })
+          }
+        >
+          패드 비우기
+        </button>
+      </div>
+      <nav className="bar-tabs" aria-label="편집할 마디">
+        {Array.from({ length: 8 }, (_, index) => (
+          <button
+            key={index}
+            className={selectedBar === index ? "selected" : "subtle"}
+            aria-pressed={selectedBar === index}
+            onClick={() => setSelectedBar(index)}
+          >
+            {index + 1}마디
+          </button>
+        ))}
+      </nav>
+      <div
+        className="step-grid"
+        aria-label={`패드 ${selectedPad + 1}의 ${selectedBar + 1}마디 스텝`}
+      >
+        {Array.from({ length: 16 }, (_, index) => {
+          const step = selectedBar * 16 + index;
+          const active = (pad?.steps[step] ?? 0) > 0;
+          return (
+            <button
+              key={step}
+              disabled={disabled || !pad?.assetId}
+              className={`${active ? "selected" : "subtle"} ${sequence.enabled && currentStep === step ? "playhead" : ""}`}
+              aria-pressed={active}
+              aria-label={`${step + 1}번 스텝`}
+              onClick={() =>
+                onExecute({
+                  type: "sequence.setStep",
+                  padIndex: selectedPad,
+                  step,
+                  velocity: active ? 0 : 0.8,
+                })
+              }
+            >
+              {index + 1}
+            </button>
+          );
+        })}
+      </div>
+      <h3>오디오 클립 배치</h3>
+      <div
+        className="clip-timeline"
+        aria-label="7개 오디오 트랙의 8마디 타임라인"
+      >
+        {Array.from({ length: 7 }, (_, index) => index + 1).map((track) => (
+          <div className="clip-track" key={track}>
+            <span>오디오 {track}</span>
+            <div className="clip-lane">
+              {sequence.clips
+                .filter((clip) => clip.trackIndex === track)
+                .map((clip) => (
+                  <button
+                    key={clip.clipId}
+                    className="clip-block"
+                    aria-label={`오디오 ${track} 클립 편집`}
+                    style={{
+                      left: `${clip.startTick / 307.2}%`,
+                      width: `${clip.lengthTicks / 307.2}%`,
+                    }}
+                    onClick={() => {
+                      setSelectedClip(clip.clipId);
+                      setClipTrack(clip.trackIndex);
+                      setClipStart(clip.startTick / 240);
+                      setClipLength(clip.lengthTicks / 240);
+                    }}
+                  >
+                    클립
+                  </button>
+                ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      <form
+        className="clip-placement"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const assetId = existingClip?.assetId ?? currentAsset?.assetId;
+          if (!assetId) return;
+          const clipId = selectedClip || crypto.randomUUID();
+          onExecute({
+            type: "sequence.placeClip",
+            clipId,
+            assetId,
+            trackIndex: clipTrack,
+            startTick: clipStart * 240,
+            lengthTicks: clipLength * 240,
+          });
+        }}
+      >
+        <label>
+          트랙
+          <select
+            disabled={disabled}
+            value={clipTrack}
+            onChange={(event) =>
+              setClipTrack(Number(event.currentTarget.value))
+            }
+          >
+            {Array.from({ length: 7 }, (_, index) => (
+              <option key={index} value={index + 1}>
+                오디오 {index + 1}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          시작 스텝
+          <input
+            type="number"
+            min="1"
+            max="128"
+            step="1"
+            required
+            disabled={disabled}
+            value={clipStart + 1}
+            onChange={(event) =>
+              setClipStart(Number(event.currentTarget.value) - 1)
+            }
+          />
+        </label>
+        <label>
+          길이 · 스텝
+          <input
+            type="number"
+            min="1"
+            max={128 - clipStart}
+            step="1"
+            required
+            disabled={disabled}
+            value={clipLength}
+            onChange={(event) =>
+              setClipLength(Number(event.currentTarget.value))
+            }
+          />
+        </label>
+        <button
+          className="subtle"
+          disabled={disabled || (!existingClip && !currentAsset)}
+        >
+          {existingClip ? "클립 이동·길이 적용" : "현재 원본 클립 추가"}
+        </button>
+        {existingClip && (
+          <button
+            type="button"
+            className="text-button"
+            disabled={disabled}
+            onClick={() => {
+              onExecute({
+                type: "sequence.removeClip",
+                clipId: existingClip.clipId,
+              });
+              setSelectedClip("");
+            }}
+          >
+            클립 삭제
+          </button>
+        )}
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => setSelectedClip("")}
+        >
+          새 클립
+        </button>
+      </form>
+      <p className="footnote">
+        1마디는 16스텝이에요. 패드는 새 스텝에서 다시 시작하고, 클립은 배치한
+        길이 안에서 원본을 한 번 재생해요. 최대 128클립을 보관해요.
+      </p>
+    </section>
+  );
+}

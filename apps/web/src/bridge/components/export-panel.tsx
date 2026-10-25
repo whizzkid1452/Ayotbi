@@ -20,12 +20,23 @@ export function ExportPanel({
           <h2 id="export-title">지금 만든 소리 저장하기</h2>
         </div>
         <button
-          disabled={disabled || !snapshot?.sample || exporting}
+          disabled={
+            disabled ||
+            !!snapshot?.sequence?.enabled ||
+            !snapshot?.sample ||
+            exporting
+          }
           onClick={onExport}
         >
           {exporting ? "저장 중…" : "WAV 내보내기"}
         </button>
       </div>
+      {snapshot?.sequence?.enabled && (
+        <p>
+          패턴 WAV 출력은 아직 지원하지 않아요. 샘플 미리듣기로 전환하면 샘플
+          하나를 저장할 수 있어요.
+        </p>
+      )}
       <p>
         편집한 샘플 한 번과 이펙트의 잔향을 48 kHz · 24-bit 스테레오 WAV로
         저장해요.

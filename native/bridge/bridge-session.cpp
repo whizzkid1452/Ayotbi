@@ -56,6 +56,7 @@ bool isValidCommand(const juce::var &command) {
     SampleEdits edits;
     return keys(operation, {"type", "edits"}) && readSampleEdits(operation["edits"], edits);
   }
+  if (type.startsWith("sequence.")) return validSequenceOperation(operation);
   if (type == "output.setGain")
     return keys(operation, {"type", "value"}) && normalized(operation["value"]);
   if (type == "sample.useAsset")
@@ -75,6 +76,12 @@ bool isValidCommand(const juce::var &command) {
 
 BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
     : origin(std::move(allowedOrigin)), directory(std::move(folder)), assets(directory) {
+  engine->setAssetResolver([this](const juce::String &id, juce::String &error) {
+    StoredAsset asset;
+    const auto found = assets.find(id, asset);
+    if (found.failed()) error = found.getErrorMessage();
+    return asset.file;
+  });
   directory.createDirectory();
   chmod(directory.getFullPathName().toRawUTF8(), 0700);
   const auto file = directory.getChildFile("project.json");
@@ -201,6 +208,7 @@ juce::var BridgeSession::snapshot() const {
   auto state = deviceStarting ? snapshotBeforeDeviceStart.clone() : engine->snapshot();
   auto *data = state.getDynamicObject();
   if (auto *sample = state["sample"].getDynamicObject()) {
+    sample->setProperty("assetId", sample->getProperty("name").toString().dropLastCharacters(4));
     sample->setProperty("name", assets.nameForSampleFileName(sample->getProperty("name").toString()));
   }
   data->setProperty("protocolVersion", protocolVersion);
@@ -378,9 +386,9 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   if (static_cast<juce::int64>(command["expectedRevision"]) != revision)
     return failure(409, "REVISION_CONFLICT",
                    juce::String::fromUTF8("최신 상태를 확인한 뒤 다시 편집해 주세요."));
-  if (results.size() >= 2048)
+  if (results.size() >= 65536)
     return failure(409, "SESSION_LIMIT",
-                   juce::String::fromUTF8("Phase 0 명령 기록 한도에 도달했습니다."));
+                   juce::String::fromUTF8("프로젝트 명령 기록 한도에 도달했습니다."));
   if (revision == 9007199254740991LL)
     return failure(409, "REVISION_EXHAUSTED",
                    juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다."));
@@ -400,9 +408,12 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
   if (type == "sample.setEdits")
     return startSampleEdit(command, previous);
-  if (type == "transport.play") {
-    if (!engine->hasSample())
-      return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
+  if (type.startsWith("sequence.")) {
+    const auto error = engine->editSequence(operation);
+    if (error.isNotEmpty()) return failure(409, "SEQUENCE_EDIT_REJECTED", error);
+  } else if (type == "transport.play") {
+    if (!engine->hasPlayableContent())
+      return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("재생할 샘플 또는 패턴을 먼저 준비해 주세요."));
     engine->setPlaying(true);
   } else if (type == "sample.useAsset") {
     StoredAsset asset;
@@ -437,7 +448,9 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                      juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
     chooseFile(type == "plugin.choose");
   } else if (type == "project.exportWav") {
-    if (!engine->hasSample())
+    if (engine->isSequenceEnabled())
+      return failure(409, "SEQUENCE_EXPORT_UNAVAILABLE", juce::String::fromUTF8("패턴 WAV 출력은 아직 지원하지 않습니다. 샘플 미리듣기로 전환해 샘플 하나를 저장해 주세요."));
+    if (!engine->hasPlayableContent())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
     if (chooserOpen || exportJob)
       return failure(409, "EXPORT_BUSY", juce::String::fromUTF8("파일 선택이나 내보내기가 끝난 뒤 다시 시도해 주세요."));
@@ -460,7 +473,7 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     history.didRedo(previous);
   }
   const auto editsDocument =
-      type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass" || type == "sample.useAsset";
+      type.startsWith("sequence.") || type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass" || type == "sample.useAsset";
   if (editsDocument && juce::JSON::toString(previous, true) !=
                            juce::JSON::toString(engine->persistentState(), true))
     history.record(previous);

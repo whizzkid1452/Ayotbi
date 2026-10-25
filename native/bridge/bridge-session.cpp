@@ -54,6 +54,10 @@ bool isValidCommand(const juce::var &command) {
   const auto type = operation["type"].toString();
   if (type == "output.setGain")
     return keys(operation, {"type", "value"}) && normalized(operation["value"]);
+  if (type == "sample.useAsset")
+    return keys(operation, {"type", "assetId"}) && operation["assetId"].isString() &&
+           operation["assetId"].toString().length() == 64 &&
+           operation["assetId"].toString().containsOnly("0123456789abcdef");
   if (type == "plugin.setParameter")
     return keys(operation, {"type", "index", "value"}) && integer(operation["index"], 65535) &&
            normalized(operation["value"]);
@@ -66,28 +70,55 @@ bool isValidCommand(const juce::var &command) {
 }
 
 BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
-    : origin(std::move(allowedOrigin)), directory(std::move(folder)) {
+    : origin(std::move(allowedOrigin)), directory(std::move(folder)), assets(directory) {
   directory.createDirectory();
   chmod(directory.getFullPathName().toRawUTF8(), 0700);
   const auto file = directory.getChildFile("project.json");
   if (file.existsAsFile()) {
     juce::var saved;
     const auto parsed = juce::JSON::parse(file.loadFileAsString(), saved);
-    if (parsed.failed() || !saved.isObject() || static_cast<int>(saved["storageVersion"]) != 1 ||
-        !integer(saved["revision"], 9007199254740991.0) || !saved["engine"].isObject()) {
+    if (parsed.failed() || !saved.isObject() || (static_cast<int>(saved["storageVersion"]) != 1 &&
+         static_cast<int>(saved["storageVersion"]) != 2) ||
+        !integer(saved["revision"], 9007199254740991.0) || !saved["engine"].isObject() ||
+        (static_cast<int>(saved["storageVersion"]) == 2 &&
+         (!saved["sampleAssetId"].isString() || saved["engine"].hasProperty("samplePath"))) ||
+        (static_cast<int>(saved["storageVersion"]) == 1 &&
+         saved["engine"].hasProperty("samplePath") && !saved["engine"]["samplePath"].isString())) {
       storageWritable = false;
       lastError =
           juce::String::fromUTF8("저장 문서가 잘못됐습니다. 원본을 보존하고 복구를 중단했습니다.");
     } else {
-      if (saved.hasProperty("history") && !history.restore(saved["history"])) {
+      if (saved.hasProperty("history") && !restoreHistory(saved["history"], static_cast<int>(saved["storageVersion"]) == 1)) {
         storageWritable = false;
         lastError = juce::String::fromUTF8("편집 이력이 잘못됐습니다. 원본 저장 파일을 보존했습니다.");
       }
       revision = static_cast<juce::int64>(saved["revision"]);
-      const auto error = engine->restore(saved["engine"]);
-      if (error.isNotEmpty()) {
+      auto restoredState = saved["engine"].clone();
+      juce::String restoreError;
+      const auto legacy = static_cast<int>(saved["storageVersion"]) == 1;
+      const auto savedSample = legacy ? restoredState["samplePath"].toString() : saved["sampleAssetId"].toString();
+      if (savedSample.isNotEmpty()) {
+        StoredAsset asset;
+        const auto imported = legacy ? assets.importFile(juce::File(savedSample), asset)
+                                     : assets.find(savedSample, asset);
+        if (imported.failed())
+          restoreError = imported.getErrorMessage();
+        else
+          restoredState.getDynamicObject()->setProperty("samplePath", asset.file.getFullPathName());
+      } else
+        restoredState.getDynamicObject()->setProperty("samplePath", "");
+      if (restoreError.isEmpty())
+        restoreError = engine->restore(restoredState);
+      if (restoreError.isNotEmpty()) {
         storageWritable = false;
-        lastError = error;
+        lastError = restoreError;
+      } else if (legacy && !directory.getChildFile("project.phase0-backup.json").existsAsFile()) {
+        const auto backup = directory.getChildFile("project.phase0-backup.json");
+        if (!file.copyFileTo(backup)) {
+          storageWritable = false;
+          lastError = juce::String::fromUTF8("기존 프로젝트를 백업하지 못해 저장 형식 전환을 중단했습니다.");
+        } else
+          chmod(backup.getFullPathName().toRawUTF8(), 0600);
       }
       if (auto *savedCommands = saved["commands"].getArray())
         for (const auto &entry : *savedCommands) {
@@ -98,6 +129,10 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
     }
   }
   lastPersistedState = engine->persistentState();
+  if (storageWritable && file.existsAsFile() && !persist()) {
+    storageWritable = false;
+    lastError = juce::String::fromUTF8("프로젝트 원본 보관 상태를 저장하지 못했습니다.");
+  }
   rotatePairing();
 }
 
@@ -133,6 +168,7 @@ void BridgeSession::rotatePairing() {
 }
 
 void BridgeSession::revokeSession() {
+  assets.clearUploads();
   token.clear();
   sessionExpires = 0;
   rotatePairing();
@@ -141,6 +177,9 @@ void BridgeSession::revokeSession() {
 juce::var BridgeSession::snapshot() const {
   auto state = deviceStarting ? snapshotBeforeDeviceStart.clone() : engine->snapshot();
   auto *data = state.getDynamicObject();
+  if (auto *sample = state["sample"].getDynamicObject()) {
+    sample->setProperty("name", assets.nameForSampleFileName(sample->getProperty("name").toString()));
+  }
   data->setProperty("protocolVersion", protocolVersion);
   data->setProperty("projectId", "phase0");
   data->setProperty("revision", revision);
@@ -158,11 +197,61 @@ juce::var BridgeSession::storedDocument() const {
   juce::Array<juce::var> commands;
   for (const auto &[id, result] : results)
     commands.add(object({{"body", commandBodies.at(id)}, {"result", result}}));
-  return object({{"storageVersion", 1},
+  auto state = engine->persistentState();
+  const auto samplePath = state["samplePath"].toString();
+  const auto assetId = samplePath.isEmpty() ? juce::String() : juce::File(samplePath).getFileNameWithoutExtension();
+  state.getDynamicObject()->removeProperty("samplePath");
+  return object({{"storageVersion", 2},
                  {"revision", revision},
-                 {"engine", engine->persistentState()},
-                 {"history", history.serialize()},
+{"sampleAssetId", assetId},
+                 {"engine", state},
+                 {"history", serializedHistory()},
                  {"commands", commands}});
+}
+
+juce::var BridgeSession::serializedHistory() const {
+  auto value = history.serialize().clone();
+  for (const auto &key : {"undo", "redo"}) {
+    for (auto &checkpoint : *value[key].getArray()) {
+      auto *state = checkpoint.getDynamicObject();
+      const auto path = checkpoint["samplePath"].toString();
+      state->setProperty("sampleAssetId", path.isEmpty() ? juce::String() : juce::File(path).getFileNameWithoutExtension());
+      state->removeProperty("samplePath");
+    }
+  }
+  return value;
+}
+
+bool BridgeSession::restoreHistory(const juce::var &saved, bool legacy) {
+  if (!saved.isObject() || !saved["undo"].isArray() || !saved["redo"].isArray() ||
+      saved["undo"].size() + saved["redo"].size() > static_cast<int>(ProjectHistory::maximumEntries) ||
+      juce::JSON::toString(saved, true).getNumBytesAsUTF8() > ProjectHistory::maximumBytes)
+    return false;
+  auto value = saved.clone();
+  std::map<juce::String, juce::String> resolved;
+  for (const auto &key : {"undo", "redo"}) {
+    for (auto &checkpoint : *value[key].getArray()) {
+      auto *state = checkpoint.getDynamicObject();
+      if (!state || !(legacy ? checkpoint["samplePath"] : checkpoint["sampleAssetId"]).isString() ||
+          (!legacy && checkpoint.hasProperty("samplePath")))
+        return false;
+      const auto reference = (legacy ? checkpoint["samplePath"] : checkpoint["sampleAssetId"]).toString();
+      juce::String path;
+      if (reference.isNotEmpty()) {
+        if (resolved.contains(reference)) path = resolved.at(reference);
+        else {
+          StoredAsset asset;
+          const auto result = legacy ? assets.importFile(juce::File(reference), asset) : assets.find(reference, asset);
+          if (result.failed()) return false;
+          path = asset.file.getFullPathName();
+          resolved[reference] = path;
+        }
+      }
+      state->setProperty("samplePath", path);
+      state->removeProperty("sampleAssetId");
+    }
+  }
+  return history.restore(value);
 }
 
 bool BridgeSession::persist() {
@@ -206,6 +295,7 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
                      juce::String::fromUTF8("브리지에서 연결 코드를 새로 발급해 주세요."));
     if (input["code"].toString() != pairingCode)
       return failure(401, "PAIRING_DENIED", juce::String::fromUTF8("연결 코드를 확인해 주세요."));
+    assets.clearUploads();
     token = secret();
     sessionExpires = juce::Time::getMillisecondCounterHiRes() + 30 * 60 * 1000;
     pairingExpires = 0;
@@ -215,6 +305,15 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
       juce::Time::getMillisecondCounterHiRes() > sessionExpires)
     return failure(401, "SESSION_EXPIRED",
                    juce::String::fromUTF8("브리지 연결을 다시 승인해 주세요."));
+  if (path.startsWith("/assets/uploads") && method == "POST") {
+    if (!storageWritable)
+      return failure(409, "RECOVERY_REQUIRED", juce::String::fromUTF8("기존 프로젝트를 복구한 뒤 파일을 가져와 주세요."));
+    juce::var input;
+    if (juce::JSON::parse(body, input).failed())
+      return failure(400, "INVALID_UPLOAD", juce::String::fromUTF8("파일 전송 요청을 읽지 못했습니다."));
+    const auto result = assets.handle(path, input);
+    return {result.status, result.body};
+  }
   if (path == "/snapshot" && method == "GET")
     return {200, snapshot()};
   if (path == "/commands" && method == "POST") {
@@ -266,6 +365,14 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     if (!engine->hasSample())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
     engine->setPlaying(true);
+  } else if (type == "sample.useAsset") {
+    StoredAsset asset;
+    const auto found = assets.find(operation["assetId"].toString(), asset);
+    if (found.failed())
+      return failure(409, "ASSET_UNAVAILABLE", found.getErrorMessage());
+    const auto error = engine->loadSample(asset.file);
+    if (error.isNotEmpty())
+      return failure(422, "ASSET_INVALID", error);
   } else if (type == "transport.stop")
     engine->setPlaying(false);
   else if (type == "output.setGain")
@@ -304,7 +411,7 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     history.didRedo(previous);
   }
   const auto editsDocument =
-      type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass";
+      type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass" || type == "sample.useAsset";
   if (editsDocument && juce::JSON::toString(previous, true) !=
                            juce::JSON::toString(engine->persistentState(), true))
     history.record(previous);
@@ -337,7 +444,13 @@ void BridgeSession::chooseFile(bool isPlugin) {
                          if (file == juce::File())
                            return;
                          const auto previous = engine->persistentState();
-                         lastError = isPlugin ? engine->loadPlugin(file) : engine->loadSample(file);
+                         if (isPlugin)
+                           lastError = engine->loadPlugin(file);
+                         else {
+                           StoredAsset asset;
+                           const auto imported = assets.importFile(file, asset);
+                           lastError = imported.failed() ? imported.getErrorMessage() : engine->loadSample(asset.file);
+                         }
                          if (lastError.isEmpty())
                            commitNativeEdit(previous);
                        });
@@ -373,6 +486,7 @@ bool BridgeSession::restoreCheckpoint(const juce::var &target, const juce::var &
 }
 
 void BridgeSession::pollPluginChanges() {
+  assets.removeExpiredUploads();
   if (deviceStarting)
     return;
   if (engine->consumePluginChange() && storageWritable)

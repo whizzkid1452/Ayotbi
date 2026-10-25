@@ -355,3 +355,20 @@ footer span {
     display: block;
   }
 }
+
+.sample-import {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px dashed var(--line, #46504c);
+  border-radius: 12px;
+}
+.sample-import.dragging {
+  background: #d5ff7722;
+}
+.sample-import label {
+  display: grid;
+  gap: 12px;
+}
+.sample-import input {
+  max-width: 100%;
+}

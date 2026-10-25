@@ -23,6 +23,14 @@ describe("브리지 편집 계약", () => {
     { operation: { type: "output.setGain", value: NaN } },
     { operation: { type: "shell.execute", command: "arbitrary" } },
     { operation: { type: "sample.choose", path: "/private/file" } },
+    { operation: { type: "sample.useAsset", assetId: "../private/file" } },
+    {
+      operation: {
+        type: "sample.useAsset",
+        assetId: "a".repeat(64),
+        path: "/private/file",
+      },
+    },
     { operation: { type: "plugin.setParameter", index: -1, value: 0.5 } },
     { operation: { type: "plugin.setBypass", bypassed: "false" } },
     { unexpectedField: true },

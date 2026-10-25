@@ -1,4 +1,8 @@
 """실제 브리지 프로세스의 권한·명령·저장·재시작 경계를 검사한다."""
+import base64
+import hashlib
+import io
+import wave
 import http.client
 import json
 import os
@@ -71,6 +75,123 @@ class BridgeTests(unittest.TestCase):
 
     def command(self, revision, operation, command_id="test-1"):
         return {"protocolVersion": 2, "commandId": command_id, "expectedRevision": revision, "operation": operation}
+
+    def wave_contents(self):
+        contents = io.BytesIO()
+        with wave.open(contents, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(48000)
+            output.writeframes(b"\x00\x10" * 48000)
+        return contents.getvalue()
+
+    def begin_upload(self, contents, upload_id="upload-1", sha256=None):
+        return self.request("POST", "/assets/uploads", {
+            "uploadId": upload_id, "name": "내 샘플.wav", "byteLength": len(contents),
+            "sha256": sha256 or hashlib.sha256(contents).hexdigest(),
+        })
+
+    def upload_wave(self, contents, upload_id="upload-1"):
+        self.assertEqual(self.begin_upload(contents, upload_id)[0], 200)
+        for offset in range(0, len(contents), 65536):
+            chunk = contents[offset:offset + 65536]
+            response = self.request("POST", f"/assets/uploads/{upload_id}/chunks", {
+                "offset": offset, "dataBase64": base64.b64encode(chunk).decode(),
+            })
+            self.assertEqual(response[0], 200)
+            self.assertEqual(response[1]["receivedBytes"], offset + len(chunk))
+        response = self.request("POST", f"/assets/uploads/{upload_id}/complete", {})
+        self.assertEqual(response[0], 200)
+        return response[1]
+
+    def test_asset_upload_is_private_integrity_checked_and_durable(self):
+        contents = self.wave_contents()
+        self.assertEqual(self.begin_upload(contents)[0], 401)
+        self.pair()
+        self.assertEqual(self.request("POST", "/assets/uploads", {
+            "uploadId": "../outside", "name": "sample.wav", "byteLength": len(contents),
+            "sha256": hashlib.sha256(contents).hexdigest(),
+        })[0], 400)
+        asset = self.upload_wave(contents)
+        self.assertEqual(self.request("POST", "/assets/uploads/upload-1/complete", {})[1], asset)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+        command = self.command(0, {"type": "sample.useAsset", "assetId": asset["assetId"]})
+        self.assertEqual(self.request("POST", "/commands", command)[0], 200)
+        self.assertEqual(self.request("POST", "/commands", command)[1]["revision"], 1)
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["sample"]["name"], "내 샘플.wav")
+        self.assertAlmostEqual(snapshot["sample"]["duration"], 1)
+        blob = self.folder / "blobs" / (asset["assetId"] + ".wav")
+        self.assertEqual(blob.read_bytes(), contents)
+        self.assertEqual(os.stat(blob).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(blob.parent).st_mode & 0o777, 0o700)
+        saved = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(saved["storageVersion"], 2)
+        self.assertEqual(saved["sampleAssetId"], asset["assetId"])
+        self.assertNotIn("samplePath", saved["engine"])
+        self.assertFalse(list((self.folder / "uploads").iterdir()))
+        self.stop()
+        self.start()
+        self.pair()
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["revision"], 1)
+        self.assertEqual(snapshot["sample"]["name"], "내 샘플.wav")
+
+    def test_upload_retries_order_and_checksum_failure_preserve_project(self):
+        self.pair()
+        contents = self.wave_contents()
+        self.assertEqual(self.begin_upload(contents, sha256="0" * 64)[0], 200)
+        path = "/assets/uploads/upload-1"
+        self.assertEqual(self.request("POST", path + "/complete", {})[1]["code"], "UPLOAD_INCOMPLETE")
+        chunk = {"offset": 0, "dataBase64": base64.b64encode(contents[:65536]).decode()}
+        self.assertEqual(self.request("POST", path + "/chunks", chunk | {"offset": 1})[1]["code"], "CHUNK_ORDER")
+        first = self.request("POST", path + "/chunks", chunk)
+        self.assertEqual(first[0], 200)
+        self.assertEqual(self.request("POST", path + "/chunks", chunk)[1], first[1])
+        changed = chunk | {"dataBase64": base64.b64encode(b"changed").decode()}
+        self.assertEqual(self.request("POST", path + "/chunks", changed)[1]["code"], "CHUNK_REUSED")
+        self.assertEqual(self.request("POST", path + "/chunks", {
+            "offset": 65536, "dataBase64": base64.b64encode(contents[65536:]).decode(),
+        })[0], 200)
+        self.assertEqual(self.request("POST", path + "/complete", {})[1]["code"], "ASSET_INVALID")
+        self.assertFalse(list((self.folder / "uploads").iterdir()))
+        self.assertFalse(list((self.folder / "blobs").iterdir()))
+        self.assertIsNone(self.request("GET", "/snapshot")[1]["sample"])
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {
+            "type": "sample.useAsset", "assetId": "f" * 64,
+        }))[1]["code"], "ASSET_UNAVAILABLE")
+
+    def test_legacy_sample_is_copied_and_original_document_backed_up(self):
+        self.stop()
+        source = self.folder / "original.wav"
+        source.write_bytes(self.wave_contents())
+        legacy = json.dumps({"storageVersion": 1, "revision": 7, "engine": {
+            "samplePath": str(source), "pluginPath": "", "pluginState": "", "outputGain": 0.3,
+            "bypassed": False,
+        }, "commands": []})
+        (self.folder / "project.json").write_text(legacy)
+        self.start()
+        self.pair()
+        self.assertEqual((self.folder / "project.phase0-backup.json").read_text(), legacy)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sample"]["name"], "original.wav")
+        self.stop()
+        source.unlink()
+        self.start()
+        self.pair()
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertEqual(snapshot["sample"]["name"], "original.wav")
+        self.assertEqual(snapshot["revision"], 7)
+        self.assertEqual(snapshot["lastError"], "")
+
+    def test_unfinished_upload_is_removed_on_restart(self):
+        self.pair()
+        contents = self.wave_contents()
+        self.assertEqual(self.begin_upload(contents)[0], 200)
+        self.assertTrue(list((self.folder / "uploads").iterdir()))
+        self.stop()
+        self.start()
+        self.assertFalse(list((self.folder / "uploads").iterdir()))
 
     def test_origin_session_and_pairing_are_independent(self):
         denied = self.request("GET", "/health", origin="https://untrusted.example")
@@ -183,22 +304,21 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(response[1]["code"], "RECOVERY_REQUIRED")
         self.assertEqual((self.folder / "project.json").read_text(), source)
 
-    def test_failed_undo_restores_current_state_and_keeps_revision(self):
+    def test_missing_history_asset_is_preserved_and_blocks_edits(self):
         self.pair()
         self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.4}))
         self.stop()
         document = json.loads((self.folder / "project.json").read_text())
-        missing = dict(document["engine"], samplePath=str(self.folder / "missing.wav"))
+        missing = dict(document["engine"], sampleAssetId="f" * 64)
         document["history"] = {"version": 1, "undo": [missing], "redo": []}
-        (self.folder / "project.json").write_text(json.dumps(document))
+        source = json.dumps(document)
+        (self.folder / "project.json").write_text(source)
         self.start()
         self.pair()
         response = self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "failed"))
-        self.assertEqual(response[1]["code"], "RESTORE_FAILED")
-        snapshot = self.request("GET", "/snapshot")[1]
-        self.assertEqual(snapshot["revision"], 1)
-        self.assertAlmostEqual(snapshot["outputGain"], 0.4, places=5)
-        self.assertTrue(snapshot["canUndo"])
+        self.assertEqual(response[1]["code"], "RECOVERY_REQUIRED")
+        self.assertEqual((self.folder / "project.json").read_text(), source)
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 1)
 
     def test_device_start_does_not_block_connection_server(self):
         self.stop()

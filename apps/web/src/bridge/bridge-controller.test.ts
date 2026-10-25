@@ -276,4 +276,62 @@ describe("웹 브리지 제어와 복구", () => {
     );
     expect(first.getSnapshot().pendingCommand).toBeNull();
   });
+
+  test("파일은 브리지에 보관한 뒤 일반 명령 ID로 한 번만 프로젝트에 적용한다", async () => {
+    const fixture = createFixture();
+    const assetId = "a".repeat(64);
+    const upload = vi.fn(
+      async ({ onProgress }: { onProgress: (value: number) => void }) => {
+        onProgress(100);
+        return { assetId, name: "sample.wav", byteLength: 100 };
+      },
+    );
+    const controller = createBridgeController({
+      remotes: fixture.remotes,
+      sessionStorage: fixture.storage,
+      createCommandId: () => "import-command",
+      sampleUploader: { upload },
+    });
+    const file = new File(["wave"], "sample.wav");
+    await controller.pair({ code: "12345678" });
+    await controller.uploadSample(file);
+    expect(upload).toHaveBeenCalledWith(
+      expect.objectContaining({ token: "a".repeat(64), file }),
+    );
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: {
+          protocolVersion: 2,
+          commandId: "import-command",
+          expectedRevision: 0,
+          operation: { type: "sample.useAsset", assetId },
+        },
+      }),
+    );
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+    expect(controller.getSnapshot().uploadProgress).toBeNull();
+  });
+
+  test("파일 전송 거절은 프로젝트 명령을 만들지 않고 이유를 표시한다", async () => {
+    const fixture = createFixture();
+    const controller = createBridgeController({
+      remotes: fixture.remotes,
+      sessionStorage: fixture.storage,
+      sampleUploader: {
+        upload: async () => {
+          throw new BridgeRequestError(
+            422,
+            "ASSET_INVALID",
+            "파일 체크섬이 일치하지 않습니다.",
+          );
+        },
+      },
+    });
+    await controller.pair({ code: "12345678" });
+    await controller.uploadSample(new File(["wave"], "sample.wav"));
+    expect(fixture.remotes.applyCommand).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().pendingCommand).toBeNull();
+    expect(controller.getSnapshot().status).toBe("connected");
+    expect(controller.getSnapshot().error).toContain("체크섬");
+  });
 });

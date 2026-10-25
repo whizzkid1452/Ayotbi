@@ -1,4 +1,5 @@
 #include "offline-render.h"
+#include "track-render-source.h"
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -88,7 +89,94 @@ std::unique_ptr<juce::AudioFormatReader> read(const juce::File &file) {
   return std::unique_ptr<juce::AudioFormatReader>(wav.createReaderFor(stream.release(), true));
 }
 
+class AlignedTwoTrackSource final : public ayotbi::OfflineSource {
+public:
+  explicit AlignedTwoTrackSource(bool muteSecond) : muteSecond(muteSecond) {
+    std::array<int, ayotbi::mixerTrackCount> latencies{};
+    latencies[0] = 3;
+    mixer.setLatencies(latencies);
+    settings[0].gain = 0.25f;
+    settings[1].gain = 0.5f;
+    settings[1].muted = muteSecond;
+  }
+  juce::int64 lengthFrames() const override { return 4800; }
+  int latencyFrames() const override { return mixer.latencyFrames(); }
+  juce::String renderNext(juce::AudioBuffer<float> &output, int frames) override {
+    for (int frame = 0; frame < frames; ++frame, ++cursor) {
+      ayotbi::StereoMixer::TrackFrame tracks{};
+      if (cursor == 0) tracks[1] = {0.4f, 0.4f};
+      if (cursor == 3) tracks[0] = {0.4f, 0.4f};
+      const auto mixed = mixer.processFrame(tracks, settings);
+      output.setSample(0, frame, mixed[0]);
+      output.setSample(1, frame, mixed[1]);
+    }
+    return {};
+  }
+private:
+  bool muteSecond;
+  int cursor = 0;
+  ayotbi::StereoMixer mixer;
+  ayotbi::StereoMixer::Settings settings;
+};
+
+void multiTrackTests(const juce::File &folder) {
+  for (bool muted : {false, true}) {
+    ayotbi::OfflineRenderInput input;
+    input.source = std::make_shared<AlignedTwoTrackSource>(muted);
+    auto master = std::make_unique<TestProcessor>(1, 0, 7);
+    ayotbi::OfflineRenderJob job(std::move(input), std::move(master));
+    require(job.prepare().isEmpty(), "prepare parallel tracks plus legacy master");
+    const auto file = folder.getChildFile(muted ? "tracks-muted.wav" : "tracks-pdc.wav");
+    const auto result = job.render(file);
+    require(result.succeeded && result.frames == 4800, "combined track/master latency does not extend musical length");
+    require(std::abs(result.peak - (muted ? 0.1 : 0.3)) < 1e-6, "two independent gains and mute reach WAV");
+    auto reader = read(file);
+    juce::AudioBuffer<float> first(2, 16);
+    reader->read(&first, 0, 16, 0, true, true);
+    require(std::abs(first.getSample(0, 0) - (muted ? 0.1 : 0.3)) < 1e-6, "parallel impulses align at WAV frame zero after aggregate compensation");
+    for (int frame = 1; frame < 16; ++frame)
+      require(std::abs(first.getSample(0, frame)) < 1e-7, "no misaligned second impulse");
+  }
+  for (bool muted : {false, true}) {
+    auto graph = std::make_unique<ayotbi::PreparedSequence>();
+    graph->document.enabled = true;
+    graph->document.tempoBpm = 120;
+    graph->document.clips = {{"one", "asset-one", 1, 0, 240}, {"two", "asset-two", 2, 960, 240}};
+    auto sample = std::make_shared<ayotbi::SequenceSample>();
+    sample->left = {0.4f}; sample->right = {0.2f};
+    graph->clips[0] = graph->clips[1] = sample;
+    require(ayotbi::prepareSequenceEvents(*graph), "prepare actual eight-bar graph");
+    auto rack = std::make_unique<ayotbi::TrackPluginRack>();
+    rack->prepare(48000, 256);
+    auto mix = [](int track, float gain, bool mute) {
+      auto *value = new juce::DynamicObject();
+      value->setProperty("type", "mixer.setTrack"); value->setProperty("trackIndex", track);
+      value->setProperty("gain", gain); value->setProperty("pan", 0);
+      value->setProperty("muted", mute); value->setProperty("solo", false);
+      return juce::var(value);
+    };
+    require(rack->edit(mix(1, 0.25f, false)).isEmpty(), "track one gain");
+    require(rack->edit(mix(2, 0.5f, muted)).isEmpty(), "track two independent gain/mute");
+    ayotbi::OfflineRenderInput input;
+    input.source = std::make_shared<ayotbi::TrackRenderSource>(std::move(graph), juce::AudioBuffer<float>(), std::move(rack));
+    ayotbi::OfflineRenderJob job(std::move(input), nullptr);
+    require(job.prepare().isEmpty(), "prepare actual graph/rack offline consumer");
+    const auto file = folder.getChildFile(muted ? "eight-bars-muted.wav" : "eight-bars.wav");
+    const auto result = job.render(file);
+    require(result.succeeded && result.frames == 768000, "120BPM eight bars are exactly sixteen seconds");
+    require(std::abs(result.peak - (muted ? 0.1 : 0.2)) < 1e-6, "actual graph/rack gain and mute reach WAV peak");
+    auto reader = read(file);
+    require(reader->lengthInSamples == 768000 && reader->bitsPerSample == 24, "eight-bar WAV length and precision");
+    juce::AudioBuffer<float> first(2, 1), second(2, 1);
+    reader->read(&first, 0, 1, 0, true, true);
+    reader->read(&second, 0, 1, 24000, true, true);
+    require(std::abs(first.getSample(0, 0) - 0.1) < 1e-6, "first track timeline placement");
+    require(std::abs(second.getSample(0, 0) - (muted ? 0 : 0.2)) < 1e-6, "second track independent placement and mute");
+  }
+}
+
 void tests(const juce::File &folder) {
+  multiTrackTests(folder);
   {
     auto input = signal();
     input.outputGain = 0.25f;

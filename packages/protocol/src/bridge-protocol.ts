@@ -1,3 +1,4 @@
+import { mixerOperationSchemas, mixerSnapshotSchema } from "./mixer-protocol";
 import { z } from "zod";
 import {
   sequenceOperations,
@@ -56,6 +57,8 @@ export const sampleEditsSchema = z
 export type SampleEdits = z.infer<typeof sampleEditsSchema>;
 
 export const commandOperationSchema = z.discriminatedUnion("type", [
+  ...mixerOperationSchemas,
+  z.strictObject({ type: z.literal("plugin.remove") }),
   ...sequenceOperations,
   z.strictObject({ type: z.literal("transport.play") }),
   z.strictObject({ type: z.literal("transport.stop") }),
@@ -146,6 +149,7 @@ export const bridgeSnapshotSchema = z.strictObject({
       parameters: z.array(pluginParameterSchema),
     })
     .nullable(),
+  mixer: mixerSnapshotSchema.optional(),
   preparingSample: z.boolean().optional(),
   sequence: sequenceSnapshotSchema.optional(),
   sequenceStep: z.number().int().min(0).max(127).optional(),
@@ -180,3 +184,5 @@ export type BridgeCommand = z.infer<typeof bridgeCommandSchema>;
 export type CommandOperation = z.infer<typeof commandOperationSchema>;
 export type BridgeSnapshot = z.infer<typeof bridgeSnapshotSchema>;
 export type CommandResult = z.infer<typeof commandResultSchema>;
+
+export type { MixerSnapshot, MixerTrack } from "./mixer-protocol";

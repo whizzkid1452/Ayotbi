@@ -1,4 +1,5 @@
 #pragma once
+#include "offline-source.h"
 #include <atomic>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -8,6 +9,7 @@
 namespace ayotbi {
 struct OfflineRenderInput {
   juce::AudioBuffer<float> samples;
+  std::shared_ptr<OfflineSource> source;
   std::optional<juce::PluginDescription> pluginDescription;
   juce::MemoryBlock pluginState;
   float outputGain = 1.0f;

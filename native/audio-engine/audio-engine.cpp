@@ -1,5 +1,7 @@
 #include "audio-engine.h"
+#include "../render/track-render-source.h"
 #include <cmath>
+#include "plugin-state-validation.h"
 #include <juce_cryptography/juce_cryptography.h>
 
 namespace ayotbi {
@@ -58,6 +60,8 @@ AudioEngine::AudioEngine() {
   formats.registerBasicFormats();
   juce::addDefaultFormatsToManager(pluginFormats);
   waveform = juce::Array<juce::var>();
+  for (auto &buffer : trackBuffers) buffer.setSize(2, blockSize);
+  mixedBuffer.setSize(2, blockSize);
 }
 
 AudioEngine::~AudioEngine() {
@@ -95,7 +99,7 @@ void AudioEngine::detachDevice() {
 }
 
 void AudioEngine::attachDevice() {
-  if (!devices.getCurrentAudioDevice())
+  if (mutationDepth > 0 || !devices.getCurrentAudioDevice())
     return;
   devices.addAudioCallback(&player);
   deviceAttached = true;
@@ -104,6 +108,9 @@ void AudioEngine::attachDevice() {
 void AudioEngine::prepareToPlay(int count, double rate) {
   blockSize = count;
   deviceRate = rate;
+  for (auto &buffer : trackBuffers) buffer.setSize(2, count);
+  mixedBuffer.setSize(2, count);
+  trackRack.prepare(rate, count);
   if (plugin)
     plugin->prepareToPlay(rate, count);
 }
@@ -263,6 +270,8 @@ juce::String AudioEngine::editSequence(const juce::var &operation) {
 }
 
 juce::String AudioEngine::loadPlugin(const juce::File &file) {
+  if (!plugin && trackRack.pluginCount() >= 4)
+    return juce::String::fromUTF8("플러그인은 트랙과 마스터를 합쳐 최대 4개까지 사용할 수 있습니다.");
   if (!file.isDirectory() || !file.hasFileExtension("vst3"))
     return juce::String::fromUTF8("VST3 번들을 선택해 주세요.");
   juce::OwnedArray<juce::PluginDescription> descriptions;
@@ -298,6 +307,57 @@ juce::String AudioEngine::loadPlugin(const juce::File &file) {
   return {};
 }
 
+juce::String AudioEngine::loadTrackPlugin(int track, const juce::File &file) {
+  detachDevice();
+  const auto error = trackRack.load(track, file, plugin ? 1 : 0);
+  attachDevice();
+  return error;
+}
+
+juce::String AudioEngine::editMixer(const juce::var &operation) {
+  DeviceMutation mutation(*this);
+  const auto previous = trackRack.persistentState();
+  auto error = trackRack.edit(operation);
+  if (error.isNotEmpty()) {
+    const auto rollback = trackRack.restore(previous, plugin ? 1 : 0);
+    if (rollback.isNotEmpty()) {
+      playing.store(false);
+      error += juce::String::fromUTF8(" 이전 믹서 복원도 실패해 재생을 중단했습니다.");
+    }
+  }
+  if (trackRack.error().isNotEmpty()) playing.store(false);
+  return error;
+}
+
+void AudioEngine::removeMasterPlugin() {
+  detachDevice();
+  editorWindow.reset();
+  if (plugin) plugin->removeListener(&listener);
+  plugin.reset();
+  pluginFile = juce::File();
+  bypassed.store(false);
+  pluginChanged.store(false);
+  attachDevice();
+}
+
+bool AudioEngine::consumePluginChange() {
+  changedTracks = trackRack.consumeChanges();
+  if (pluginChanged.exchange(false)) changedTracks |= 1u << 8;
+  if (changedTracks == 0) return false;
+  detachDevice();
+  if (!trackRack.refreshLatency()) playing.store(false);
+  attachDevice();
+  return true;
+}
+
+std::unique_ptr<TrackPluginRack> AudioEngine::captureTrackRackForRender(juce::String &error) {
+  auto rack = std::make_unique<TrackPluginRack>();
+  rack->prepare(48000, 256, true);
+  error = rack->restore(trackRack.persistentState(), plugin ? 1 : 0);
+  if (error.isNotEmpty()) return {};
+  return rack;
+}
+
 bool AudioEngine::setParameter(int index, float value) {
   if (!plugin || index < 0 || index >= plugin->getParameters().size())
     return false;
@@ -313,27 +373,33 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo &block) {
   block.clearActiveBufferRegion();
   if (sequenceReset.exchange(false)) {
     sequence.reset();
+    trackRack.reset();
     sequenceStep.store(0);
   }
   if (!playing.load() || !hasPlayableContent())
     return;
-  if (sequence.enabled()) {
+  for (int offset = 0; offset < block.numSamples; offset += blockSize) {
+    const auto frames = std::min(blockSize, block.numSamples - offset);
+    for (auto &buffer : trackBuffers) buffer.clear();
     SequenceRenderer::TrackFrame tracks;
-    for (int frame = 0; frame < block.numSamples; ++frame) {
-      sequence.renderNextFrame(tracks);
-      for (int channel = 0; channel < std::min(2, block.buffer->getNumChannels()); ++channel) {
-        float mixed = 0;
-        for (const auto &track : tracks) mixed += track[channel];
-        block.buffer->setSample(channel, block.startSample + frame, mixed);
+    for (int frame = 0; frame < frames; ++frame) {
+      if (sequence.enabled()) {
+        sequence.renderNextFrame(tracks);
+        for (int track = 0; track < mixerTrackCount; ++track)
+          for (int channel = 0; channel < 2; ++channel)
+            trackBuffers[track].setSample(channel, frame, tracks[track][channel]);
+      } else {
+        for (int channel = 0; channel < 2; ++channel)
+          trackBuffers[0].setSample(channel, frame, samples.getSample(channel, position));
+        position = (position + 1) % samples.getNumSamples();
       }
     }
-    sequenceStep.store(static_cast<int>(sequence.framePosition() * sequenceStepCount / sequence.loopLength()));
-  } else for (int frame = 0; frame < block.numSamples; ++frame) {
+    trackRack.process(trackBuffers, mixedBuffer, frames);
     for (int channel = 0; channel < std::min(2, block.buffer->getNumChannels()); ++channel)
-      block.buffer->setSample(channel, block.startSample + frame,
-                              samples.getSample(channel, position));
-    position = (position + 1) % samples.getNumSamples();
+      block.buffer->copyFrom(channel, block.startSample + offset, mixedBuffer, channel, 0, frames);
   }
+  if (sequence.enabled())
+    sequenceStep.store(static_cast<int>(sequence.framePosition() * sequenceStepCount / sequence.loopLength()));
   if (plugin && !bypassed.load()) {
     // AudioSourcePlayer의 블록은 시작 오프셋이 0인 스테레오 버퍼다.
     juce::MidiBuffer midi;
@@ -366,7 +432,8 @@ juce::var AudioEngine::snapshot() const {
                           {"bypassed", bypassed.load()},
                           {"parameters", parameters}});
   }
-  return object({{"sequence", serializeSequence(sequence.document())},
+  return object({{"mixer", trackRack.snapshot(plugin ? 1 : 0)},
+                 {"sequence", serializeSequence(sequence.document())},
                  {"sequenceStep", sequenceStep.load()},
                  {"playing", playing.load()},
                  {"outputGain", gain.load()},
@@ -379,18 +446,27 @@ juce::var AudioEngine::snapshot() const {
 
 OfflineRenderInput AudioEngine::captureOfflineRender() {
   OfflineRenderInput input;
-  input.samples.makeCopyOf(samples);
   input.outputGain = gain.load();
   input.bypassed = bypassed.load();
+  juce::String error;
+  std::unique_ptr<PreparedSequence> graph;
+  juce::AudioBuffer<float> preview;
+  if (sequence.enabled()) {
+    graph = prepareSequenceRenderGraph(error);
+    if (!graph) throw std::runtime_error(error.toStdString());
+  } else
+    preview.makeCopyOf(samples);
   if (plugin && !input.bypassed) {
     juce::PluginDescription description;
     plugin->fillInPluginDescription(description);
     input.pluginDescription = description;
-    // Share the processor lock with processBlock while checkpointing. Detaching
-    // the audio device would release/prepare the live effect and reset its tail.
     const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->getStateInformation(input.pluginState);
   }
+  // Capture all musical inputs before plugin construction can enter a nested message loop.
+  auto rack = captureTrackRackForRender(error);
+  if (!rack) throw std::runtime_error(error.toStdString());
+  input.source = std::make_shared<TrackRenderSource>(std::move(graph), std::move(preview), std::move(rack));
   return input;
 }
 
@@ -400,7 +476,8 @@ juce::var AudioEngine::persistentState() const {
     const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->getStateInformation(state);
   }
-  return object({{"sequence", serializeSequence(sequence.document())},
+  return object({{"mixer", trackRack.persistentState()},
+                 {"sequence", serializeSequence(sequence.document())},
                  {"samplePath", sampleFile.getFullPathName()},
                  {"sampleEdits", !originalSamples.empty() ? sampleEditsState(sampleEdits) : juce::var()},
                  {"pluginPath", pluginFile.getFullPathName()},
@@ -509,6 +586,12 @@ juce::String AudioEngine::restore(const juce::var &state) {
 }
 
 juce::String AudioEngine::restoreNonSampleState(const juce::var &state) {
+  DeviceMutation mutation(*this);
+  const auto targetPluginPath = state.getProperty("pluginPath", "").toString();
+  if (targetPluginPath.isNotEmpty() && !isValidPluginStateEncoding(state["pluginState"]))
+    return juce::String::fromUTF8("플러그인 저장 상태의 형식이나 4MB 한도를 확인해 주세요.");
+  const auto mixerError = trackRack.restore(state["mixer"], targetPluginPath.isEmpty() ? 0 : 1);
+  if (mixerError.isNotEmpty()) return mixerError;
   SequenceDocument restoredSequence;
   if (state.hasProperty("sequence") && !parseSequence(state["sequence"], restoredSequence))
     return juce::String::fromUTF8("저장한 패턴 형식이 잘못됐습니다.");
@@ -534,6 +617,8 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state) {
       error = pluginError;
   }
   if (plugin && pluginPath == pluginFile.getFullPathName()) {
+    if (!isValidPluginStateEncoding(state["pluginState"]))
+      return juce::String::fromUTF8("플러그인 저장 상태의 형식이나 4MB 한도를 확인해 주세요.");
     juce::MemoryBlock restored;
     if (!restored.fromBase64Encoding(state.getProperty("pluginState", "").toString()))
       return juce::String::fromUTF8("플러그인 상태를 읽지 못했습니다.");
@@ -572,6 +657,64 @@ void AudioEngine::openEditor() {
     }
   };
   editorWindow = std::make_unique<PluginWindow>(editor);
+}
+
+juce::var AudioEngine::verifyTrackPlugins(const juce::File &file) {
+  TrackPluginRack rack;
+  rack.prepare(48000, 256);
+  for (int track = 0; track < 4; ++track) {
+    const auto error = rack.load(track, file, 0);
+    if (error.isNotEmpty()) return object({{"ok", false}, {"error", error}, {"loaded", track}});
+  }
+  const auto before = rack.snapshot(0);
+  const auto checkpoint = rack.persistentState();
+  const auto fifthRejected = rack.load(4, file, 0).isNotEmpty() && rack.pluginCount() == 4;
+  const auto initial = static_cast<double>(before["tracks"][0]["plugin"]["parameters"][0]["value"]);
+  const auto next = initial < 0.5 ? 0.85 : 0.15;
+  const auto editError = rack.edit(object({{"type", "track.setPluginParameter"}, {"trackIndex", 0},
+                                           {"index", 0}, {"value", next}}));
+  const auto edited = rack.snapshot(0);
+  bool independent = editError.isEmpty() &&
+      std::abs(static_cast<double>(edited["tracks"][0]["plugin"]["parameters"][0]["value"]) - initial) > 0.01;
+  for (int track = 1; track < 4; ++track)
+    independent = independent && std::abs(static_cast<double>(edited["tracks"][track]["plugin"]["parameters"][0]["value"]) -
+        static_cast<double>(before["tracks"][track]["plugin"]["parameters"][0]["value"])) < 0.001;
+  std::array<juce::AudioBuffer<float>, mixerTrackCount> buffers;
+  for (auto &buffer : buffers) buffer.setSize(2, 256);
+  juce::AudioBuffer<float> output(2, 256);
+  double difference = 0, energy = 0;
+  bool finite = true;
+  for (int block = 0; block < 200; ++block) {
+    for (auto &buffer : buffers) buffer.clear();
+    for (int track = 0; track < 4; ++track)
+      for (int channel = 0; channel < 2; ++channel)
+        for (int frame = 0; frame < 256; ++frame)
+          buffers[track].setSample(channel, frame, 0.03f * std::sin(static_cast<float>(block * 256 + frame) * (0.024f + track * 0.013f)));
+    rack.process(buffers, output, 256);
+    for (int frame = 0; frame < 256; ++frame) {
+      float dry = 0;
+      for (int track = 0; track < 4; ++track)
+        dry += 0.03f * std::sin(static_cast<float>(block * 256 + frame) * (0.024f + track * 0.013f));
+      const auto sample = output.getSample(0, frame);
+      finite = finite && std::isfinite(sample);
+      difference += std::abs(sample - dry);
+      energy += std::abs(sample);
+    }
+  }
+  rack.edit(object({{"type", "track.setPluginBypass"}, {"trackIndex", 2}, {"bypassed", true}}));
+  const auto bypassed = static_cast<bool>(rack.snapshot(0)["tracks"][2]["plugin"]["bypassed"]);
+  rack.edit(object({{"type", "track.removePlugin"}, {"trackIndex", 3}}));
+  const auto removed = rack.pluginCount() == 3;
+  const auto restoreError = rack.restore(checkpoint, 0);
+  const auto restored = rack.snapshot(0);
+  const auto restoredValue = static_cast<double>(restored["tracks"][0]["plugin"]["parameters"][0]["value"]);
+  const bool restoredState = restoreError.isEmpty() && rack.pluginCount() == 4 && std::abs(restoredValue - initial) < 0.001;
+  return object({{"ok", fifthRejected && independent && finite && difference > 0.001 && energy > 0.001 && bypassed && removed && restoredState},
+                   {"instances", rack.pluginCount()}, {"plugin", before["tracks"][0]["plugin"]["name"]},
+                   {"fifthRejected", fifthRejected}, {"parameterIsolation", independent}, {"finiteOutput", finite},
+                   {"absoluteAudioDifference", difference}, {"outputAbsoluteEnergy", energy},
+                   {"bypass", bypassed}, {"remove", removed}, {"stateRestore", restoredState},
+                   {"latencyFrames", rack.latencyFrames()}});
 }
 
 juce::var AudioEngine::verifyPlugin(const juce::File &file) {

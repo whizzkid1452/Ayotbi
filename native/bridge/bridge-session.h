@@ -30,7 +30,7 @@ public:
 
 private:
   Reply applyCommand(const juce::var &command);
-  void chooseFile(bool isPlugin);
+  void chooseFile(bool isPlugin, int track = -1);
   void chooseExportFile();
   Reply startSampleEdit(const juce::var &command, const juce::var &previous);
   void finishSampleEdit(const juce::String &id, juce::int64 sourceRevision,

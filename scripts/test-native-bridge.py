@@ -433,6 +433,61 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 65536)
         self.assertEqual(self.request("GET", "/commands/past-65535")[1]["revision"], 65536)
 
+    def test_track_mixer_settings_undo_redo_and_reopen(self):
+        self.pair()
+        first = self.request("GET", "/snapshot")[1]["mixer"]
+        self.assertEqual(len(first["tracks"]), 8)
+        self.assertEqual(first["pluginCount"], 0)
+        operation = {"type": "mixer.setTrack", "trackIndex": 7, "gain": 0.4,
+                     "pan": -0.5, "muted": True, "solo": True}
+        self.assertEqual(self.request("POST", "/commands", self.command(0, operation, "mix-7"))[0], 200)
+        track = self.request("GET", "/snapshot")[1]["mixer"]["tracks"][7]
+        self.assertAlmostEqual(track["gain"], 0.4)
+        self.assertEqual((track["pan"], track["muted"], track["solo"]), (-0.5, True, True))
+        self.request("POST", "/commands", self.command(1, {"type": "project.undo"}, "undo-mix"))
+        self.assertEqual(self.request("GET", "/snapshot")[1]["mixer"]["tracks"][7], first["tracks"][7])
+        self.request("POST", "/commands", self.command(2, {"type": "project.redo"}, "redo-mix"))
+        self.stop()
+        self.start()
+        self.pair()
+        restored = self.request("GET", "/snapshot")[1]
+        self.assertEqual(restored["mixer"]["tracks"][7], track)
+        self.assertEqual(restored["revision"], 3)
+        document = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(len(document["engine"]["mixer"]["tracks"]), 8)
+        self.assertNotIn("pluginPath", json.dumps(restored["mixer"]))
+
+    def test_track_plugin_requests_validate_targets_and_never_accept_web_paths(self):
+        self.pair()
+        for operation in [
+            {"type": "mixer.setTrack", "trackIndex": 8, "gain": 1, "pan": 0, "muted": False, "solo": False},
+            {"type": "mixer.setTrack", "trackIndex": 0, "gain": 1, "pan": 2, "muted": False, "solo": False},
+            {"type": "track.choosePlugin", "trackIndex": 0, "path": "/private/arbitrary.vst3"},
+            {"type": "track.setPluginParameter", "trackIndex": 0, "index": -1, "value": 0.5},
+        ]:
+            self.assertEqual(self.request("POST", "/commands", self.command(0, operation))[0], 400)
+        missing = self.request("POST", "/commands", self.command(0, {
+            "type": "track.setPluginParameter", "trackIndex": 0, "index": 0, "value": 0.5,
+        }))
+        self.assertEqual(missing[1]["code"], "MIXER_EDIT_REJECTED")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+
+    def test_oversized_track_plugin_state_is_rejected_before_allocation(self):
+        self.pair()
+        self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}))
+        self.stop()
+        path = self.folder / "project.json"
+        document = json.loads(path.read_text())
+        document["engine"]["mixer"]["tracks"][0]["plugin"] = {
+            "pluginPath": "/Library/Audio/Plug-Ins/VST3/missing.vst3", "pluginState": "999999999999.", "bypassed": False,
+        }
+        source = json.dumps(document)
+        path.write_text(source)
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("POST", "/commands", self.command(1, {"type": "output.setGain", "value": 0.4}, "blocked"))[1]["code"], "RECOVERY_REQUIRED")
+        self.assertEqual(path.read_text(), source)
+
     def test_origin_session_and_pairing_are_independent(self):
         denied = self.request("GET", "/health", origin="https://untrusted.example")
         self.assertEqual(denied[0], 403)

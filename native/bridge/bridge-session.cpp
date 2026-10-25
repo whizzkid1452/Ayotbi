@@ -52,6 +52,7 @@ bool isValidCommand(const juce::var &command) {
     return false;
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  if (type.startsWith("mixer.") || type.startsWith("track.")) return validMixerOperation(operation);
   if (type == "sample.setEdits") {
     SampleEdits edits;
     return keys(operation, {"type", "edits"}) && readSampleEdits(operation["edits"], edits);
@@ -70,7 +71,7 @@ bool isValidCommand(const juce::var &command) {
     return keys(operation, {"type", "bypassed"}) && operation["bypassed"].isBool();
   return keys(operation, {"type"}) &&
          (type == "transport.play" || type == "transport.stop" || type == "sample.choose" ||
-          type == "plugin.choose" || type == "plugin.openEditor" || type == "project.undo" ||
+          type == "plugin.choose" || type == "plugin.openEditor" || type == "plugin.remove" || type == "project.undo" ||
           type == "project.redo" || type == "project.exportWav");
 }
 
@@ -408,7 +409,15 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
   if (type == "sample.setEdits")
     return startSampleEdit(command, previous);
-  if (type.startsWith("sequence.")) {
+  if (type == "track.choosePlugin") {
+    if (chooserOpen) return failure(409, "CHOOSER_OPEN", juce::String::fromUTF8("열린 파일 선택기를 먼저 완료해 주세요."));
+    chooseFile(true, static_cast<int>(operation["trackIndex"]));
+  } else if (type.startsWith("track.") || type.startsWith("mixer.")) {
+    const auto error = engine->editMixer(operation);
+    if (error.isNotEmpty()) return failure(409, "MIXER_EDIT_REJECTED", error);
+  } else if (type == "plugin.remove") {
+    engine->removeMasterPlugin();
+  } else if (type.startsWith("sequence.")) {
     const auto error = engine->editSequence(operation);
     if (error.isNotEmpty()) return failure(409, "SEQUENCE_EDIT_REJECTED", error);
   } else if (type == "transport.play") {
@@ -448,8 +457,6 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                      juce::String::fromUTF8("이미 열린 파일 선택기를 완료해 주세요."));
     chooseFile(type == "plugin.choose");
   } else if (type == "project.exportWav") {
-    if (engine->isSequenceEnabled())
-      return failure(409, "SEQUENCE_EXPORT_UNAVAILABLE", juce::String::fromUTF8("패턴 WAV 출력은 아직 지원하지 않습니다. 샘플 미리듣기로 전환해 샘플 하나를 저장해 주세요."));
     if (!engine->hasPlayableContent())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("먼저 WAV를 선택해 주세요."));
     if (chooserOpen || exportJob)
@@ -473,7 +480,9 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     history.didRedo(previous);
   }
   const auto editsDocument =
-      type.startsWith("sequence.") || type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass" || type == "sample.useAsset";
+      type.startsWith("sequence.") || type.startsWith("mixer.") ||
+      (type.startsWith("track.") && type != "track.choosePlugin" && type != "track.openPluginEditor") ||
+      type == "plugin.remove" || type == "output.setGain" || type == "plugin.setParameter" || type == "plugin.setBypass" || type == "sample.useAsset";
   if (editsDocument && juce::JSON::toString(previous, true) !=
                            juce::JSON::toString(engine->persistentState(), true))
     history.record(previous);
@@ -673,7 +682,7 @@ void BridgeSession::finishSampleEdit(const juce::String &id, juce::int64 sourceR
   commitNativeEdit(previous);
 }
 
-void BridgeSession::chooseFile(bool isPlugin) {
+void BridgeSession::chooseFile(bool isPlugin, int track) {
   chooserOpen = true;
   chooser = std::make_unique<juce::FileChooser>(
       isPlugin ? juce::String::fromUTF8("VST3 이펙트 선택")
@@ -683,14 +692,19 @@ void BridgeSession::chooseFile(bool isPlugin) {
   chooser->launchAsync(juce::FileBrowserComponent::openMode |
                            juce::FileBrowserComponent::canSelectFiles |
                            (isPlugin ? juce::FileBrowserComponent::canSelectDirectories : 0),
-                       [this, isPlugin](const juce::FileChooser &selected) {
+                       [this, isPlugin, track, expectedRevision = revision + 1](const juce::FileChooser &selected) {
                          chooserOpen = false;
                          const auto file = selected.getResult();
                          if (file == juce::File())
                            return;
+                         if (track >= 0 && (revision != expectedRevision || !storageWritable ||
+                             projectRestoring || pendingSampleEditId.isNotEmpty())) {
+                           lastError = juce::String::fromUTF8("파일을 고르는 동안 프로젝트가 바뀌었습니다. 트랙 상태를 확인한 뒤 다시 선택해 주세요.");
+                           return;
+                         }
                          const auto previous = engine->persistentState();
                          if (isPlugin)
-                           lastError = engine->loadPlugin(file);
+                           lastError = track >= 0 ? engine->loadTrackPlugin(track, file) : engine->loadPlugin(file);
                          else {
                            StoredAsset asset;
                            const auto imported = assets.importFile(file, asset);
@@ -705,7 +719,7 @@ void BridgeSession::chooseExportFile() {
   chooserOpen = true;
   exportStatus = object({{"status", "choosing"}});
   chooser = std::make_unique<juce::FileChooser>(
-      juce::String::fromUTF8("편집한 샘플을 WAV로 저장"),
+      juce::String::fromUTF8("만든 소리를 WAV로 저장"),
       juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
           .getChildFile("Ayotbi-export.wav"), "*.wav");
   chooser->launchAsync(juce::FileBrowserComponent::saveMode |

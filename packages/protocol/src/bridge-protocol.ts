@@ -1,4 +1,8 @@
 import { aiPlanSchema } from "./ai-plan";
+import {
+  branchOperationSchemas,
+  branchSnapshotSchema,
+} from "./branch-protocol";
 import { mixerOperationSchemas, mixerSnapshotSchema } from "./mixer-protocol";
 import { z } from "zod";
 import { sampleEditsSchema } from "./sample-edits";
@@ -25,6 +29,7 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
     type: z.literal("project.applyAiPlan"),
     plan: aiPlanSchema,
   }),
+  ...branchOperationSchemas,
   ...mixerOperationSchemas,
   z.strictObject({ type: z.literal("plugin.remove") }),
   ...sequenceOperations,
@@ -143,6 +148,7 @@ export const bridgeSnapshotSchema = z.strictObject({
   mixer: mixerSnapshotSchema.optional(),
   preparingSample: z.boolean().optional(),
   locks: intentLocksSchema.optional(),
+  branch: branchSnapshotSchema.nullable().optional(),
   sequence: sequenceSnapshotSchema.optional(),
   sequenceStep: z.number().int().min(0).max(127).optional(),
   projectFilesStatus: projectFilesStatusSchema.nullable().optional(),
@@ -180,3 +186,5 @@ export type BridgeSnapshot = z.infer<typeof bridgeSnapshotSchema>;
 export type CommandResult = z.infer<typeof commandResultSchema>;
 
 export type { MixerSnapshot, MixerTrack } from "./mixer-protocol";
+
+export type { BranchSnapshot } from "./branch-protocol";

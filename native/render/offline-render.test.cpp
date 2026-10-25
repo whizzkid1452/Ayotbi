@@ -6,6 +6,8 @@
 #include <limits>
 #include <stdexcept>
 
+void branchComparisonTests();
+
 namespace {
 void require(bool value, const char *message) {
   if (!value)
@@ -176,6 +178,7 @@ void multiTrackTests(const juce::File &folder) {
 }
 
 void tests(const juce::File &folder) {
+  branchComparisonTests();
   multiTrackTests(folder);
   {
     auto input = signal();

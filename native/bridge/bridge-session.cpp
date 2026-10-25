@@ -59,6 +59,7 @@ bool isValidCommand(const juce::var &command) {
     SampleEdits edits;
     return keys(operation, {"type", "edits"}) && readSampleEdits(operation["edits"], edits);
   }
+  if (type.startsWith("branch.")) return validBranchOperation(operation);
   if (type == "lock.set") return validIntentLockOperation(operation);
   if (type.startsWith("sequence.")) return validSequenceOperation(operation);
   if (type == "output.setGain")
@@ -108,6 +109,8 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
         storageWritable = false;
         lastError = juce::String::fromUTF8("편집 이력이 잘못됐습니다. 원본 저장 파일을 보존했습니다.");
       }
+      if (saved["projectId"].isString() && saved["projectId"].toString().isNotEmpty() && saved["projectId"].toString().length() <= 128)
+        projectId = saved["projectId"].toString();
       revision = static_cast<juce::int64>(saved["revision"]);
       if (saved["projectId"].isString() && saved["projectId"].toString().isNotEmpty() && saved["projectId"].toString().length() <= 128)
         projectId = saved["projectId"].toString();
@@ -167,6 +170,8 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
 
 BridgeSession::~BridgeSession() {
   alive->store(false);
+  engine->stopComparison();
+  branchComparison.reset();
   chooser.reset();
   if (exportJob)
     exportJob->cancel();
@@ -208,6 +213,9 @@ void BridgeSession::rotatePairing() {
 }
 
 void BridgeSession::revokeSession() {
+  engine->stopComparison();
+  branchPreview.clear();
+  if (branchComparison) branchComparison->cancel();
   assets.clearUploads();
   token.clear();
   sessionExpires = 0;
@@ -229,6 +237,7 @@ juce::var BridgeSession::snapshot() const {
   data->setProperty("canRedo", history.canRedo());
   data->setProperty("exportStatus", exportStatus);
   data->setProperty("preparingSample", projectRestoring || pendingSampleEditId.isNotEmpty());
+  data->setProperty("branch", branchComparison ? branchComparison->snapshot(engine->isComparing() ? branchPreview : juce::String()) : juce::var());
   data->setProperty("lastError",
                     projectRestoring ? juce::String::fromUTF8("프로젝트의 소리를 복원하고 있습니다. 잠시 기다려 주세요.") : deviceStarting
                         ? juce::String::fromUTF8("오디오 장치 연결 확인 중입니다. 응답이 없으면 "
@@ -246,6 +255,7 @@ juce::var BridgeSession::storedDocument() const {
   const auto assetId = samplePath.isEmpty() ? juce::String() : juce::File(samplePath).getFileNameWithoutExtension();
   state.getDynamicObject()->removeProperty("samplePath");
   return object({{"storageVersion", 2},
+                 {"projectId", projectId},
                  {"revision", revision},
                  {"projectId", projectId},
 {"sampleAssetId", assetId},
@@ -410,6 +420,7 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                    juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다."));
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  if (type.startsWith("branch.")) return applyBranchCommand(command);
   const IntentExecutionContext directContext{IntentEditSource::Direct, true, 1, type == "project.openPackage"};
   const auto permission = engine->checkIntentOperation(operation, directContext);
   if (permission != IntentGuardResult::Allowed)
@@ -952,6 +963,14 @@ bool BridgeSession::restoreCheckpoint(const juce::var &target, const juce::var &
 
 void BridgeSession::pollPluginChanges() {
   assets.removeExpiredUploads();
+  if (branchComparison) branchComparison->poll();
+  if (pendingBranchSelection.isNotEmpty()) {
+    const auto found = results.find(pendingBranchSelection);
+    if (found != results.end() && found->second["status"].toString() != "pending") {
+      if (found->second["status"].toString() == "applied" && branchComparison) branchComparison->selected();
+      pendingBranchSelection.clear();
+    }
+  }
   if (deviceStarting || projectRestoring)
     return;
   if (engine->consumePluginChange() && storageWritable) {

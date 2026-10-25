@@ -1,6 +1,7 @@
 #pragma once
 #include "../audio-engine/audio-engine.h"
 #include "project-history.h"
+#include "../branch-sampler/branch-comparison.h"
 #include "../assets/asset-store.h"
 #include <map>
 #include <vector>
@@ -39,6 +40,10 @@ public:
 
 private:
   Reply applyCommand(const juce::var &command);
+  Reply applyBranchCommand(const juce::var &command);
+  std::unique_ptr<BranchComparison> branchComparison;
+  juce::String branchPreview;
+  juce::String pendingBranchSelection;
   void chooseFile(bool isPlugin, int track = -1);
   void chooseExportFile();
   AudioEngine::AssetResolver sequenceResolver() const;
@@ -97,4 +102,5 @@ private:
 };
 Reply failure(int status, const juce::String &code, const juce::String &message);
 bool isValidCommand(const juce::var &command);
+bool validBranchOperation(const juce::var &operation);
 } // namespace ayotbi

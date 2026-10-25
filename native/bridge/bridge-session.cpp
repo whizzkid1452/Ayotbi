@@ -57,6 +57,7 @@ bool isValidCommand(const juce::var &command) {
     SampleEdits edits;
     return keys(operation, {"type", "edits"}) && readSampleEdits(operation["edits"], edits);
   }
+  if (type == "lock.set") return validIntentLockOperation(operation);
   if (type.startsWith("sequence.")) return validSequenceOperation(operation);
   if (type == "output.setGain")
     return keys(operation, {"type", "value"}) && normalized(operation["value"]);
@@ -405,6 +406,13 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                    juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다."));
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  const IntentExecutionContext directContext{IntentEditSource::Direct, true, 1, type == "project.openPackage"};
+  const auto permission = engine->checkIntentOperation(operation, directContext);
+  if (permission != IntentGuardResult::Allowed)
+    return failure(409, permission == IntentGuardResult::Locked ? "LOCKED" :
+                         permission == IntentGuardResult::TargetNotFound ? "TARGET_NOT_FOUND" :
+                         permission == IntentGuardResult::ExplicitActionRequired ? "EXPLICIT_ACTION_REQUIRED" : "UNKNOWN_EDIT_EFFECT",
+                   intentGuardMessage(permission));
   const auto previous = engine->persistentState();
   if ((projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy) && type == "transport.stop") {
     engine->setPlaying(false);
@@ -434,7 +442,10 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     return startSampleEdit(command, previous);
   if (type.startsWith("sequence."))
     return startSequenceEdit(command, previous);
-  if (type == "track.choosePlugin") {
+  if (type == "lock.set") {
+    const auto error = engine->setIntentLock(operation, directContext);
+    if (error.isNotEmpty()) return failure(409, "LOCK_CHANGE_REJECTED", error);
+  } else if (type == "track.choosePlugin") {
     if (chooserOpen) return failure(409, "CHOOSER_OPEN", juce::String::fromUTF8("열린 파일 선택기를 먼저 완료해 주세요."));
     chooseFile(true, static_cast<int>(operation["trackIndex"]));
   } else if (type.startsWith("track.") || type.startsWith("mixer.")) {
@@ -487,17 +498,27 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   } else if (type == "project.undo") {
     if (!history.canUndo())
       return failure(409, "UNDO_EMPTY", juce::String::fromUTF8("되돌릴 편집이 없습니다."));
-    if (engine->needsSamplePreparation(history.undoTarget()) || engine->needsSequencePreparation(history.undoTarget()))
-      return startCheckpointRestore(command, history.undoTarget(), previous, false);
-    if (!restoreCheckpoint(history.undoTarget(), previous))
+    auto target = history.undoTarget().clone();
+    const auto permission = checkIntentCheckpoint(previous, target);
+    if (permission != IntentGuardResult::Allowed)
+      return failure(409, "LOCKED", intentGuardMessage(permission));
+    target.getDynamicObject()->setProperty("locks", previous["locks"].clone());
+    if (engine->needsSamplePreparation(target) || engine->needsSequencePreparation(target))
+      return startCheckpointRestore(command, target, previous, false);
+    if (!restoreCheckpoint(target, previous))
       return failure(500, "RESTORE_FAILED", lastError);
     history.didUndo(previous);
   } else if (type == "project.redo") {
     if (!history.canRedo())
       return failure(409, "REDO_EMPTY", juce::String::fromUTF8("다시 실행할 편집이 없습니다."));
-    if (engine->needsSamplePreparation(history.redoTarget()) || engine->needsSequencePreparation(history.redoTarget()))
-      return startCheckpointRestore(command, history.redoTarget(), previous, true);
-    if (!restoreCheckpoint(history.redoTarget(), previous))
+    auto target = history.redoTarget().clone();
+    const auto permission = checkIntentCheckpoint(previous, target);
+    if (permission != IntentGuardResult::Allowed)
+      return failure(409, "LOCKED", intentGuardMessage(permission));
+    target.getDynamicObject()->setProperty("locks", previous["locks"].clone());
+    if (engine->needsSamplePreparation(target) || engine->needsSequencePreparation(target))
+      return startCheckpointRestore(command, target, previous, true);
+    if (!restoreCheckpoint(target, previous))
       return failure(500, "RESTORE_FAILED", lastError);
     history.didRedo(previous);
   }
@@ -600,6 +621,8 @@ void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 
   auto error = prepared->error;
   if (revision != sourceRevision)
     error = juce::String::fromUTF8("복원 중 프로젝트가 바뀌어 적용하지 않았습니다.");
+  if (error.isEmpty() && checkIntentCheckpoint(engine->persistentState(), target) != IntentGuardResult::Allowed)
+    error = juce::String::fromUTF8("복원 중 고정한 소리에 영향을 주는 변경을 발견해 적용하지 않았습니다.");
   if (error.isEmpty()) {
     error = engine->restorePreparedState(target, std::move(prepared->sample), std::move(prepared->sequence));
     if (error.isNotEmpty()) {
@@ -798,6 +821,11 @@ void BridgeSession::chooseFile(bool isPlugin, int track) {
                            lastError = juce::String::fromUTF8("파일을 고르는 동안 프로젝트가 바뀌었습니다. 트랙 상태를 확인한 뒤 다시 선택해 주세요.");
                            return;
                          }
+                         if (isPlugin) {
+                           const auto op = track >= 0 ? object({{"type", "track.choosePlugin"}, {"trackIndex", track}}) : object({{"type", "plugin.choose"}});
+                           const auto permission = engine->checkIntentOperation(op, {IntentEditSource::Direct, true, 1});
+                           if (permission != IntentGuardResult::Allowed) { lastError = intentGuardMessage(permission); return; }
+                         }
                          const auto previous = engine->persistentState();
                          if (isPlugin)
                            lastError = track >= 0 ? engine->loadTrackPlugin(track, file) : engine->loadPlugin(file);
@@ -922,7 +950,19 @@ void BridgeSession::pollPluginChanges() {
   assets.removeExpiredUploads();
   if (deviceStarting || projectRestoring)
     return;
-  if (engine->consumePluginChange() && storageWritable)
-    commitNativeEdit(lastPersistedState);
+  if (engine->consumePluginChange() && storageWritable) {
+    const auto permission = engine->checkIntentPluginChanges(engine->changedTrackMask());
+    if (permission == IntentGuardResult::Allowed)
+      commitNativeEdit(lastPersistedState);
+    else {
+      engine->setPlaying(false);
+      const auto error = engine->restore(lastPersistedState);
+      lastError = juce::String::fromUTF8("고정한 소리에 영향을 주는 외부 플러그인 변경을 감지해 재생을 멈추고 이전 상태로 복원했습니다.");
+      if (error.isNotEmpty()) {
+        storageWritable = false;
+        lastError = juce::String::fromUTF8("고정한 플러그인 상태 복원에 실패해 편집을 중단했습니다: ") + error;
+      }
+    }
+  }
 }
 } // namespace ayotbi

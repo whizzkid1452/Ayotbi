@@ -3,6 +3,11 @@ import { z } from "zod";
 import { sampleEditsSchema } from "./sample-edits";
 export { sampleEditsSchema, type SampleEdits } from "./sample-edits";
 import {
+  intentLockOperationSchema,
+  intentLocksSchema,
+} from "./intent-lock-protocol";
+export type { IntentLockTarget } from "./intent-lock-protocol";
+import {
   sequenceOperations,
   sequenceSnapshotSchema,
 } from "./sequence-protocol";
@@ -18,6 +23,7 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
   ...mixerOperationSchemas,
   z.strictObject({ type: z.literal("plugin.remove") }),
   ...sequenceOperations,
+  intentLockOperationSchema,
   z.strictObject({ type: z.literal("transport.play") }),
   z.strictObject({ type: z.literal("transport.stop") }),
   z.strictObject({ type: z.literal("output.setGain"), value: normalizedValue }),
@@ -131,6 +137,7 @@ export const bridgeSnapshotSchema = z.strictObject({
     .nullable(),
   mixer: mixerSnapshotSchema.optional(),
   preparingSample: z.boolean().optional(),
+  locks: intentLocksSchema.optional(),
   sequence: sequenceSnapshotSchema.optional(),
   sequenceStep: z.number().int().min(0).max(127).optional(),
   projectFilesStatus: projectFilesStatusSchema.nullable().optional(),

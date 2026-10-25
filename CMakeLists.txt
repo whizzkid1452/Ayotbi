@@ -34,6 +34,8 @@ target_sources(AyotbiBridge PRIVATE
   native/assets/asset-store.cpp
   native/sample-dsp/sample-edit-state.cpp
   native/sequencer/sequence-preparation.cpp
+  native/intent-locks/intent-lock-guard.cpp
+  native/intent-locks/intent-lock-protocol.cpp
   native/sequencer/sequence-document.cpp
   native/sequencer/sequence-renderer.cpp
   native/audio-engine/audio-engine.cpp
@@ -87,3 +89,5 @@ target_compile_definitions(AyotbiPackageTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_US
 target_link_libraries(AyotbiPackageTests PRIVATE
   juce::juce_audio_formats juce::juce_cryptography juce::juce_recommended_config_flags)
 add_test(NAME project-package COMMAND AyotbiPackageTests)
+add_executable(AyotbiIntentLockTests native/intent-locks/intent-lock-guard.cpp native/intent-locks/intent-lock-guard.test.cpp)
+add_test(NAME intent-locks COMMAND AyotbiIntentLockTests)

@@ -2,17 +2,25 @@ import { useState } from "react";
 import type {
   CommandOperation,
   SequenceSnapshot,
+  IntentLockTarget,
   SampleEdits,
 } from "@ayotbi/protocol";
+import {
+  IntentLockButton,
+  isIntentLocked,
+  isIntentTrackLocked,
+} from "./intent-lock-controls";
 
 export function PadSequencer({
   sequence,
+  locks = [],
   currentStep,
   currentAsset,
   disabled,
   onExecute,
 }: {
   sequence: SequenceSnapshot;
+  locks?: IntentLockTarget[];
   currentStep: number;
   currentAsset: { assetId: string; name: string; edits: SampleEdits } | null;
   disabled: boolean;
@@ -30,6 +38,15 @@ export function PadSequencer({
     (clip) => clip.clipId === selectedClip,
   );
 
+  const padProtected =
+    isIntentLocked(locks, { type: "pad", id: `pad-${selectedPad}` }) ||
+    isIntentLocked(locks, { type: "track", id: "sampler" });
+  const clipProtected =
+    !!existingClip &&
+    (isIntentLocked(locks, { type: "clip", id: existingClip.clipId }) ||
+      isIntentTrackLocked(locks, existingClip.trackIndex));
+  const destinationProtected = isIntentTrackLocked(locks, clipTrack);
+  const globalProtected = locks.length > 0;
   return (
     <section className="panel sequencer">
       <div className="section-title">
@@ -38,7 +55,7 @@ export function PadSequencer({
           <h2>패드와 8마디 패턴</h2>
         </div>
         <button
-          disabled={disabled}
+          disabled={disabled || globalProtected}
           className="subtle"
           aria-pressed={sequence.enabled}
           onClick={() =>
@@ -74,12 +91,12 @@ export function PadSequencer({
             max="300"
             step="0.01"
             required
-            disabled={disabled}
+            disabled={disabled || globalProtected}
             value={tempo || sequence.tempoBpm}
             onChange={(event) => setTempo(event.currentTarget.value)}
           />
         </label>
-        <button disabled={disabled} className="subtle">
+        <button disabled={disabled || globalProtected} className="subtle">
           템포 적용
         </button>
         <span>
@@ -107,7 +124,7 @@ export function PadSequencer({
       </div>
       <div className="plugin-actions">
         <button
-          disabled={disabled || !currentAsset}
+          disabled={disabled || padProtected || !currentAsset}
           className="subtle"
           onClick={() => {
             if (currentAsset)
@@ -122,7 +139,7 @@ export function PadSequencer({
           현재 편집 소리 → 패드 {selectedPad + 1}
         </button>
         <button
-          disabled={disabled || !pad?.assetId}
+          disabled={disabled || padProtected || !pad?.assetId}
           className="text-button"
           onClick={() =>
             onExecute({ type: "sequence.clearPad", padIndex: selectedPad })
@@ -130,6 +147,12 @@ export function PadSequencer({
         >
           패드 비우기
         </button>
+        <IntentLockButton
+          target={{ type: "pad", id: `pad-${selectedPad}` }}
+          locks={locks}
+          disabled={disabled}
+          onExecute={onExecute}
+        />
       </div>
       <nav className="bar-tabs" aria-label="편집할 마디">
         {Array.from({ length: 8 }, (_, index) => (
@@ -153,7 +176,7 @@ export function PadSequencer({
           return (
             <button
               key={step}
-              disabled={disabled || !pad?.assetId}
+              disabled={disabled || padProtected || !pad?.assetId}
               className={`${active ? "selected" : "subtle"} ${sequence.enabled && currentStep === step ? "playhead" : ""}`}
               aria-pressed={active}
               aria-label={`${step + 1}번 스텝`}
@@ -274,7 +297,12 @@ export function PadSequencer({
         </label>
         <button
           className="subtle"
-          disabled={disabled || (!existingClip && !currentAsset)}
+          disabled={
+            disabled ||
+            clipProtected ||
+            destinationProtected ||
+            (!existingClip && !currentAsset)
+          }
         >
           {existingClip ? "클립 이동·길이 적용" : "현재 편집 소리 클립 추가"}
         </button>
@@ -302,7 +330,7 @@ export function PadSequencer({
           <button
             type="button"
             className="text-button"
-            disabled={disabled}
+            disabled={disabled || clipProtected}
             onClick={() => {
               onExecute({
                 type: "sequence.removeClip",
@@ -313,6 +341,14 @@ export function PadSequencer({
           >
             클립 삭제
           </button>
+        )}
+        {existingClip && (
+          <IntentLockButton
+            target={{ type: "clip", id: existingClip.clipId }}
+            locks={locks}
+            disabled={disabled}
+            onExecute={onExecute}
+          />
         )}
         <button
           type="button"

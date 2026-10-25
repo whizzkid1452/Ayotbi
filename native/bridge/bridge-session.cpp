@@ -1,3 +1,4 @@
+#include "../plugin-host/host-events.h"
 #include "../ai-plan/ai-plan.h"
 #include "bridge-session.h"
 #include <cmath>
@@ -90,6 +91,7 @@ bool isValidCommand(const juce::var &command) {
 
 BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
     : origin(std::move(allowedOrigin)), directory(std::move(folder)), assets(directory) {
+  setPluginHostEventDirectory(directory);
   engine->setAssetResolver([this](const juce::String &id, juce::String &error) {
     StoredAsset asset;
     const auto found = assets.find(id, asset);
@@ -264,11 +266,11 @@ juce::var BridgeSession::snapshot() const {
   return state;
 }
 
-juce::var BridgeSession::storedDocument() const {
+juce::var BridgeSession::storedDocument(const juce::var &engineState) const {
   juce::Array<juce::var> commands;
   for (const auto &[id, result] : results)
     commands.add(object({{"body", commandBodies.at(id)}, {"result", result}}));
-  auto state = engine->persistentState();
+  auto state = engineState.isObject() ? engineState.clone() : engine->persistentState();
   const auto samplePath = state["samplePath"].toString();
   const auto assetId = samplePath.isEmpty() ? juce::String() : juce::File(samplePath).getFileNameWithoutExtension();
   state.getDynamicObject()->removeProperty("samplePath");
@@ -327,7 +329,7 @@ bool BridgeSession::restoreHistory(const juce::var &saved, bool legacy) {
 }
 
 bool BridgeSession::persist() {
-  if (!storageWritable || projectRestoring)
+  if (!storageWritable || projectRestoring || engine->hostFailed())
     return false;
   const auto failed = [this] {
     storageWritable = false;
@@ -345,10 +347,13 @@ bool BridgeSession::persist() {
     commandLedgerBytes += commandRecordBytes(body, result);
   }
   if (results.size() > maximumCommandRecords || commandLedgerBytes > maximumCommandLedgerBytes) return failed();
-  const auto serialized = juce::JSON::toString(storedDocument());
+  const auto nextState = engine->persistentState();
+  if (engine->hostFailed()) return false;
+  const auto serialized = juce::JSON::toString(storedDocument(nextState));
   if (serialized.getNumBytesAsUTF8() > static_cast<size_t>(maximumProjectDocumentBytes) || !withinJsonDepth(serialized)) return failed();
   const auto temporary = directory.getChildFile("project.pending.json");
   const auto target = directory.getChildFile("project.json");
+  if (engine->hostFailed()) return false;
   if (!temporary.replaceWithText(serialized))
     return failed();
   chmod(temporary.getFullPathName().toRawUTF8(), 0600);
@@ -357,6 +362,7 @@ bool BridgeSession::persist() {
     return failed();
   const auto synced = ::fsync(descriptor) == 0;
   ::close(descriptor);
+  if (engine->hostFailed()) { temporary.deleteFile(); return false; }
   if (!synced || std::rename(temporary.getFullPathName().toRawUTF8(),
                              target.getFullPathName().toRawUTF8()) != 0)
     return failed();
@@ -365,7 +371,7 @@ bool BridgeSession::persist() {
   const auto directorySynced = ::fsync(directoryDescriptor) == 0;
   ::close(directoryDescriptor);
   if (!directorySynced) return failed();
-  lastPersistedState = engine->persistentState();
+  lastPersistedState = nextState;
   return true;
 }
 
@@ -478,6 +484,13 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   const auto body = juce::JSON::toString(command, true);
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
+  if (engine->hostFailed() && type == "transport.stop") {
+    engine->setPlaying(false);
+    return {200, object({{"commandId", id}, {"status", "applied"}, {"revision", revision}})};
+  }
+  const auto permitsHostRepair = type == "transport.stop" || type == "plugin.remove" || type == "plugin.choose" || type == "track.removePlugin" || type == "track.choosePlugin" || type == "project.openPackage" || type == "project.undo" || type == "branch.cancel" || type == "branch.stopPreview";
+  if (engine->hostFailed() && !permitsHostRepair)
+    return failure(409, "PLUGIN_HOST_FAILED", juce::String::fromUTF8("플러그인 호스트가 응답하지 않습니다. 플러그인을 제거한 뒤 다시 선택해 주세요."));
   if (type.startsWith("branch.")) return applyBranchCommand(command);
   const IntentExecutionContext directContext{IntentEditSource::Direct, true, 1, type == "project.openPackage"};
   const auto permission = engine->checkIntentOperation(operation, directContext);
@@ -487,6 +500,8 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
                          permission == IntentGuardResult::ExplicitActionRequired ? "EXPLICIT_ACTION_REQUIRED" : "UNKNOWN_EDIT_EFFECT",
                    intentGuardMessage(permission));
   const auto previous = engine->persistentState();
+  if (engine->hostFailed() && !permitsHostRepair)
+    return failure(409, "PLUGIN_HOST_FAILED", juce::String::fromUTF8("플러그인 상태를 확인하지 못해 편집을 중단했습니다."));
   if ((projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy) && type == "transport.stop") {
     engine->setPlaying(false);
     auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
@@ -1036,6 +1051,7 @@ void BridgeSession::pollPluginChanges() {
   }
   if (deviceStarting || projectRestoring)
     return;
+  if (engine->hostFailed()) { engine->setPlaying(false); lastError = juce::String::fromUTF8("플러그인 호스트가 응답하지 않아 재생을 멈췄습니다. 기존 저장 상태는 보존했습니다: ") + engine->pluginHostError(); return; }
   if (engine->consumePluginChange() && storageWritable) {
     const auto permission = engine->checkIntentPluginChanges(engine->changedTrackMask());
     if (permission == IntentGuardResult::Allowed)

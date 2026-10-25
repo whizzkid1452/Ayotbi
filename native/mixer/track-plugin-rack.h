@@ -24,6 +24,7 @@ public:
   unsigned consumeChanges() { return changed.exchange(0); }
   bool refreshLatency();
   void reset() { mixer.reset(); }
+  void resetHostQueues();
   void process(std::array<juce::AudioBuffer<float>, mixerTrackCount> &tracks,
                juce::AudioBuffer<float> &output, int frames);
   int pluginCount() const;
@@ -31,7 +32,9 @@ public:
   double tailSeconds() const;
   bool hasActivePlugins() const;
   bool latenciesMatch() const;
-  juce::String error() const { return lastError; }
+  juce::String error() const { const auto fault = hostError(); return fault.isNotEmpty() ? fault : lastError; }
+  bool hostFailed() const noexcept;
+  juce::String hostError() const;
 
 private:
   struct Listener final : juce::AudioProcessorListener {
@@ -54,7 +57,6 @@ private:
   std::array<Slot, mixerTrackCount> slots;
   StereoMixer::Settings settings;
   StereoMixer mixer;
-  juce::AudioPluginFormatManager formats;
   std::atomic<unsigned> changed{0};
   juce::MidiBuffer midi;
   double sampleRate = 48000;

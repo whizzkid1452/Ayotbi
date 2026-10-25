@@ -31,6 +31,9 @@ target_sources(AyotbiBridge PRIVATE
   native/bridge/bridge-ai-plans.cpp
   native/ai-plan/ai-plan.cpp
   native/bridge/command-ledger.cpp
+  native/plugin-host/host-events.cpp native/plugin-host/hosted-plugin.cpp
+  native/plugin-host/host-ipc.cpp
+  native/plugin-host/worker-process.cpp
   native/bridge/bridge-project-files.cpp
   native/project-package/project-package.cpp
   native/bridge/branch-commands.cpp
@@ -50,7 +53,7 @@ target_sources(AyotbiBridge PRIVATE
   native/render/offline-render.cpp
   native/render/track-render-source.cpp)
 target_compile_definitions(AyotbiBridge PRIVATE
-  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=0
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
 target_link_libraries(AyotbiBridge PRIVATE
   juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography httplib::httplib AyotbiSampleDsp
@@ -65,12 +68,13 @@ add_test(NAME command-ledger COMMAND AyotbiCommandLedgerTests)
 
 juce_add_console_app(AyotbiRenderTests PRODUCT_NAME "Ayotbi Render Tests")
 target_sources(AyotbiRenderTests PRIVATE
+  native/plugin-host/host-events.cpp native/plugin-host/hosted-plugin.cpp native/plugin-host/host-ipc.cpp native/plugin-host/worker-process.cpp
   native/render/offline-render.cpp native/render/offline-render.test.cpp
   native/branch-sampler/branch-comparison.cpp native/branch-sampler/branch-comparison.test.cpp
   native/render/track-render-source.cpp native/mixer/stereo-mixer.cpp
   native/mixer/track-plugin-rack.cpp native/sequencer/sequence-renderer.cpp)
 target_compile_definitions(AyotbiRenderTests PRIVATE
-  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=0
   JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
 target_link_libraries(AyotbiRenderTests PRIVATE
   juce::juce_audio_formats juce::juce_audio_processors juce::juce_recommended_config_flags)
@@ -124,3 +128,11 @@ target_link_libraries(AyotbiHostIpcTests PRIVATE juce::juce_core juce::juce_reco
 target_compile_options(AyotbiHostIpcTests PRIVATE "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang,GNU>:-UNDEBUG>")
 add_test(NAME plugin-host-supervisor COMMAND AyotbiHostIpcTests "$<TARGET_FILE:AyotbiPluginWorker>")
 
+juce_add_console_app(AyotbiHostedPluginTests PRODUCT_NAME "Ayotbi Hosted Plugin Tests")
+target_sources(AyotbiHostedPluginTests PRIVATE native/plugin-host/hosted-plugin.test.cpp
+  native/plugin-host/host-events.cpp native/plugin-host/hosted-plugin.cpp native/plugin-host/host-ipc.cpp native/plugin-host/worker-process.cpp)
+target_compile_definitions(AyotbiHostedPluginTests PRIVATE AYOTBI_HOST_TESTS=1 JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(AyotbiHostedPluginTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_recommended_config_flags)
+target_compile_options(AyotbiHostedPluginTests PRIVATE "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang,GNU>:-UNDEBUG>")
+add_test(NAME plugin-host-audio COMMAND AyotbiHostedPluginTests)
+set_tests_properties(plugin-host-audio PROPERTIES ENVIRONMENT "AYOTBI_PLUGIN_WORKER_PATH=$<TARGET_FILE:AyotbiPluginWorker>")

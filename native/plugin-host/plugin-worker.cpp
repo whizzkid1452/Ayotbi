@@ -87,9 +87,12 @@ private:
     juce::Array<juce::var> parameters;
     for (int index = 0; index < plugin->getParameters().size(); ++index) {
       const auto *parameter = plugin->getParameters()[index]; const auto value = parameter->getValue();
+      const auto *hosted = dynamic_cast<const juce::HostedAudioProcessorParameter *>(parameter);
+      const auto parameterId = hosted ? hosted->getParameterID() : juce::String();
+      if (parameterId.length() > 512) return object({{"ok", false}, {"code", "INVALID_PARAMETER_ID"}});
       if (!std::isfinite(value) || value < 0 || value > 1) return object({{"ok", false}, {"code", "INVALID_PARAMETER"}});
       shared->current[index].store(value); shared->desired[index].store(value);
-      parameters.add(object({{"index", index}, {"name", parameter->getName(120)}, {"label", parameter->getLabel().substring(0, 80)},
+      parameters.add(object({{"index", index}, {"id", parameterId}, {"name", parameter->getName(120)}, {"label", parameter->getLabel().substring(0, 80)},
                               {"value", value}, {"defaultValue", parameter->getDefaultValue()}, {"steps", parameter->getNumSteps()}}));
     }
     shared->parameterCount.store(static_cast<std::uint32_t>(parameters.size()));
@@ -102,8 +105,7 @@ private:
   bool prepare(const juce::var &request) {
     if (!integer(request["blockSize"], 1, maximumFrames) || !integer(request["sampleRate"], 8000, 192000) || !request["offline"].isBool()) return false;
     const juce::ScopedLock lock(plugin->getCallbackLock());
-    // Offline scheduling remains in the proxy; use the same VST3 realtime DSP mode for audible parity.
-    const auto offline = false;
+    const auto offline = static_cast<bool>(request["offline"]);
     if (plugin->isNonRealtime() != offline) plugin->releaseResources();
     plugin->setNonRealtime(offline);
     // VST3 prepare owns its sample-rate cache. Pre-setting it can skip real setup.
@@ -120,25 +122,27 @@ private:
         description.version = "1"; description.pluginFormatName = "VST3"; description.fileOrIdentifier = "test://gain";
         description.numInputChannels = description.numOutputChannels = 2;
         return object({{"ok", true}, {"description", description.createXml()->toString()}, {"latency", 0}, {"tail", 0}, {"hasEditor", false},
-          {"parameters", juce::Array<juce::var>{object({{"index", 0}, {"name", "Gain"}, {"label", ""}, {"value", shared->current[0].load()}, {"defaultValue", 0.5}, {"steps", 2147483647}})}}});
+          {"parameters", juce::Array<juce::var>{object({{"index", 0}, {"id", "test-gain"}, {"name", "Gain"}, {"label", ""}, {"value", shared->current[0].load()}, {"defaultValue", 0.5}, {"steps", 2147483647}})}}});
       };
       if (type == "load") {
         shared->current[0].store(0.5f); shared->desired[0].store(0.5f); shared->parameterCount.store(1);
         audio = std::thread([this] {
-          std::uint32_t index = 0;
           while (!stopping.load()) {
+            if (shared->slots[cursor.load() % ringSize].state.load(std::memory_order_acquire) != 1) { std::this_thread::sleep_for(std::chrono::microseconds(50)); continue; }
+            const juce::ScopedLock lock(testAudioLock);
+            const auto index = cursor.load();
             auto &slot = shared->slots[index % ringSize];
-            if (slot.state.load(std::memory_order_acquire) != 1) { std::this_thread::sleep_for(std::chrono::microseconds(50)); continue; }
+            if (slot.state.load(std::memory_order_acquire) != 1) continue;
             if (mode == "test-audio-crash") ::_exit(79);
             if (mode == "test-audio-hang") { while (!stopping.load()) std::this_thread::sleep_for(std::chrono::milliseconds(50)); return; }
             if (mode == "test-audio-malformed") slot.frames = maximumFrames + 1;
             else for (int channel = 0; channel < 2; ++channel) for (std::uint32_t frame = 0; frame < slot.frames; ++frame) slot.channels[channel][frame] *= shared->current[0].load();
-            slot.state.store(2, std::memory_order_release); ++index;
+            slot.state.store(2, std::memory_order_release); cursor.store(index + 1);
           }
         });
         return meta();
       }
-      if (type == "prepare") { for (auto &slot : shared->slots) slot.state.store(0); return meta(); }
+      if (type == "prepare" || type == "reset") { const juce::ScopedLock lock(testAudioLock); for (auto &slot : shared->slots) slot.state.store(0); cursor.store(0); return meta(); }
       if (type == "getState") { const auto gain = shared->current[0].load(); juce::MemoryBlock state(&gain, sizeof(gain)); return object({{"ok", true}, {"state", state.toBase64Encoding()}}); }
       if (type == "setState") { juce::MemoryBlock state; if (!isValidPluginStateEncoding(request["state"]) || !state.fromBase64Encoding(request["state"].toString()) || state.getSize() != sizeof(float)) return rejected(); float gain; std::memcpy(&gain, state.getData(), sizeof(float)); shared->current[0].store(gain); return meta(); }
       if (type == "flush") { shared->current[0].store(shared->desired[0].load()); shared->dirty[0].store(0); return meta(); }
@@ -247,6 +251,7 @@ private:
   SharedAudio *shared = nullptr;
   std::atomic<bool> stopping{false};
   std::atomic<std::uint32_t> cursor{0};
+  juce::CriticalSection testAudioLock;
   std::thread reader, audio;
 };
 } // namespace

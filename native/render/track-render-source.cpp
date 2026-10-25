@@ -32,6 +32,7 @@ juce::String TrackRenderSource::renderNext(juce::AudioBuffer<float> &output, int
           tracks[0].setSample(channel, frame, preview.getSample(channel, static_cast<int>(cursor)));
     }
     rack->process(tracks, mixed, count);
+    if (rack->hostFailed()) return rack->hostError();
     if (!rack->latenciesMatch())
       return juce::String::fromUTF8("렌더 중 트랙 플러그인의 지연이 바뀌어 중단했습니다.");
     for (int channel = 0; channel < 2; ++channel)

@@ -1,3 +1,4 @@
+#include "../plugin-host/hosted-plugin.h"
 #include "audio-engine.h"
 #include "../render/track-render-source.h"
 #include <cmath>
@@ -27,7 +28,6 @@ juce::var samplePeaks(const juce::AudioBuffer<float> &buffer) {
 
 AudioEngine::AudioEngine() {
   formats.registerBasicFormats();
-  juce::addDefaultFormatsToManager(pluginFormats);
   waveform = juce::Array<juce::var>();
   for (auto &buffer : trackBuffers) buffer.setSize(2, blockSize);
   mixedBuffer.setSize(2, blockSize);
@@ -264,16 +264,9 @@ juce::String AudioEngine::loadPlugin(const juce::File &file) {
     return juce::String::fromUTF8("플러그인은 트랙과 마스터를 합쳐 최대 4개까지 사용할 수 있습니다.");
   if (!file.isDirectory() || !file.hasFileExtension("vst3"))
     return juce::String::fromUTF8("VST3 번들을 선택해 주세요.");
-  juce::OwnedArray<juce::PluginDescription> descriptions;
-  for (auto *format : pluginFormats.getFormats())
-    if (format->getName() == "VST3")
-      format->findAllTypesForFile(descriptions, file.getFullPathName());
-  if (descriptions.isEmpty())
-    return juce::String::fromUTF8("사용할 수 있는 VST3를 찾지 못했습니다.");
   juce::String error;
-  auto next = pluginFormats.createPluginInstance(*descriptions[0], deviceRate, blockSize, error);
-  if (!next)
-    return juce::String::fromUTF8("플러그인 로딩 실패: ") + error;
+  auto next = createHostedPlugin(file, deviceRate, blockSize, false, error);
+  if (!next) return juce::String::fromUTF8("별도 플러그인 호스트를 열지 못했습니다: ") + error;
   auto layout = next->getBusesLayout();
   if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty())
     return juce::String::fromUTF8("스테레오 오디오 이펙트가 필요합니다.");
@@ -349,12 +342,14 @@ std::unique_ptr<TrackPluginRack> AudioEngine::captureTrackRackForRender(juce::St
 }
 
 bool AudioEngine::setParameter(int index, float value) {
+  DeviceMutation mutation(*this);
   if (!plugin || index < 0 || index >= plugin->getParameters().size())
     return false;
   auto *parameter = plugin->getParameters()[index];
   parameter->beginChangeGesture();
   parameter->setValueNotifyingHost(value);
   parameter->endChangeGesture();
+  if (!flushHostedPlugin(plugin.get())) return false;
   pluginChanged.store(false);
   return true;
 }
@@ -404,9 +399,9 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo &block) {
   if (plugin && !bypassed.load()) {
     // AudioSourcePlayer의 블록은 시작 오프셋이 0인 스테레오 버퍼다.
     juce::MidiBuffer midi;
-    const juce::ScopedLock callbackLock(plugin->getCallbackLock());
     plugin->processBlock(*block.buffer, midi);
   }
+  if (hostFailed()) { playing.store(false); block.clearActiveBufferRegion(); return; }
   block.buffer->applyGain(block.startSample, block.numSamples, gain.load());
 }
 
@@ -433,7 +428,7 @@ juce::var AudioEngine::snapshot() const {
                           {"bypassed", bypassed.load()},
                           {"parameters", parameters}});
   }
-  return object({{"locks", serializeIntentLocks(intentLocks)}, {"mixer", trackRack.snapshot(plugin ? 1 : 0)},
+  return object({{"pluginHostError", pluginHostError()}, {"locks", serializeIntentLocks(intentLocks)}, {"mixer", trackRack.snapshot(plugin ? 1 : 0)},
                  {"sequence", serializeSequence(sequence.document())},
                  {"sequenceStep", sequenceStep.load()},
                  {"playing", playing.load()},
@@ -446,6 +441,7 @@ juce::var AudioEngine::snapshot() const {
 }
 
 OfflineRenderInput AudioEngine::captureOfflineRender(const juce::var &candidateSteps) {
+  if (hostFailed()) throw std::runtime_error("PLUGIN_HOST_FAILED");
   OfflineRenderInput input;
   input.outputGain = gain.load();
   input.bypassed = bypassed.load();
@@ -657,7 +653,7 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool seq
     pluginFile = juce::File();
     attachDevice();
   }
-  if (pluginPath.isNotEmpty() && pluginPath != pluginFile.getFullPathName()) {
+  if (pluginPath.isNotEmpty() && (pluginPath != pluginFile.getFullPathName() || hostedPluginFailed(plugin.get()))) {
     auto pluginError = loadPlugin(juce::File(pluginPath));
     if (pluginError.isNotEmpty())
       error = pluginError;
@@ -671,6 +667,7 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool seq
     detachDevice();
     plugin->setStateInformation(restored.getData(), static_cast<int>(restored.getSize()));
     attachDevice();
+    if (hostedPluginFailed(plugin.get())) return hostedPluginError(plugin.get());
   }
   gain.store(juce::jlimit(0.0f, 1.0f, static_cast<float>(state.getProperty("outputGain", 0.2))));
   bypassed.store(static_cast<bool>(state.getProperty("bypassed", false)));
@@ -687,6 +684,7 @@ juce::String AudioEngine::restoreNonSampleState(const juce::var &state, bool seq
 }
 
 void AudioEngine::openEditor() {
+  if (auto *hosted = dynamic_cast<HostedPlugin *>(plugin.get())) { hosted->openRemoteEditor(); return; }
   if (!plugin)
     return;
   if (editorWindow) {
@@ -715,7 +713,7 @@ void AudioEngine::openEditor() {
 
 juce::var AudioEngine::verifyTrackPlugins(const juce::File &file) {
   TrackPluginRack rack;
-  rack.prepare(48000, 256);
+  rack.prepare(48000, 256, true);
   for (int track = 0; track < 4; ++track) {
     const auto error = rack.load(track, file, 0);
     if (error.isNotEmpty()) return object({{"ok", false}, {"error", error}, {"loaded", track}});
@@ -777,6 +775,8 @@ juce::var AudioEngine::verifyPlugin(const juce::File &file) {
     return object({{"ok", false}, {"error", error}});
   if (plugin->getParameters().isEmpty())
     return object({{"ok", false}, {"error", juce::String::fromUTF8("공개 파라미터가 없습니다.")}});
+  plugin->setNonRealtime(true);
+  plugin->prepareToPlay(48000, 256);
   juce::MemoryBlock saved;
   plugin->getStateInformation(saved);
   const auto previous = plugin->getParameters()[0]->getValue();
@@ -825,3 +825,19 @@ juce::var AudioEngine::verifyPlugin(const juce::File &file) {
        {"parameterAudioDifference", parameterDifference}});
 }
 } // namespace ayotbi
+
+namespace ayotbi {
+void AudioEngine::setPlaying(bool value) {
+  if (!value) stopComparison();
+  if (playing.load() == value) return;
+  DeviceMutation mutation(*this);
+  if (plugin && !hostedPluginFailed(plugin.get())) plugin->reset();
+  trackRack.resetHostQueues();
+  if (!value) sequenceReset.store(true);
+  playing.store(value);
+}
+void AudioEngine::setBypassed(bool value) { DeviceMutation mutation(*this); if (plugin && bypassed.load() != value) plugin->reset(); bypassed.store(value); }
+void AudioEngine::closeEditor() { editorWindow.reset(); if (auto *hosted = dynamic_cast<HostedPlugin *>(plugin.get())) hosted->closeRemoteEditor(); }
+bool AudioEngine::hostFailed() const noexcept { return hostedPluginFailed(plugin.get()) || trackRack.hostFailed(); }
+juce::String AudioEngine::pluginHostError() const { const auto master = hostedPluginError(plugin.get()); return master.isNotEmpty() ? master : trackRack.hostError(); }
+}

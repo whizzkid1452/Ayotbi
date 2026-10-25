@@ -1,3 +1,4 @@
+#include "../plugin-host/hosted-plugin.h"
 #include "track-plugin-rack.h"
 #include "../audio-engine/plugin-state-validation.h"
 #include <cmath>
@@ -46,7 +47,7 @@ bool validMixerOperation(const juce::var &operation) {
          (type == "track.choosePlugin" || type == "track.openPluginEditor" || type == "track.removePlugin");
 }
 
-TrackPluginRack::TrackPluginRack() { juce::addDefaultFormatsToManager(formats); }
+TrackPluginRack::TrackPluginRack() = default;
 TrackPluginRack::~TrackPluginRack() {
   for (int track = 0; track < mixerTrackCount; ++track) remove(track);
 }
@@ -75,14 +76,7 @@ std::unique_ptr<juce::AudioPluginInstance> TrackPluginRack::create(const juce::F
     error = juce::String::fromUTF8("VST3 번들을 선택해 주세요.");
     return {};
   }
-  juce::OwnedArray<juce::PluginDescription> descriptions;
-  for (auto *format : formats.getFormats())
-    if (format->getName() == "VST3") format->findAllTypesForFile(descriptions, file.getFullPathName());
-  if (descriptions.isEmpty()) {
-    error = juce::String::fromUTF8("사용할 수 있는 VST3가 없습니다.");
-    return {};
-  }
-  auto plugin = formats.createPluginInstance(*descriptions[0], sampleRate, blockSize, error);
+  auto plugin = createHostedPlugin(file, sampleRate, blockSize, nonRealtime, error);
   if (!plugin) return {};
   auto layout = plugin->getBusesLayout();
   if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty()) {
@@ -152,6 +146,8 @@ juce::String TrackPluginRack::edit(const juce::var &operation) {
   } else {
     if (!slot.plugin) return juce::String::fromUTF8("이 트랙에 플러그인을 먼저 넣어 주세요.");
     if (type == "track.setPluginBypass") {
+      if (slot.bypassed != static_cast<bool>(operation["bypassed"])) slot.plugin->reset();
+      if (hostedPluginFailed(slot.plugin.get())) return hostedPluginError(slot.plugin.get());
       slot.bypassed = static_cast<bool>(operation["bypassed"]);
       refreshLatency();
     } else if (type == "track.setPluginParameter") {
@@ -161,6 +157,7 @@ juce::String TrackPluginRack::edit(const juce::var &operation) {
       parameter->beginChangeGesture();
       parameter->setValueNotifyingHost(static_cast<float>(operation["value"]));
       parameter->endChangeGesture();
+      if (!flushHostedPlugin(slot.plugin.get())) return hostedPluginError(slot.plugin.get());
       if (!refreshLatency()) return lastError;
     } else if (type == "track.openPluginEditor") openEditor(track);
   }
@@ -168,10 +165,15 @@ juce::String TrackPluginRack::edit(const juce::var &operation) {
   return {};
 }
 
-void TrackPluginRack::closeEditor(int track) { if (track >= 0 && track < mixerTrackCount) slots[track].editor.reset(); }
+void TrackPluginRack::closeEditor(int track) {
+  if (track < 0 || track >= mixerTrackCount) return;
+  slots[track].editor.reset();
+  if (auto *hosted = dynamic_cast<HostedPlugin *>(slots[track].plugin.get())) hosted->closeRemoteEditor();
+}
 void TrackPluginRack::openEditor(int track) {
   auto &slot = slots[track];
   if (!slot.plugin) return;
+  if (auto *hosted = dynamic_cast<HostedPlugin *>(slot.plugin.get())) { hosted->openRemoteEditor(); return; }
   if (slot.editor) { slot.editor->setVisible(true); slot.editor->toFront(true); return; }
   auto *editor = slot.plugin->createEditorAndMakeActive();
   if (!editor) editor = new juce::GenericAudioProcessorEditor(*slot.plugin);
@@ -214,8 +216,8 @@ void TrackPluginRack::process(std::array<juce::AudioBuffer<float>, mixerTrackCou
     if (slot.plugin && !slot.bypassed) {
       juce::AudioBuffer<float> view(tracks[track].getArrayOfWritePointers(), 2, 0, frames);
       midi.clear();
-      const juce::ScopedLock callbackLock(slot.plugin->getCallbackLock());
       slot.plugin->processBlock(view, midi);
+      if (hostedPluginFailed(slot.plugin.get())) { changed.fetch_or(1u << track); output.clear(0, frames); return; }
     }
   }
   latencyMask = latencyChanges();
@@ -330,11 +332,12 @@ juce::String TrackPluginRack::restore(const juce::var &state, int reservedMaster
       return juce::String::fromUTF8("플러그인 저장 값 또는 최대 4개 한도를 확인해 주세요.");
     paths[track] = juce::File(plugin["pluginPath"].toString());
     states[track].fromBase64Encoding(plugin["pluginState"].toString());
-    if (!slots[track].plugin || slots[track].file != paths[track]) {
+    if (!slots[track].plugin || slots[track].file != paths[track] || hostedPluginFailed(slots[track].plugin.get())) {
       juce::String error;
       replacements[track] = create(paths[track], error);
       if (!replacements[track]) return error;
       replacements[track]->setStateInformation(states[track].getData(), static_cast<int>(states[track].getSize()));
+      if (hostedPluginFailed(replacements[track].get())) return hostedPluginError(replacements[track].get());
       if (replacements[track]->getLatencySamples() > maximumCompensationFrames)
         return juce::String::fromUTF8("저장한 플러그인 지연이 지원 범위를 넘습니다.");
     }
@@ -344,6 +347,7 @@ juce::String TrackPluginRack::restore(const juce::var &state, int reservedMaster
     else {
       if (replacements[track]) assign(track, std::move(replacements[track]), paths[track]);
       else slots[track].plugin->setStateInformation(states[track].getData(), static_cast<int>(states[track].getSize()));
+      if (hostedPluginFailed(slots[track].plugin.get())) return hostedPluginError(slots[track].plugin.get());
       slots[track].bypassed = static_cast<bool>(state["tracks"][track]["plugin"]["bypassed"]);
     }
   }
@@ -353,3 +357,10 @@ juce::String TrackPluginRack::restore(const juce::var &state, int reservedMaster
   return {};
 }
 } // namespace ayotbi
+
+namespace ayotbi {
+bool TrackPluginRack::hostFailed() const noexcept { for (const auto &slot : slots) if (hostedPluginFailed(slot.plugin.get())) return true; return false; }
+juce::String TrackPluginRack::hostError() const { for (const auto &slot : slots) { const auto error = hostedPluginError(slot.plugin.get()); if (error.isNotEmpty()) return error; } return {}; }
+}
+
+namespace ayotbi { void TrackPluginRack::resetHostQueues() { for (auto &slot : slots) if (slot.plugin && !hostedPluginFailed(slot.plugin.get())) slot.plugin->reset(); } }

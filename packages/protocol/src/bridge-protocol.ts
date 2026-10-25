@@ -158,6 +158,7 @@ export const bridgeSnapshotSchema = z.strictObject({
   canUndo: z.boolean(),
   canRedo: z.boolean(),
   exportStatus: exportStatusSchema.nullable().optional(),
+  pluginHostError: z.string().optional(),
   audioDevice: z.string(),
   lastError: z.string(),
 });

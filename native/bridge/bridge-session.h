@@ -79,7 +79,7 @@ private:
   juce::String pendingSampleEditId;
   bool persist();
   void commitNativeEdit(const juce::var &previous);
-  juce::var storedDocument() const;
+  juce::var storedDocument(const juce::var &engineState = {}) const;
   juce::File directory;
   AssetStore assets;
   juce::String token;

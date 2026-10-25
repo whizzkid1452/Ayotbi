@@ -24,6 +24,7 @@ Reply BridgeSession::applyTrustedPlan(const juce::var &command, IntentEditSource
   const auto body = originalBody.isEmpty() ? juce::JSON::toString(command, true) : originalBody;
   if (deviceStarting || projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy || chooserOpen || exportJob)
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("실행 중인 준비나 파일 작업이 끝난 뒤 계획을 적용해 주세요."));
+  if (engine->hostFailed()) return failure(409, "PLUGIN_HOST_FAILED", juce::String::fromUTF8("플러그인 호스트를 복구한 뒤 계획을 적용해 주세요."));
   const auto plan = command["operation"]["plan"];
   if (plan["projectId"].toString() != projectId)
     return failure(409, "PROJECT_CONFLICT", juce::String::fromUTF8("다른 프로젝트에서 만든 계획입니다. 현재 프로젝트로 다시 요청해 주세요."));
@@ -41,6 +42,7 @@ Reply BridgeSession::applyTrustedPlan(const juce::var &command, IntentEditSource
       return failure(409, allowed == IntentGuardResult::Locked ? "LOCKED" : "AI_TARGET_REJECTED", intentGuardMessage(allowed));
   }
   work->previous = engine->persistentState();
+  if (engine->hostFailed()) return failure(409, "PLUGIN_HOST_FAILED", juce::String::fromUTF8("플러그인 상태를 확인하지 못해 계획을 중단했습니다."));
   work->sampleTarget = work->previous.clone();
   auto sequenceTarget = work->previous.clone();
   SequenceDocument nextSequence;
@@ -95,6 +97,10 @@ void BridgeSession::finishTrustedPlan(std::shared_ptr<AiPlanWork> work) {
   if (pendingSampleEditId != id) return;
   auto error = work->error;
   juce::String code = "AI_PLAN_FAILED";
+  if (engine->hostFailed()) {
+    error = juce::String::fromUTF8("플러그인 호스트가 중단돼 준비한 계획을 적용하지 않았습니다.");
+    code = "PLUGIN_HOST_FAILED";
+  }
   if (!storageWritable) {
     error = juce::String::fromUTF8("저장 실패로 계획을 적용하지 않았습니다. 마지막 저장 파일을 보존했습니다.");
     code = "RECOVERY_REQUIRED";

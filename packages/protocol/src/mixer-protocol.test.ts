@@ -11,7 +11,8 @@ const mix = {
   solo: true,
 };
 const command = (operation: unknown) => ({
-  protocolVersion: 2,
+  protocolVersion: 3,
+  projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   commandId: "mix-1",
   expectedRevision: 0,
   operation,

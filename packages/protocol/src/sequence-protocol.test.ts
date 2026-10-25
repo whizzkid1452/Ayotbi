@@ -4,6 +4,7 @@ import { sequenceSnapshotSchema } from "./sequence-protocol";
 
 const command = (operation: unknown) => ({
   protocolVersion: PROTOCOL_VERSION,
+  projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   commandId: "sequence-1",
   expectedRevision: 0,
   operation,

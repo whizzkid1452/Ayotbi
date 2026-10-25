@@ -2,10 +2,12 @@
 #include "../audio-engine/audio-engine.h"
 #include "project-history.h"
 #include "../branch-sampler/branch-comparison.h"
+#include "command-ledger.h"
 #include "../assets/asset-store.h"
 #include <map>
 #include <vector>
 #include <thread>
+#include <optional>
 #include "../project-package/project-package.h"
 
 namespace ayotbi {
@@ -44,6 +46,8 @@ private:
   std::unique_ptr<BranchComparison> branchComparison;
   juce::String branchPreview;
   juce::String pendingBranchSelection;
+  // 완료 기록 또는 거절 사유가 없을 때만 새 명령을 준비할 수 있다.
+  std::optional<Reply> checkCommandContext(const juce::var &command, const juce::String &originalBody = {});
   void chooseFile(bool isPlugin, int track = -1);
   void chooseExportFile();
   AudioEngine::AssetResolver sequenceResolver() const;
@@ -85,6 +89,7 @@ private:
   juce::String projectId = "bridge-" + juce::Uuid().toString();
   std::map<juce::String, juce::var> results;
   std::map<juce::String, juce::String> commandBodies;
+  size_t commandLedgerBytes = 0;
   ProjectHistory history;
   juce::var serializedHistory() const;
   bool restoreHistory(const juce::var &saved, bool legacy);

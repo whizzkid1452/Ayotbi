@@ -4,7 +4,15 @@ import { bridgeCommandSchema } from "@ayotbi/protocol";
 const STORAGE_KEY = "ayotbi.phase0.session.v1";
 const storedCommandSchema = z.union([
   bridgeCommandSchema,
-  bridgeCommandSchema.extend({ protocolVersion: z.literal(1) }),
+  // 과거 명령은 현재 operation 스키마로 변환하지 않고 조회할 원문을 보존한다.
+  z
+    .object({
+      protocolVersion: z.union([z.literal(1), z.literal(2)]),
+      commandId: z.string().min(1).max(128),
+      expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      operation: z.unknown(),
+    })
+    .passthrough(),
 ]);
 export type StoredBridgeCommand = z.infer<typeof storedCommandSchema>;
 const sessionSchema = z.object({
@@ -19,6 +27,14 @@ export type StoredBridgeSession = {
   pendingCommand: StoredBridgeCommand | null;
 };
 
+export class BridgeStorageError extends Error {
+  constructor() {
+    super(
+      "이 탭의 복구 정보를 읽거나 저장할 수 없습니다. 기존 정보를 보존하고 편집을 중단했습니다.",
+    );
+  }
+}
+
 export function createBridgeSessionStorage(
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
 ) {
@@ -29,11 +45,15 @@ export function createBridgeSessionStorage(
         if (!source) return { token: null, pendingCommand: null };
         return sessionSchema.parse(JSON.parse(source));
       } catch {
-        return { token: null, pendingCommand: null };
+        throw new BridgeStorageError();
       }
     },
     write(session: StoredBridgeSession) {
-      storage.setItem(STORAGE_KEY, JSON.stringify(session));
+      try {
+        storage.setItem(STORAGE_KEY, JSON.stringify(session));
+      } catch {
+        throw new BridgeStorageError();
+      }
     },
     clear() {
       storage.removeItem(STORAGE_KEY);

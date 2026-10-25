@@ -30,6 +30,7 @@ target_sources(AyotbiBridge PRIVATE
   native/bridge/bridge-session.cpp
   native/bridge/bridge-ai-plans.cpp
   native/ai-plan/ai-plan.cpp
+  native/bridge/command-ledger.cpp
   native/bridge/bridge-project-files.cpp
   native/project-package/project-package.cpp
   native/bridge/branch-commands.cpp
@@ -55,6 +56,12 @@ target_link_libraries(AyotbiBridge PRIVATE
   juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography httplib::httplib AyotbiSampleDsp
   juce::juce_recommended_config_flags)
 enable_testing()
+
+juce_add_console_app(AyotbiCommandLedgerTests PRODUCT_NAME "Ayotbi Command Ledger Tests")
+target_sources(AyotbiCommandLedgerTests PRIVATE native/bridge/command-ledger.cpp native/bridge/command-ledger.test.cpp)
+target_compile_definitions(AyotbiCommandLedgerTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(AyotbiCommandLedgerTests PRIVATE juce::juce_core juce::juce_recommended_config_flags)
+add_test(NAME command-ledger COMMAND AyotbiCommandLedgerTests)
 
 juce_add_console_app(AyotbiRenderTests PRODUCT_NAME "Ayotbi Render Tests")
 target_sources(AyotbiRenderTests PRIVATE

@@ -3,7 +3,8 @@ import { bridgeCommandSchema } from "./bridge-protocol";
 import { branchSnapshotSchema } from "./branch-protocol";
 
 const command = (operation: unknown) => ({
-  protocolVersion: 2,
+  protocolVersion: 3,
+  projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   commandId: "branch-request",
   expectedRevision: 7,
   operation,

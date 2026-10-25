@@ -19,22 +19,16 @@ Reply BridgeSession::applyTrustedPlan(const juce::var &command, IntentEditSource
     return failure(403, "INVALID_PLAN_SOURCE", juce::String::fromUTF8("허용된 계획 실행 경로가 아닙니다."));
   if (!isValidCommand(command) || command["operation"]["type"].toString() != "project.applyAiPlan")
     return failure(400, "INVALID_AI_PLAN", juce::String::fromUTF8("허용된 편집 계획이 필요합니다."));
+  if (const auto reply = checkCommandContext(command, originalBody)) return *reply;
   const auto id = command["commandId"].toString();
   const auto body = originalBody.isEmpty() ? juce::JSON::toString(command, true) : originalBody;
-  if (const auto found = results.find(id); found != results.end()) {
-    if (commandBodies[id] != body) return failure(409, "COMMAND_ID_REUSED", juce::String::fromUTF8("다른 내용에 같은 명령 ID를 사용할 수 없습니다."));
-    return {found->second["status"].toString() == "pending" ? 202 : 200, found->second};
-  }
   if (deviceStarting || projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy || chooserOpen || exportJob)
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("실행 중인 준비나 파일 작업이 끝난 뒤 계획을 적용해 주세요."));
-  if (!storageWritable) return failure(409, "RECOVERY_REQUIRED", juce::String::fromUTF8("원본 프로젝트를 복구한 뒤 편집해 주세요."));
   const auto plan = command["operation"]["plan"];
   if (plan["projectId"].toString() != projectId)
     return failure(409, "PROJECT_CONFLICT", juce::String::fromUTF8("다른 프로젝트에서 만든 계획입니다. 현재 프로젝트로 다시 요청해 주세요."));
   if (static_cast<juce::int64>(command["expectedRevision"]) != revision || static_cast<juce::int64>(plan["expectedRevision"]) != revision)
     return failure(409, "REVISION_CONFLICT", juce::String::fromUTF8("계획을 만든 뒤 프로젝트가 바뀌었습니다. 현재 상태로 다시 요청해 주세요."));
-  if (revision >= 9007199254740991LL || results.size() >= 65536)
-    return failure(409, "SESSION_LIMIT", juce::String::fromUTF8("프로젝트 명령 기록이나 리비전 한도에 도달했습니다."));
   auto work = std::make_shared<AiPlanWork>();
   work->command = command.clone(); work->body = body; work->source = source;
   work->sourceProjectId = projectId; work->sourceRevision = revision;
@@ -101,6 +95,10 @@ void BridgeSession::finishTrustedPlan(std::shared_ptr<AiPlanWork> work) {
   if (pendingSampleEditId != id) return;
   auto error = work->error;
   juce::String code = "AI_PLAN_FAILED";
+  if (!storageWritable) {
+    error = juce::String::fromUTF8("저장 실패로 계획을 적용하지 않았습니다. 마지막 저장 파일을 보존했습니다.");
+    code = "RECOVERY_REQUIRED";
+  }
   if (projectId != work->sourceProjectId || revision != work->sourceRevision) {
     error = juce::String::fromUTF8("계획 준비 중 프로젝트가 바뀌어 적용하지 않았습니다.");
     code = "REVISION_CONFLICT";

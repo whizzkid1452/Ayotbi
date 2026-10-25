@@ -10,7 +10,7 @@
 
 namespace ayotbi {
 namespace {
-constexpr int protocolVersion = 2;
+constexpr int protocolVersion = bridgeProtocolVersion;
 juce::String secret() {
   std::random_device random;
   juce::String value;
@@ -38,6 +38,14 @@ bool normalized(const juce::var &value) {
          std::isfinite(static_cast<double>(value)) && static_cast<double>(value) >= 0 &&
          static_cast<double>(value) <= 1;
 }
+bool supportedEngineFields(const juce::var &state, const juce::var &supported, bool checkpoint = false) {
+  const auto *fields = state.getDynamicObject();
+  if (!fields) return false;
+  for (const auto &entry : fields->getProperties())
+    if (!supported.hasProperty(entry.name) && !(checkpoint && entry.name == juce::Identifier("sampleAssetId"))) return false;
+  return state["pluginPath"].isString() && state["pluginState"].isString() &&
+         normalized(state["outputGain"]) && state["bypassed"].isBool();
+}
 } // namespace
 
 Reply failure(int status, const juce::String &code, const juce::String &message) {
@@ -45,11 +53,11 @@ Reply failure(int status, const juce::String &code, const juce::String &message)
 }
 
 bool isValidCommand(const juce::var &command) {
-  if (!keys(command, {"protocolVersion", "commandId", "expectedRevision", "operation"}) ||
+  if (!keys(command, {"protocolVersion", "projectId", "commandId", "expectedRevision", "operation"}) ||
       !integer(command["protocolVersion"], protocolVersion) ||
       static_cast<int>(command["protocolVersion"]) != protocolVersion || !command["commandId"].isString() ||
       command["commandId"].toString().isEmpty() || command["commandId"].toString().length() > 128 ||
-      !integer(command["expectedRevision"], 9007199254740991.0))
+      !validBridgeProjectId(command["projectId"]) || !integer(command["expectedRevision"], 9007199254740991.0))
     return false;
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
@@ -93,8 +101,18 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
   const auto file = directory.getChildFile("project.json");
   if (file.existsAsFile()) {
     juce::var saved;
-    const auto parsed = juce::JSON::parse(file.loadFileAsString(), saved);
-    if (parsed.failed() || !saved.isObject() || (static_cast<int>(saved["storageVersion"]) != 1 &&
+    juce::String text;
+    const auto bounded = file.getSize() > 0 && file.getSize() <= maximumProjectDocumentBytes;
+    if (bounded) text = file.loadFileAsString();
+    const auto parsed = bounded && withinJsonDepth(text) ? juce::JSON::parse(text, saved)
+        : juce::Result::fail("document limits");
+    const auto supportedState = engine->persistentState();
+    bool supportedFields = supportedEngineFields(saved["engine"], supportedState);
+    for (const auto &key : {"undo", "redo"})
+      if (const auto *entries = saved["history"][key].getArray())
+        for (const auto &checkpoint : *entries)
+          supportedFields = supportedFields && supportedEngineFields(checkpoint, supportedState, true);
+    if (parsed.failed() || !validStoredProjectEnvelope(saved) || !supportedFields || (static_cast<int>(saved["storageVersion"]) != 1 &&
          static_cast<int>(saved["storageVersion"]) != 2) ||
         !integer(saved["revision"], 9007199254740991.0) || !saved["engine"].isObject() ||
         (static_cast<int>(saved["storageVersion"]) == 2 &&
@@ -109,10 +127,8 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
         storageWritable = false;
         lastError = juce::String::fromUTF8("편집 이력이 잘못됐습니다. 원본 저장 파일을 보존했습니다.");
       }
-      if (saved["projectId"].isString() && saved["projectId"].toString().isNotEmpty() && saved["projectId"].toString().length() <= 128)
-        projectId = saved["projectId"].toString();
       revision = static_cast<juce::int64>(saved["revision"]);
-      if (saved["projectId"].isString() && saved["projectId"].toString().isNotEmpty() && saved["projectId"].toString().length() <= 128)
+      if (validBridgeProjectId(saved["projectId"]))
         projectId = saved["projectId"].toString();
       auto restoredState = saved["engine"].clone();
       juce::String restoreError;
@@ -155,6 +171,7 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
                                   {"code", "RENDER_INTERRUPTED"},
                                   {"message", juce::String::fromUTF8("변환 중 브리지가 종료돼 적용하지 않았습니다.")}});
           commandBodies[id] = entry["body"].toString();
+          commandLedgerBytes += commandRecordBytes(commandBodies[id], results[id]);
         }
     }
   }
@@ -238,6 +255,7 @@ juce::var BridgeSession::snapshot() const {
   data->setProperty("exportStatus", exportStatus);
   data->setProperty("preparingSample", projectRestoring || pendingSampleEditId.isNotEmpty());
   data->setProperty("branch", branchComparison ? branchComparison->snapshot(engine->isComparing() ? branchPreview : juce::String()) : juce::var());
+  data->setProperty("recoveryRequired", !storageWritable);
   data->setProperty("lastError",
                     projectRestoring ? juce::String::fromUTF8("프로젝트의 소리를 복원하고 있습니다. 잠시 기다려 주세요.") : deviceStarting
                         ? juce::String::fromUTF8("오디오 장치 연결 확인 중입니다. 응답이 없으면 "
@@ -257,7 +275,6 @@ juce::var BridgeSession::storedDocument() const {
   return object({{"storageVersion", 2},
                  {"projectId", projectId},
                  {"revision", revision},
-                 {"projectId", projectId},
 {"sampleAssetId", assetId},
                  {"engine", state},
                  {"history", serializedHistory()},
@@ -312,19 +329,42 @@ bool BridgeSession::restoreHistory(const juce::var &saved, bool legacy) {
 bool BridgeSession::persist() {
   if (!storageWritable || projectRestoring)
     return false;
+  const auto failed = [this] {
+    storageWritable = false;
+    engine->setPlaying(false);
+    engine->closeEditor();
+    for (int track = 0; track < sequenceTrackCount; ++track) engine->closeTrackEditor(track);
+    lastError = juce::String::fromUTF8("저장을 확인하지 못해 추가 편집을 중단했습니다. 마지막 저장 파일을 보존했습니다.");
+    return false;
+  };
+  commandLedgerBytes = 0;
+  for (const auto &[id, result] : results) {
+    const auto &body = commandBodies.at(id);
+    if (body.getNumBytesAsUTF8() > maximumCommandBodyBytes ||
+        juce::JSON::toString(result, true).getNumBytesAsUTF8() > maximumCommandResultBytes) return failed();
+    commandLedgerBytes += commandRecordBytes(body, result);
+  }
+  if (results.size() > maximumCommandRecords || commandLedgerBytes > maximumCommandLedgerBytes) return failed();
+  const auto serialized = juce::JSON::toString(storedDocument());
+  if (serialized.getNumBytesAsUTF8() > static_cast<size_t>(maximumProjectDocumentBytes) || !withinJsonDepth(serialized)) return failed();
   const auto temporary = directory.getChildFile("project.pending.json");
   const auto target = directory.getChildFile("project.json");
-  if (!temporary.replaceWithText(juce::JSON::toString(storedDocument())))
-    return false;
+  if (!temporary.replaceWithText(serialized))
+    return failed();
   chmod(temporary.getFullPathName().toRawUTF8(), 0600);
   const auto descriptor = ::open(temporary.getFullPathName().toRawUTF8(), O_RDONLY);
   if (descriptor < 0)
-    return false;
+    return failed();
   const auto synced = ::fsync(descriptor) == 0;
   ::close(descriptor);
   if (!synced || std::rename(temporary.getFullPathName().toRawUTF8(),
                              target.getFullPathName().toRawUTF8()) != 0)
-    return false;
+    return failed();
+  const auto directoryDescriptor = ::open(directory.getFullPathName().toRawUTF8(), O_RDONLY);
+  if (directoryDescriptor < 0) return failed();
+  const auto directorySynced = ::fsync(directoryDescriptor) == 0;
+  ::close(directoryDescriptor);
+  if (!directorySynced) return failed();
   lastPersistedState = engine->persistentState();
   return true;
 }
@@ -376,7 +416,8 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
     return {200, snapshot()};
   if (path == "/commands" && method == "POST") {
     juce::var input;
-    if (juce::JSON::parse(body, input).failed() || !isValidCommand(input))
+    if (body.getNumBytesAsUTF8() > maximumCommandBodyBytes || !withinJsonDepth(body) ||
+        juce::JSON::parse(body, input).failed() || !isValidCommand(input))
       return failure(400, "INVALID_COMMAND",
                      juce::String::fromUTF8("지원하는 명령 형식과 값이 필요합니다."));
     return applyCommand(input);
@@ -392,32 +433,49 @@ Reply BridgeSession::handle(const juce::String &method, const juce::String &path
   return failure(404, "NOT_FOUND", juce::String::fromUTF8("지원하지 않는 요청입니다."));
 }
 
-Reply BridgeSession::applyCommand(const juce::var &command) {
-  if (command["operation"]["type"].toString() == "project.applyAiPlan")
-    return applyTrustedPlan(command, IntentEditSource::Ai);
-  if (deviceStarting)
-    return failure(409, "DEVICE_CONNECTING",
-                   juce::String::fromUTF8("오디오 장치 연결이 끝난 뒤 편집해 주세요."));
-  if (!storageWritable && command["operation"]["type"].toString() != "project.openPackage")
-    return failure(409, "RECOVERY_REQUIRED",
-                   juce::String::fromUTF8("기존 저장 파일을 보존하고 복구한 뒤 편집해 주세요."));
+std::optional<Reply> BridgeSession::checkCommandContext(const juce::var &command, const juce::String &originalBody) {
+  if (command["projectId"].toString() != projectId)
+    return failure(409, "PROJECT_CONFLICT", juce::String::fromUTF8("다른 프로젝트의 명령입니다. 현재 프로젝트를 확인해 주세요."));
   const auto id = command["commandId"].toString();
-  const auto body = juce::JSON::toString(command, true);
+  const auto body = originalBody.isEmpty() ? juce::JSON::toString(command, true) : originalBody;
   if (const auto found = results.find(id); found != results.end()) {
     if (commandBodies[id] != body)
       return failure(409, "COMMAND_ID_REUSED",
                      juce::String::fromUTF8("다른 내용에 같은 명령 ID를 사용할 수 없습니다."));
-    return {200, found->second};
+    return Reply{200, found->second};
+  }
+  if (deviceStarting)
+    return failure(409, "DEVICE_CONNECTING", juce::String::fromUTF8("오디오 장치 연결이 끝난 뒤 편집해 주세요."));
+  const auto type = command["operation"]["type"].toString();
+  if (!storageWritable && type != "project.openPackage") {
+    if (type == "transport.stop") {
+      engine->setPlaying(false);
+      // 읽기 전용에서는 새 기록도 쓰지 않는다. 정지는 같은 소리를 다시 실행하지 않는다.
+      return Reply{200, object({{"commandId", id}, {"status", "applied"}, {"revision", revision}})};
+    }
+    return failure(409, "RECOVERY_REQUIRED", juce::String::fromUTF8("기존 저장 파일을 보존하고 복구한 뒤 편집해 주세요."));
   }
   if (static_cast<juce::int64>(command["expectedRevision"]) != revision)
     return failure(409, "REVISION_CONFLICT",
                    juce::String::fromUTF8("최신 상태를 확인한 뒤 다시 편집해 주세요."));
-  if (results.size() >= 65536)
+  if (results.size() >= maximumCommandRecords)
     return failure(409, "SESSION_LIMIT",
                    juce::String::fromUTF8("프로젝트 명령 기록 한도에 도달했습니다."));
+  if (body.getNumBytesAsUTF8() > maximumCommandBodyBytes ||
+      commandLedgerBytes + body.getNumBytesAsUTF8() + maximumCommandResultBytes > maximumCommandLedgerBytes)
+    return failure(409, "SESSION_BYTES_LIMIT", juce::String::fromUTF8("프로젝트 명령 기록의 용량 한도에 도달했습니다. 기존 결과는 계속 조회할 수 있습니다."));
   if (revision == 9007199254740991LL)
     return failure(409, "REVISION_EXHAUSTED",
                    juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다."));
+  return {};
+}
+
+Reply BridgeSession::applyCommand(const juce::var &command) {
+  if (const auto reply = checkCommandContext(command)) return *reply;
+  if (command["operation"]["type"].toString() == "project.applyAiPlan")
+    return applyTrustedPlan(command, IntentEditSource::Ai);
+  const auto id = command["commandId"].toString();
+  const auto body = juce::JSON::toString(command, true);
   const auto operation = command["operation"];
   const auto type = operation["type"].toString();
   if (type.startsWith("branch.")) return applyBranchCommand(command);
@@ -634,6 +692,8 @@ void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 
     return;
   pendingSampleEditId.clear();
   auto error = prepared->error;
+  if (!storageWritable)
+    error = juce::String::fromUTF8("저장 실패로 복원을 적용하지 않았습니다. 마지막 저장 파일을 보존했습니다.");
   if (revision != sourceRevision)
     error = juce::String::fromUTF8("복원 중 프로젝트가 바뀌어 적용하지 않았습니다.");
   if (error.isEmpty() && checkIntentCheckpoint(engine->persistentState(), target) != IntentGuardResult::Allowed)
@@ -722,6 +782,7 @@ void BridgeSession::finishSequenceEdit(const juce::String &id, juce::int64 sourc
   if (pendingSampleEditId != id) return;
   pendingSampleEditId.clear();
   auto error = prepared->error;
+  if (!storageWritable) error = juce::String::fromUTF8("저장 실패로 패턴을 적용하지 않았습니다. 마지막 저장 파일을 보존했습니다.");
   if (sourceRevision != revision) error = juce::String::fromUTF8("준비 중 프로젝트가 바뀌어 패턴 소리를 적용하지 않았습니다.");
   if (error.isEmpty()) {
     try { engine->applyPreparedSequence(std::move(prepared->sequence)); }
@@ -791,7 +852,8 @@ void BridgeSession::finishSampleEdit(const juce::String &id, juce::int64 sourceR
   if (pendingSampleEditId != id)
     return;
   pendingSampleEditId.clear();
-  if (sourceRevision != revision || !rendered.error.empty()) {
+  if (!storageWritable || sourceRevision != revision || !rendered.error.empty()) {
+    if (!storageWritable) rendered.error = "저장 실패로 변환 결과를 적용하지 않았습니다. 마지막 저장 파일을 보존했습니다.";
     const auto message = sourceRevision != revision
         ? juce::String::fromUTF8("변환 중 프로젝트가 바뀌어 결과를 적용하지 않았습니다.")
         : juce::String::fromUTF8(rendered.error.c_str());
@@ -826,14 +888,15 @@ void BridgeSession::chooseFile(bool isPlugin, int track) {
   chooser->launchAsync(juce::FileBrowserComponent::openMode |
                            juce::FileBrowserComponent::canSelectFiles |
                            (isPlugin ? juce::FileBrowserComponent::canSelectDirectories : 0),
-                       [this, isPlugin, track, expectedRevision = revision + 1](const juce::FileChooser &selected) {
+                       [this, active = alive, isPlugin, track, expectedRevision = revision + 1](const juce::FileChooser &selected) {
+                         if (!active->load()) return;
                          chooserOpen = false;
                          const auto file = selected.getResult();
                          if (file == juce::File())
                            return;
-                         if (track >= 0 && (revision != expectedRevision || !storageWritable ||
-                             projectRestoring || pendingSampleEditId.isNotEmpty())) {
-                           lastError = juce::String::fromUTF8("파일을 고르는 동안 프로젝트가 바뀌었습니다. 트랙 상태를 확인한 뒤 다시 선택해 주세요.");
+                         if (revision != expectedRevision || !storageWritable || packageBusy ||
+                             projectRestoring || pendingSampleEditId.isNotEmpty()) {
+                           lastError = juce::String::fromUTF8("파일을 고르는 동안 프로젝트가 바뀌었거나 저장을 확인하지 못했습니다. 상태를 확인한 뒤 다시 선택해 주세요.");
                            return;
                          }
                          if (isPlugin) {
@@ -877,7 +940,7 @@ void BridgeSession::chooseExportFile() {
       exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("파일 이름의 확장자를 .wav로 정해 다시 저장해 주세요.")}});
       return;
     }
-    if (projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy) {
+    if (!storageWritable || projectRestoring || pendingSampleEditId.isNotEmpty() || packageBusy) {
       exportStatus = object({{"status", "failed"}, {"message", juce::String::fromUTF8("샘플 준비가 끝난 뒤 다시 내보내 주세요.")}});
       return;
     }

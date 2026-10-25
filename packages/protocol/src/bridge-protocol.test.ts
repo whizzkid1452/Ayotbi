@@ -8,7 +8,8 @@ import {
 } from "./bridge-protocol";
 
 const command = {
-  protocolVersion: 2,
+  protocolVersion: 3,
+  projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   commandId: "gain-1",
   expectedRevision: 3,
   operation: { type: "output.setGain", value: 0.25 },
@@ -21,6 +22,10 @@ describe("브리지 편집 계약", () => {
 
   test.each([
     { protocolVersion: 1 },
+    { protocolVersion: 2 },
+    { projectId: undefined },
+    { projectId: "other-project" },
+    { projectId: "bridge-../private" },
     { expectedRevision: -1 },
     { expectedRevision: 1.1 },
     { expectedRevision: Number.MAX_SAFE_INTEGER + 1 },
@@ -48,8 +53,8 @@ describe("브리지 편집 계약", () => {
 
   test("웹 스냅샷에는 로컬 경로와 플러그인 바이너리를 노출하지 않는다", () => {
     const snapshot = {
-      protocolVersion: 2,
-      projectId: "phase0",
+      protocolVersion: 3,
+      projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       revision: 0,
       playing: false,
       outputGain: 0.2,

@@ -41,6 +41,7 @@ bool validBranchOperation(const juce::var &operation) {
 }
 
 Reply BridgeSession::applyBranchCommand(const juce::var &command) {
+  if (const auto reply = checkCommandContext(command)) return *reply;
   const auto operation = command["operation"];
   const auto type = operation["type"].toString(), commandId = command["commandId"].toString();
   if (branchComparison) branchComparison->poll();
@@ -112,6 +113,7 @@ Reply BridgeSession::applyBranchCommand(const juce::var &command) {
   const auto result = object({{"commandId", commandId}, {"status", "applied"}, {"revision", revision}});
   results[commandId] = result;
   commandBodies[commandId] = juce::JSON::toString(command, true);
+  commandLedgerBytes += commandRecordBytes(commandBodies[commandId], result);
   return {200, result};
 }
 } // namespace ayotbi

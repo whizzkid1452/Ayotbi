@@ -266,20 +266,26 @@ export function App({ controller }: { controller: BridgeController }) {
         <div className="transport">
           <button
             disabled={
-              snapshot?.playing
-                ? connectionDisabled
-                : disabled ||
-                  !!snapshot?.pluginHostError ||
-                  !hasPlaybackContent ||
-                  !snapshot?.audioDevice
+              disabled ||
+              !!snapshot?.playing ||
+              !!snapshot?.pluginHostError ||
+              !hasPlaybackContent ||
+              !snapshot?.audioDevice
             }
             onClick={() => {
-              void controller.execute({
-                type: snapshot?.playing ? "transport.stop" : "transport.play",
-              });
+              void controller.execute({ type: "transport.play" });
             }}
           >
-            {snapshot?.playing ? "■ 정지" : "▶ 재생"}
+            ▶ 재생
+          </button>
+          <button
+            disabled={!hasLease || !state.canStopPlayback || state.isStopping}
+            aria-busy={state.isStopping}
+            onClick={() => {
+              void controller.stopPlayback();
+            }}
+          >
+            ■ 정지
           </button>
           <span>소리는 PC 오디오 장치로 출력돼요.</span>
           <button
@@ -306,7 +312,7 @@ export function App({ controller }: { controller: BridgeController }) {
           {state.uploadProgress !== null
             ? `샘플 가져오는 중 · ${state.uploadProgress}%`
             : preparing
-              ? "소리 준비 중 · PC 브리지의 정지를 사용할 수 있어요."
+              ? "소리 준비 중 · 정지는 계속 사용할 수 있어요."
               : saving
                 ? "파일 저장 작업 중"
                 : connected
@@ -316,6 +322,11 @@ export function App({ controller }: { controller: BridgeController }) {
                   : "PC 연결을 기다리고 있어요."}
         </p>
       </div>
+      {state.stopMessage && (
+        <p className="notice" role="status">
+          {state.stopMessage}
+        </p>
+      )}
       {(state.error || snapshot?.lastError) && (
         <p className="notice" role="alert">
           {state.error || snapshot?.lastError}

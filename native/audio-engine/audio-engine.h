@@ -1,6 +1,8 @@
 #pragma once
 #include "../sample-dsp/sample-dsp.h"
 #include "../mixer/track-plugin-rack.h"
+#include "../sample-dsp/sample-edit-state.h"
+#include "../sequencer/sequence-preparation.h"
 #include <atomic>
 #include "../render/offline-render.h"
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -48,6 +50,12 @@ public:
   void setAssetResolver(AssetResolver resolver) { assetResolver = std::move(resolver); }
   juce::String editSequence(const juce::var &operation);
   std::unique_ptr<PreparedSequence> prepareSequenceRenderGraph(juce::String &error);
+  static std::unique_ptr<PreparedSequence> prepareSequenceState(const juce::var &state, AssetResolver resolver,
+    juce::String &error, const SequenceSampleCache &cache = {});
+  SequenceSampleCache sequenceCacheSnapshot() const;
+  bool needsSequencePreparation(const juce::var &state) const;
+  juce::var sequenceEditState(const juce::var &operation, juce::String &error) const;
+  void applyPreparedSequence(std::unique_ptr<PreparedSequence> graph);
   void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
   void releaseResources() override;
   void getNextAudioBlock(const juce::AudioSourceChannelInfo &block) override;
@@ -57,6 +65,8 @@ public:
   bool needsSamplePreparation(const juce::var &state) const;
   static PreparedSample prepareSampleState(const juce::var &state);
   juce::String restorePreparedState(const juce::var &state, PreparedSample prepared);
+  juce::String restorePreparedState(const juce::var &state, PreparedSample prepared,
+                                   std::unique_ptr<PreparedSequence> preparedSequence);
   bool setParameter(int index, float value);
   void openEditor();
   void setPlaying(bool value) {
@@ -97,7 +107,7 @@ private:
   };
   using DeviceMutation = ScopedBatchEdit;
   int mutationDepth = 0;
-  juce::String restoreNonSampleState(const juce::var &state);
+  juce::String restoreNonSampleState(const juce::var &state, bool sequencePrepared = false);
   void applyPreparedSample(PreparedSample prepared);
   void detachDevice();
   void attachDevice();

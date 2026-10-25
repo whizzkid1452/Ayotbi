@@ -120,7 +120,7 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
       } else
         restoredState.getDynamicObject()->setProperty("samplePath", "");
       if (restoreError.isEmpty()) {
-        if (engine->needsSamplePreparation(restoredState)) {
+        if (engine->needsSamplePreparation(restoredState) || engine->needsSequencePreparation(restoredState)) {
           projectRestoring = true;
           initialRestoreState = restoredState.clone();
         } else
@@ -156,7 +156,7 @@ BridgeSession::BridgeSession(juce::File folder, juce::String allowedOrigin)
   }
   rotatePairing();
   if (projectRestoring)
-    startInitialSampleRestore();
+    startInitialAudioRestore();
 }
 
 BridgeSession::~BridgeSession() {
@@ -181,8 +181,8 @@ void BridgeSession::startAudioDevice(const juce::String &outputDevice) {
       state->deviceStarting = false;
       if (error.isNotEmpty())
         state->lastError = error;
-      if (state->initialPreparedSample)
-        state->finishInitialSampleRestore();
+      if (state->initialPreparedAudio)
+        state->finishInitialAudioRestore();
     });
   }).detach();
 }
@@ -409,6 +409,8 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     return failure(409, "JOB_RUNNING", juce::String::fromUTF8("샘플 변환이 끝난 뒤 편집해 주세요."));
   if (type == "sample.setEdits")
     return startSampleEdit(command, previous);
+  if (type.startsWith("sequence."))
+    return startSequenceEdit(command, previous);
   if (type == "track.choosePlugin") {
     if (chooserOpen) return failure(409, "CHOOSER_OPEN", juce::String::fromUTF8("열린 파일 선택기를 먼저 완료해 주세요."));
     chooseFile(true, static_cast<int>(operation["trackIndex"]));
@@ -417,9 +419,6 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
     if (error.isNotEmpty()) return failure(409, "MIXER_EDIT_REJECTED", error);
   } else if (type == "plugin.remove") {
     engine->removeMasterPlugin();
-  } else if (type.startsWith("sequence.")) {
-    const auto error = engine->editSequence(operation);
-    if (error.isNotEmpty()) return failure(409, "SEQUENCE_EDIT_REJECTED", error);
   } else if (type == "transport.play") {
     if (!engine->hasPlayableContent())
       return failure(409, "SAMPLE_REQUIRED", juce::String::fromUTF8("재생할 샘플 또는 패턴을 먼저 준비해 주세요."));
@@ -465,7 +464,7 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   } else if (type == "project.undo") {
     if (!history.canUndo())
       return failure(409, "UNDO_EMPTY", juce::String::fromUTF8("되돌릴 편집이 없습니다."));
-    if (engine->needsSamplePreparation(history.undoTarget()))
+    if (engine->needsSamplePreparation(history.undoTarget()) || engine->needsSequencePreparation(history.undoTarget()))
       return startCheckpointRestore(command, history.undoTarget(), previous, false);
     if (!restoreCheckpoint(history.undoTarget(), previous))
       return failure(500, "RESTORE_FAILED", lastError);
@@ -473,7 +472,7 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   } else if (type == "project.redo") {
     if (!history.canRedo())
       return failure(409, "REDO_EMPTY", juce::String::fromUTF8("다시 실행할 편집이 없습니다."));
-    if (engine->needsSamplePreparation(history.redoTarget()))
+    if (engine->needsSamplePreparation(history.redoTarget()) || engine->needsSequencePreparation(history.redoTarget()))
       return startCheckpointRestore(command, history.redoTarget(), previous, true);
     if (!restoreCheckpoint(history.redoTarget(), previous))
       return failure(500, "RESTORE_FAILED", lastError);
@@ -499,29 +498,31 @@ Reply BridgeSession::applyCommand(const juce::var &command) {
   return {200, result};
 }
 
-void BridgeSession::startInitialSampleRestore() {
-  std::thread([target = initialRestoreState.clone(), active = alive, state = this]() mutable {
-    auto prepared = std::make_shared<PreparedSample>();
+void BridgeSession::startInitialAudioRestore() {
+  std::thread([target = initialRestoreState.clone(), resolver = sequenceResolver(), cache = engine->sequenceCacheSnapshot(), active = alive, state = this]() mutable {
+    auto prepared = std::make_shared<PreparedProjectAudio>();
     try {
-      *prepared = AudioEngine::prepareSampleState(target);
+      prepared->sample = AudioEngine::prepareSampleState(target);
+      prepared->error = prepared->sample.error;
+      if (prepared->error.isEmpty()) prepared->sequence = AudioEngine::prepareSequenceState(target, resolver, prepared->error, cache);
     } catch (const std::exception &) {
       prepared->error = juce::String::fromUTF8("프로젝트 소리를 복원할 처리 자원이 부족합니다.");
     }
     juce::MessageManager::callAsync([active, state, prepared] {
       if (!active->load())
         return;
-      state->initialPreparedSample = prepared;
+      state->initialPreparedAudio = prepared;
       if (!state->deviceStarting)
-        state->finishInitialSampleRestore();
+        state->finishInitialAudioRestore();
     });
   }).detach();
 }
 
-void BridgeSession::finishInitialSampleRestore() {
-  auto error = initialPreparedSample->error;
+void BridgeSession::finishInitialAudioRestore() {
+  auto error = initialPreparedAudio->error;
   if (error.isEmpty())
-    error = engine->restorePreparedState(initialRestoreState, std::move(*initialPreparedSample));
-  initialPreparedSample.reset();
+    error = engine->restorePreparedState(initialRestoreState, std::move(initialPreparedAudio->sample), std::move(initialPreparedAudio->sequence));
+  initialPreparedAudio.reset();
   initialRestoreState = juce::var();
   projectRestoring = false;
   if (error.isNotEmpty()) {
@@ -550,10 +551,12 @@ Reply BridgeSession::startCheckpointRestore(const juce::var &command, const juce
   }
   pendingSampleEditId = id;
   std::thread([target = checkpoint.clone(), previous, id, sourceRevision = revision, redo,
-               active = alive, state = this]() mutable {
-    auto prepared = std::make_shared<PreparedSample>();
+               resolver = sequenceResolver(), cache = engine->sequenceCacheSnapshot(), active = alive, state = this]() mutable {
+    auto prepared = std::make_shared<PreparedProjectAudio>();
     try {
-      *prepared = AudioEngine::prepareSampleState(target);
+      prepared->sample = AudioEngine::prepareSampleState(target);
+      prepared->error = prepared->sample.error;
+      if (prepared->error.isEmpty()) prepared->sequence = AudioEngine::prepareSequenceState(target, resolver, prepared->error, cache);
     } catch (const std::exception &) {
       prepared->error = juce::String::fromUTF8("편집을 복원할 처리 자원이 부족합니다.");
     }
@@ -567,7 +570,7 @@ Reply BridgeSession::startCheckpointRestore(const juce::var &command, const juce
 
 void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 sourceRevision,
                                            const juce::var &target, const juce::var &previous,
-                                           bool redo, std::shared_ptr<PreparedSample> prepared) {
+                                           bool redo, std::shared_ptr<PreparedProjectAudio> prepared) {
   if (pendingSampleEditId != id)
     return;
   pendingSampleEditId.clear();
@@ -575,7 +578,7 @@ void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 
   if (revision != sourceRevision)
     error = juce::String::fromUTF8("복원 중 프로젝트가 바뀌어 적용하지 않았습니다.");
   if (error.isEmpty()) {
-    error = engine->restorePreparedState(target, std::move(*prepared));
+    error = engine->restorePreparedState(target, std::move(prepared->sample), std::move(prepared->sequence));
     if (error.isNotEmpty()) {
       // The sample is committed only after plugin restore succeeds; rollback cannot need DSP here.
       const auto rollbackError = engine->restore(previous);
@@ -602,6 +605,76 @@ void BridgeSession::finishCheckpointRestore(const juce::String &id, juce::int64 
   lastError.clear();
   if (!persist())
     lastError = juce::String::fromUTF8("복원은 적용했지만 저장에 실패했습니다.");
+}
+
+AudioEngine::AssetResolver BridgeSession::sequenceResolver() const {
+  return [blobs = directory.getChildFile("blobs")](const juce::String &id, juce::String &error) {
+    if (id.length() != 64 || !id.containsOnly("0123456789abcdef")) {
+      error = juce::String::fromUTF8("올바른 프로젝트 원본 식별자가 필요합니다.");
+      return juce::File();
+    }
+    return blobs.getChildFile(id + ".wav");
+  };
+}
+
+Reply BridgeSession::startSequenceEdit(const juce::var &command, const juce::var &previous) {
+  juce::String error;
+  const auto target = engine->sequenceEditState(command["operation"], error);
+  if (error.isNotEmpty()) return failure(409, "SEQUENCE_EDIT_REJECTED", error);
+  const auto id = command["commandId"].toString();
+  if (juce::JSON::toString(target["sequence"], true) == juce::JSON::toString(previous["sequence"], true)) {
+    const auto result = object({{"commandId", id}, {"status", "applied"}, {"revision", revision}});
+    results[id] = result;
+    commandBodies[id] = juce::JSON::toString(command, true);
+    if (!persist()) {
+      results.erase(id);
+      commandBodies.erase(id);
+      return failure(507, "SAVE_FAILED", juce::String::fromUTF8("패턴 완료 기록을 저장하지 못했습니다."));
+    }
+    return {200, result};
+  }
+  auto result = object({{"commandId", id}, {"status", "pending"}, {"revision", revision}});
+  results[id] = result;
+  commandBodies[id] = juce::JSON::toString(command, true);
+  if (!persist()) {
+    results.erase(id); commandBodies.erase(id);
+    return failure(507, "SAVE_FAILED", juce::String::fromUTF8("패턴 준비 기록을 저장하지 못해 시작하지 않았습니다."));
+  }
+  pendingSampleEditId = id;
+  std::thread([target, previous, id, sourceRevision = revision, resolver = sequenceResolver(),
+               cache = engine->sequenceCacheSnapshot(), active = alive, state = this] {
+    auto prepared = std::make_shared<PreparedProjectAudio>();
+    try {
+      prepared->sequence = AudioEngine::prepareSequenceState(target, resolver, prepared->error, cache);
+    } catch (const std::exception &) {
+      prepared->error = juce::String::fromUTF8("패턴 소리를 준비할 처리 자원이 부족합니다.");
+    }
+    juce::MessageManager::callAsync([active, state, id, sourceRevision, previous, prepared] {
+      if (active->load()) state->finishSequenceEdit(id, sourceRevision, previous, prepared);
+    });
+  }).detach();
+  return {202, result};
+}
+
+void BridgeSession::finishSequenceEdit(const juce::String &id, juce::int64 sourceRevision,
+  const juce::var &previous, std::shared_ptr<PreparedProjectAudio> prepared) {
+  if (pendingSampleEditId != id) return;
+  pendingSampleEditId.clear();
+  auto error = prepared->error;
+  if (sourceRevision != revision) error = juce::String::fromUTF8("준비 중 프로젝트가 바뀌어 패턴 소리를 적용하지 않았습니다.");
+  if (error.isEmpty()) {
+    try { engine->applyPreparedSequence(std::move(prepared->sequence)); }
+    catch (const std::exception &) { error = juce::String::fromUTF8("패턴 소리를 적용할 메모리가 부족해 이전 상태를 유지했습니다."); }
+  }
+  if (error.isNotEmpty()) {
+    lastError = error;
+    results[id] = object({{"commandId", id}, {"status", "failed"}, {"revision", revision},
+      {"code", "SEQUENCE_RENDER_FAILED"}, {"message", error}});
+    persist(); return;
+  }
+  results[id] = object({{"commandId", id}, {"status", "applied"}, {"revision", revision + 1}});
+  lastError.clear();
+  commitNativeEdit(previous);
 }
 
 Reply BridgeSession::startSampleEdit(const juce::var &command, const juce::var &previous) {
@@ -789,10 +862,10 @@ void BridgeSession::commitNativeEdit(const juce::var &previous) {
       juce::JSON::toString(engine->persistentState(), true))
     return;
   if (revision == 9007199254740991LL) {
-    if (engine->needsSamplePreparation(previous)) {
+    if (engine->needsSamplePreparation(previous) || engine->needsSequencePreparation(previous)) {
       initialRestoreState = previous.clone();
       projectRestoring = true;
-      startInitialSampleRestore();
+      startInitialAudioRestore();
     } else
       restoreCheckpoint(previous, engine->persistentState());
     lastError = juce::String::fromUTF8("프로젝트 리비전 한도에 도달했습니다.");
@@ -805,8 +878,8 @@ void BridgeSession::commitNativeEdit(const juce::var &previous) {
 }
 
 bool BridgeSession::restoreCheckpoint(const juce::var &target, const juce::var &previous) {
-  if (engine->needsSamplePreparation(target)) {
-    lastError = juce::String::fromUTF8("샘플은 비동기 준비가 끝난 뒤 복원할 수 있습니다.");
+  if (engine->needsSamplePreparation(target) || engine->needsSequencePreparation(target)) {
+    lastError = juce::String::fromUTF8("프로젝트 소리는 비동기 준비가 끝난 뒤 복원할 수 있습니다.");
     return false;
   }
   const auto error = engine->restore(target);

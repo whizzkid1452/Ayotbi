@@ -30,6 +30,8 @@ target_sources(AyotbiBridge PRIVATE
   native/bridge/bridge-session.cpp
   native/bridge/bridge-http-server.cpp
   native/assets/asset-store.cpp
+  native/sample-dsp/sample-edit-state.cpp
+  native/sequencer/sequence-preparation.cpp
   native/sequencer/sequence-document.cpp
   native/sequencer/sequence-renderer.cpp
   native/audio-engine/audio-engine.cpp
@@ -64,3 +66,15 @@ add_test(NAME sequencer COMMAND AyotbiSequenceTests)
 
 add_executable(AyotbiStereoMixerTests native/mixer/stereo-mixer.cpp native/mixer/stereo-mixer.test.cpp)
 add_test(NAME stereo-mixer COMMAND AyotbiStereoMixerTests)
+
+juce_add_console_app(AyotbiSequencePreparationTests PRODUCT_NAME "Ayotbi Sequence Preparation Tests")
+target_sources(AyotbiSequencePreparationTests PRIVATE
+  native/sequencer/sequence-preparation.cpp
+  native/sequencer/sequence-document.cpp
+  native/sequencer/sequence-renderer.cpp
+  native/sequencer/sequence-preparation.test.cpp
+  native/sample-dsp/sample-edit-state.cpp)
+target_compile_definitions(AyotbiSequencePreparationTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(AyotbiSequencePreparationTests PRIVATE
+  juce::juce_audio_formats juce::juce_cryptography AyotbiSampleDsp juce::juce_recommended_config_flags)
+add_test(NAME sequence-preparation COMMAND AyotbiSequencePreparationTests)

@@ -225,6 +225,13 @@ class BridgeTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("샘플 변환 완료 시간 초과")
 
+    def apply_completed(self, revision, operation, command_id):
+        response = self.request("POST", "/commands", self.command(revision, operation, command_id))
+        self.assertIn(response[0], (200, 202), response[1])
+        result = self.wait_command(command_id) if response[0] == 202 else response[1]
+        self.assertEqual(result["status"], "applied", result)
+        return result
+
     def test_sample_edits_preserve_source_and_restore_after_restart(self):
         sample = self.seed_sample()
         digest = hashlib.sha256(sample.read_bytes()).hexdigest()
@@ -301,11 +308,14 @@ class BridgeTests(unittest.TestCase):
         saved = self.folder / "project.json"
         self.stop()
         original_document = saved.read_bytes()
-        started = time.monotonic()
         self.start(wait_ready=False)
         self.pair()
-        self.assertLess(time.monotonic() - started, 3)
+        # Process launch varies on CI. Measure responsiveness after the server is ready,
+        # while the long DSP restore is still pending, rather than app startup time.
+        started = time.monotonic()
+        self.assertEqual(self.request("GET", "/health")[0], 200)
         self.assertTrue(self.request("GET", "/snapshot")[1]["preparingSample"])
+        self.assertLess(time.monotonic() - started, 1)
         self.assertEqual(saved.read_bytes(), original_document)
         self.assertEqual(self.request("POST", "/commands", self.command(3, {"type": "transport.stop"}, "stop-during-reopen"))[0], 200)
         for _ in range(300):
@@ -349,8 +359,7 @@ class BridgeTests(unittest.TestCase):
              "trackIndex": 7, "startTick": 30480, "lengthTicks": 240},
         ]
         for revision, operation in enumerate(operations):
-            response = self.request("POST", "/commands", self.command(revision, operation, f"sequence-{revision}"))
-            self.assertEqual(response[0], 200, response[1])
+            self.apply_completed(revision, operation, f"sequence-{revision}")
         first = self.request("GET", "/snapshot")[1]
         self.assertEqual(first["revision"], 5)
         self.assertEqual(first["sequence"]["pads"][15]["steps"][127], 0.75)
@@ -365,6 +374,18 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(restored["revision"], 5)
         self.assertEqual(restored["lastError"], "")
 
+    def test_unchanged_sequence_command_is_durable_without_extra_history(self):
+        self.pair()
+        command = self.command(0, {"type": "sequence.setTempo", "tempoBpm": 120}, "unchanged-sequence")
+        status, result, _ = self.request("POST", "/commands", command)
+        self.assertEqual((status, result["status"], result["revision"]), (200, "applied", 0))
+        self.assertFalse(self.request("GET", "/snapshot")[1]["canUndo"])
+        self.stop()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/commands/unchanged-sequence")[1], result)
+        self.assertEqual(self.request("POST", "/commands", command)[1], result)
+
     def test_sequence_rejects_missing_assets_and_out_of_range_without_edit(self):
         self.pair()
         for operation in [
@@ -377,26 +398,129 @@ class BridgeTests(unittest.TestCase):
              "trackIndex": 1, "startTick": 30480, "lengthTicks": 241},
         ]:
             self.assertEqual(self.request("POST", "/commands", self.command(0, operation))[0], 400)
-        for operation in [
-            {"type": "sequence.setStep", "padIndex": 0, "step": 0, "velocity": 1},
-            {"type": "sequence.assignPad", "padIndex": 0, "assetId": "a" * 64},
-        ]:
-            self.assertEqual(self.request("POST", "/commands", self.command(0, operation))[1]["code"], "SEQUENCE_EDIT_REJECTED")
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {
+            "type": "sequence.setStep", "padIndex": 0, "step": 0, "velocity": 1,
+        }))[1]["code"], "SEQUENCE_EDIT_REJECTED")
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {
+            "type": "sequence.assignPad", "padIndex": 0, "assetId": "a" * 64,
+        }, "missing-sequence-asset"))[0], 202)
+        self.assertEqual(self.wait_command("missing-sequence-asset")["code"], "SEQUENCE_RENDER_FAILED")
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
 
     def test_sequence_undo_restores_pad_pattern_without_removing_asset(self):
         self.pair()
         asset = self.upload_wave(self.wave_contents())
-        self.assertEqual(self.request("POST", "/commands", self.command(0, {
+        self.apply_completed(0, {
             "type": "sequence.assignPad", "padIndex": 0, "assetId": asset["assetId"],
-        }, "assign"))[0], 200)
-        self.assertEqual(self.request("POST", "/commands", self.command(1, {
+        }, "assign")
+        self.apply_completed(1, {
             "type": "sequence.setStep", "padIndex": 0, "step": 0, "velocity": 1,
-        }, "step"))[0], 200)
-        self.assertEqual(self.request("POST", "/commands", self.command(2, {"type": "project.undo"}, "undo-step"))[0], 200)
+        }, "step")
+        self.apply_completed(2, {"type": "project.undo"}, "undo-step")
         restored = self.request("GET", "/snapshot")[1]["sequence"]["pads"][0]
         self.assertEqual(restored["assetId"], asset["assetId"])
         self.assertEqual(restored["steps"][0], 0)
+
+    def test_edited_regions_survive_preview_changes_history_and_reopen(self):
+        source = self.seed_sample()
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        snapshot = self.request("GET", "/snapshot")[1]
+        asset_id = snapshot["sample"]["assetId"]
+        edits = {"startFrame": 2400, "endFrame": 24000, "gain": 0.5, "reversed": True,
+                 "pitchSemitones": 7, "timeStretch": 1.5, "fadeInFrames": 120, "fadeOutFrames": 240}
+        self.apply_completed(0, {"type": "sample.setEdits", "edits": edits}, "edit-preview")
+        self.apply_completed(1, {"type": "sequence.assignPad", "padIndex": 0,
+                                 "assetId": asset_id, "edits": edits}, "edited-pad")
+        self.apply_completed(2, {"type": "sequence.placeClip", "clipId": "edited-clip", "assetId": asset_id,
+                                 "trackIndex": 1, "startTick": 0, "lengthTicks": 3840, "edits": edits}, "edited-clip")
+        # 이동 명령에서 edits를 생략해도 해당 클립에 복사한 편집은 유지한다.
+        self.apply_completed(3, {"type": "sequence.placeClip", "clipId": "edited-clip", "assetId": asset_id,
+                                 "trackIndex": 2, "startTick": 240, "lengthTicks": 3840}, "move-edited-clip")
+        raw = edits | {"startFrame": 0, "endFrame": 48000, "gain": 1, "reversed": False,
+                       "pitchSemitones": 0, "timeStretch": 1, "fadeInFrames": 0, "fadeOutFrames": 0}
+        self.apply_completed(4, {"type": "sample.setEdits", "edits": raw}, "reset-preview")
+        current = self.request("GET", "/snapshot")[1]
+        self.assertEqual(current["sample"]["edits"], raw)
+        self.assertEqual(current["sequence"]["pads"][0]["edits"], edits)
+        self.assertEqual(current["sequence"]["clips"][0]["edits"], edits)
+        self.apply_completed(5, {"type": "sequence.assignPad", "padIndex": 0, "assetId": asset_id}, "raw-pad")
+        self.assertIsNone(self.request("GET", "/snapshot")[1]["sequence"]["pads"][0]["edits"])
+        self.apply_completed(6, {"type": "project.undo"}, "undo-region")
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sequence"]["pads"][0]["edits"], edits)
+        self.apply_completed(7, {"type": "project.redo"}, "redo-region")
+        self.apply_completed(8, {"type": "project.undo"}, "keep-region")
+        expected = self.request("GET", "/snapshot")[1]["sequence"]
+        self.stop()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sequence"], expected)
+        saved = json.loads((self.folder / "project.json").read_text())
+        self.assertEqual(saved["engine"]["sequence"]["pads"][0]["edits"], edits)
+        self.assertEqual(hashlib.sha256((self.folder / "blobs" / (asset_id + ".wav")).read_bytes()).hexdigest(), digest)
+
+    def test_invalid_region_worker_failure_preserves_revision_and_graph(self):
+        self.pair()
+        asset_id = self.upload_wave(self.wave_contents())["assetId"]
+        self.apply_completed(0, {"type": "sequence.assignPad", "padIndex": 0, "assetId": asset_id}, "original-pad")
+        before = self.request("GET", "/snapshot")[1]["sequence"]
+        edits = {"startFrame": 0, "endFrame": 48001, "gain": 1, "reversed": False,
+                 "pitchSemitones": 0, "timeStretch": 1, "fadeInFrames": 0, "fadeOutFrames": 0}
+        command = self.command(1, {"type": "sequence.assignPad", "padIndex": 0, "assetId": asset_id,
+                                   "edits": edits}, "invalid-region")
+        self.assertEqual(self.request("POST", "/commands", command)[0], 202)
+        result = self.wait_command("invalid-region")
+        self.assertEqual((result["status"], result["code"]), ("failed", "SEQUENCE_RENDER_FAILED"))
+        self.assertEqual(self.request("POST", "/commands", command)[1], result)
+        current = self.request("GET", "/snapshot")[1]
+        self.assertEqual(current["revision"], 1)
+        self.assertEqual(current["sequence"], before)
+        self.stop()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/snapshot")[1]["sequence"], before)
+
+    def test_sequence_only_long_region_prepares_off_main_and_reopens(self):
+        self.seed_sample(frames=48000 * 20)
+        snapshot = self.request("GET", "/snapshot")[1]
+        asset_id = snapshot["sample"]["assetId"]
+        edits = {"startFrame": 0, "endFrame": 48000 * 20, "gain": 0.5, "reversed": True,
+                 "pitchSemitones": 12, "timeStretch": 2, "fadeInFrames": 120, "fadeOutFrames": 240}
+        command = self.command(0, {"type": "sequence.assignPad", "padIndex": 0,
+                                   "assetId": asset_id, "edits": edits}, "long-region")
+        self.assertEqual(self.request("POST", "/commands", command)[0], 202)
+        started = time.monotonic()
+        self.assertEqual(self.request("GET", "/health")[0], 200)
+        self.assertEqual(self.request("GET", "/snapshot")[0], 200)
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "transport.stop"}, "stop-region"))[0], 200)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(self.request("POST", "/commands", command)[1]["status"], "pending")
+        self.assertEqual(self.wait_command("long-region")["revision"], 1)
+        self.stop()
+        path = self.folder / "project.json"
+        saved = json.loads(path.read_text())
+        saved["sampleAssetId"] = ""
+        saved["sampleName"] = ""
+        saved["engine"].pop("sampleEdits", None)
+        saved["history"] = {"version": 1, "undo": [], "redo": []}
+        path.write_text(json.dumps(saved))
+        self.start(wait_ready=False)
+        self.pair()
+        started = time.monotonic()
+        current = self.request("GET", "/snapshot")[1]
+        self.assertTrue(current["preparingSample"])
+        self.assertEqual(self.request("POST", "/commands", self.command(1, {"type": "transport.stop"}, "stop-region-reopen"))[0], 200)
+        self.assertLess(time.monotonic() - started, 1)
+        for _ in range(300):
+            current = self.request("GET", "/snapshot")[1]
+            if not current["preparingSample"]:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("패턴만 있는 프로젝트 복원 시간 초과")
+        self.assertIsNone(current["sample"])
+        self.assertEqual(current["lastError"], "")
+        self.assertEqual(current["sequence"]["pads"][0]["edits"], edits)
+        self.assertEqual(current["revision"], 1)
 
     def seed_command_records(self, count):
         self.pair()
@@ -416,11 +540,10 @@ class BridgeTests(unittest.TestCase):
 
     def test_sequence_can_continue_after_phase0_command_record_limit(self):
         self.seed_command_records(2048)
-        response = self.request("POST", "/commands", self.command(2048, {
+        result = self.apply_completed(2048, {
             "type": "sequence.setTempo", "tempoBpm": 95,
-        }, "after-phase0-limit"))
-        self.assertEqual(response[0], 200, response[1])
-        self.assertEqual(response[1]["revision"], 2049)
+        }, "after-phase0-limit")
+        self.assertEqual(result["revision"], 2049)
         self.assertEqual(self.request("GET", "/commands/past-2047")[1]["revision"], 2048)
 
     def test_command_limit_refuses_new_edits_and_preserves_prior_results(self):

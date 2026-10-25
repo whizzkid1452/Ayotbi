@@ -11,6 +11,11 @@ struct Reply {
   int status;
   juce::var body;
 };
+struct PreparedProjectAudio {
+  PreparedSample sample;
+  std::unique_ptr<PreparedSequence> sequence;
+  juce::String error;
+};
 class BridgeSession {
 public:
   BridgeSession(juce::File directory, juce::String allowedOrigin);
@@ -32,6 +37,10 @@ private:
   Reply applyCommand(const juce::var &command);
   void chooseFile(bool isPlugin, int track = -1);
   void chooseExportFile();
+  AudioEngine::AssetResolver sequenceResolver() const;
+  Reply startSequenceEdit(const juce::var &command, const juce::var &previous);
+  void finishSequenceEdit(const juce::String &id, juce::int64 sourceRevision, const juce::var &previous,
+                          std::shared_ptr<PreparedProjectAudio> prepared);
   Reply startSampleEdit(const juce::var &command, const juce::var &previous);
   void finishSampleEdit(const juce::String &id, juce::int64 sourceRevision,
                         const juce::var &previous, const SampleEdits &edits,
@@ -40,12 +49,12 @@ private:
                                const juce::var &previous, bool redo);
   void finishCheckpointRestore(const juce::String &id, juce::int64 sourceRevision,
                                const juce::var &target, const juce::var &previous,
-                               bool redo, std::shared_ptr<PreparedSample> prepared);
-  void startInitialSampleRestore();
-  void finishInitialSampleRestore();
+                               bool redo, std::shared_ptr<PreparedProjectAudio> prepared);
+  void startInitialAudioRestore();
+  void finishInitialAudioRestore();
   bool projectRestoring = false;
   juce::var initialRestoreState;
-  std::shared_ptr<PreparedSample> initialPreparedSample;
+  std::shared_ptr<PreparedProjectAudio> initialPreparedAudio;
   juce::String pendingSampleEditId;
   bool persist();
   void commitNativeEdit(const juce::var &previous);

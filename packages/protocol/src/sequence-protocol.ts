@@ -1,10 +1,13 @@
 import { z } from "zod";
+import { sampleEditsSchema } from "./sample-edits";
 
 const assetId = z.string().regex(/^[a-f0-9]{64}$/);
 const padIndex = z.number().int().min(0).max(15);
 const clipId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const velocity = z.number().min(0).max(1);
+const regionEdits = sampleEditsSchema.nullable().optional();
 const placement = {
+  edits: regionEdits,
   clipId,
   assetId,
   trackIndex: z.number().int().min(1).max(7),
@@ -21,7 +24,12 @@ export const sequenceOperations = [
     type: z.literal("sequence.setTempo"),
     tempoBpm: z.number().min(20).max(300),
   }),
-  z.strictObject({ type: z.literal("sequence.assignPad"), padIndex, assetId }),
+  z.strictObject({
+    type: z.literal("sequence.assignPad"),
+    padIndex,
+    assetId,
+    edits: regionEdits,
+  }),
   z.strictObject({ type: z.literal("sequence.clearPad"), padIndex }),
   z.strictObject({
     type: z.literal("sequence.setStep"),
@@ -47,9 +55,12 @@ export const sequenceSnapshotSchema = z.strictObject({
         .strictObject({
           assetId: z.union([assetId, z.literal("")]),
           steps: z.array(velocity).length(128),
+          edits: regionEdits,
         })
         .refine(
-          (pad) => pad.assetId !== "" || pad.steps.every((step) => step === 0),
+          (pad) =>
+            pad.assetId !== "" ||
+            (!pad.edits && pad.steps.every((step) => step === 0)),
           "비어 있는 패드의 패턴",
         ),
     )

@@ -15,7 +15,7 @@ bool prepareSequenceEvents(PreparedSequence &sequence) {
   sequence.loopFrames = sequenceTickToFrame(sequenceLengthTicks, document.tempoBpm);
   sequence.events.clear();
   const auto validSample = [](const auto &sample) {
-    return !sample || (!sample->left.empty() && sample->left.size() <= 48000 * 120 &&
+    return !sample || (!sample->left.empty() && sample->left.size() <= 48000 * 240 &&
                       sample->left.size() == sample->right.size());
   };
   for (const auto &sample : sequence.pads)

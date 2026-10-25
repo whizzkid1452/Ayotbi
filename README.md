@@ -19,6 +19,7 @@
 - [초창기의 철학 원문](docs/AI_DAW_FINAL_PLAN.md#0-초창기의-철학)
 - [최종 제품 목표](docs/AI_DAW_FINAL_PLAN.md#1-3-최종-제품의-목표)
 - [전체 로드맵과 Phase별 TODO](docs/AI_DAW_FINAL_PLAN.md#10-전체-로드맵과-phase별-todo)
+- [병렬 개발 구조도와 작업 선행 조건](docs/PARALLEL_DEVELOPMENT_PLAN.md)
 - [웹·브리지 시스템 구조](docs/AI_DAW_FINAL_PLAN.md#4-시스템-구조)
 - [12주 MVP 일정](docs/AI_DAW_FINAL_PLAN.md#8-12주-mvp-개발-일정)
 - [검증·출시 조건](docs/AI_DAW_FINAL_PLAN.md#9-검증과-출시-조건)

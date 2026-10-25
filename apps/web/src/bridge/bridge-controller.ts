@@ -25,6 +25,9 @@ export type BridgeConnectionState = {
   snapshot: BridgeSnapshot | null;
   pendingCommand: StoredBridgeCommand | null;
   isBusy: boolean;
+  isStopping: boolean;
+  canStopPlayback: boolean;
+  stopMessage: string;
   uploadProgress: number | null;
   error: string;
 };
@@ -55,16 +58,27 @@ export function createBridgeController({
     snapshot: null,
     pendingCommand: session.pendingCommand,
     isBusy: false,
+    isStopping: false,
+    canStopPlayback: false,
+    stopMessage: "",
     uploadProgress: null,
     error: storageReadFailed ? new BridgeStorageError().message : "",
   };
   const listeners = new Set<() => void>();
   let disposed = false;
   let snapshotRequestVersion = 0;
+  let protocolConfirmed = false;
+  let pendingStop: { command: BridgeCommand; token: string } | null = null;
 
   function update(changes: Partial<BridgeConnectionState>) {
     if (disposed) return;
     const next = { ...state, ...changes };
+    next.canStopPlayback = !!(
+      session.token &&
+      next.snapshot &&
+      protocolConfirmed &&
+      next.status !== "reauthorize"
+    );
     if (JSON.stringify(state) === JSON.stringify(next)) return;
     state = next;
     for (const listener of listeners) listener();
@@ -83,6 +97,11 @@ export function createBridgeController({
   }
 
   function reportFailure(error: unknown) {
+    if (
+      error instanceof BridgeRequestError &&
+      error.code === "VERSION_MISMATCH"
+    )
+      protocolConfirmed = false;
     const requiresPairing =
       error instanceof BridgeRequestError && error.status === 401;
     update({
@@ -144,8 +163,7 @@ export function createBridgeController({
     // 준비 중에는 같은 명령을 다시 보내지 않고 완료 기록을 기다린다.
     if (result.status === "pending") {
       update({
-        error:
-          "편집을 준비하고 있어요. 브리지 앱의 정지는 계속 사용할 수 있어요.",
+        error: "편집을 준비하고 있어요. 정지는 계속 사용할 수 있어요.",
       });
       return;
     }
@@ -161,6 +179,7 @@ export function createBridgeController({
     update({ status: "connecting", isBusy: true, error: "" });
     try {
       await remotes.checkVersion();
+      protocolConfirmed = true;
       if (!session.token) {
         update({ status: "reauthorize" });
         return;
@@ -180,6 +199,7 @@ export function createBridgeController({
     update({ status: "connecting", isBusy: true, error: "" });
     try {
       await remotes.checkVersion();
+      protocolConfirmed = true;
       const result = await remotes.pair({ code });
       saveSession({ token: result.token });
       await refresh();
@@ -234,6 +254,134 @@ export function createBridgeController({
     }
   }
 
+  async function stopPlayback() {
+    if (
+      disposed ||
+      state.isStopping ||
+      !state.canStopPlayback ||
+      !session.token ||
+      !state.snapshot
+    )
+      return;
+    const existing = pendingStop;
+    const stop = existing ?? {
+      token: session.token,
+      command: bridgeCommandSchema.parse({
+        protocolVersion: PROTOCOL_VERSION,
+        projectId: state.snapshot.projectId,
+        commandId: `stop-${createCommandId()}`,
+        expectedRevision: state.snapshot.revision,
+        operation: { type: "transport.stop" },
+      }),
+    };
+    pendingStop = stop;
+    update({ isStopping: true, stopMessage: "정지 상태를 확인하고 있어요." });
+    const isCurrent = () => !disposed && session.token === stop.token;
+    try {
+      let result: Awaited<ReturnType<BridgeRemotes["applyCommand"]>> | null =
+        null;
+      let rejection = "";
+      let resultMissing = false;
+      try {
+        result = existing
+          ? await remotes.readCommandResult({
+              token: stop.token,
+              commandId: stop.command.commandId,
+            })
+          : await remotes.applyCommand({
+              token: stop.token,
+              command: stop.command,
+            });
+        if (result.commandId !== stop.command.commandId)
+          throw new Error("정지 결과 식별자 불일치");
+      } catch (error) {
+        result = null;
+        if (!isCurrent()) return;
+        if (error instanceof BridgeRequestError && error.status === 401) {
+          update({
+            status: "reauthorize",
+            stopMessage: "정지하려면 브리지 연결을 다시 승인해 주세요.",
+          });
+          return;
+        }
+        if (
+          error instanceof BridgeRequestError &&
+          [400, 409, 422].includes(error.status)
+        ) {
+          rejection = error.message;
+          pendingStop = null;
+          if (error.code === "VERSION_MISMATCH") protocolConfirmed = false;
+        } else if (
+          existing &&
+          error instanceof BridgeRequestError &&
+          error.status === 404
+        ) {
+          resultMissing = true;
+        } else if (!existing) {
+          // 응답 유실은 이 정지 ID만 조회한다. 편집의 보류 ID/본문은 건드리지 않는다.
+          try {
+            const queried = await remotes.readCommandResult({
+              token: stop.token,
+              commandId: stop.command.commandId,
+            });
+            if (queried.commandId === stop.command.commandId) result = queried;
+          } catch (lookupError) {
+            resultMissing =
+              lookupError instanceof BridgeRequestError &&
+              lookupError.status === 404;
+            // 읽기 전용 정지는 ledger가 없을 수 있어 현재 재생 상태도 확인한다.
+          }
+        }
+      }
+      if (!isCurrent()) return;
+      await refresh();
+      if (!isCurrent()) return;
+      if (state.snapshot?.projectId !== stop.command.projectId) {
+        pendingStop = null;
+        update({
+          stopMessage: "프로젝트가 바뀌어 현재 재생 상태를 다시 확인했어요.",
+        });
+      } else if (state.snapshot?.playing === false) {
+        pendingStop = null;
+        update({ stopMessage: "" });
+      } else if (resultMissing) {
+        pendingStop = null;
+        update({
+          stopMessage:
+            "정지 기록을 찾지 못했어요. 현재 재생 중이면 다시 정지를 눌러 주세요.",
+        });
+      } else if (rejection || result?.status === "failed") {
+        pendingStop = null;
+        update({
+          stopMessage:
+            rejection || (result?.status === "failed" ? result.message : ""),
+        });
+      } else if (result?.status === "applied") {
+        pendingStop = null;
+        update({
+          stopMessage: "현재 다시 재생 중이에요. 필요하면 정지를 눌러 주세요.",
+        });
+      } else {
+        update({
+          stopMessage:
+            "정지 결과를 아직 확인하지 못했어요. 같은 정지 ID로 상태만 다시 확인해요.",
+        });
+      }
+    } catch (error) {
+      if (isCurrent())
+        update({
+          ...(error instanceof BridgeRequestError && error.status === 401
+            ? { status: "reauthorize" as const }
+            : {}),
+          stopMessage:
+            "정지 상태를 확인하지 못했어요. 브리지 앱의 정지도 사용할 수 있어요.",
+        });
+    } finally {
+      if (session.token !== stop.token) pendingStop = null;
+      update({ isStopping: false });
+    }
+  }
+
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) {
@@ -244,7 +392,10 @@ export function createBridgeController({
     },
     reconnect,
     pair,
+    stopPlayback,
     async poll() {
+      if (disposed || state.isStopping) return;
+      if (pendingStop) await stopPlayback();
       if (disposed || state.isBusy || state.status !== "connected") return;
       try {
         if (session.pendingCommand) await resolvePending();
@@ -254,6 +405,10 @@ export function createBridgeController({
       }
     },
     async execute(operation: CommandOperation) {
+      if (operation.type === "transport.stop") {
+        await stopPlayback();
+        return;
+      }
       if (
         disposed ||
         state.isBusy ||
@@ -264,8 +419,7 @@ export function createBridgeController({
         return;
       if (
         state.snapshot.recoveryRequired &&
-        operation.type !== "project.openPackage" &&
-        operation.type !== "transport.stop"
+        operation.type !== "project.openPackage"
       ) {
         update({
           error:

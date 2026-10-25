@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import type { BridgeSnapshot } from "@ayotbi/protocol";
+import { PROTOCOL_VERSION, type BridgeSnapshot } from "@ayotbi/protocol";
 import { createBridgeController } from "./bridge-controller";
 import {
   BridgeRequestError,
@@ -11,7 +11,7 @@ import {
 } from "./bridge-session-storage";
 
 const initialSnapshot: BridgeSnapshot = {
-  protocolVersion: 3,
+  protocolVersion: PROTOCOL_VERSION,
   projectId: "bridge-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   revision: 0,
   playing: false,
@@ -38,9 +38,9 @@ function createFixture() {
   });
   const remotes: BridgeRemotes = {
     checkVersion: vi.fn(async () => {}),
-    pair: vi.fn(async () => ({
+    pair: vi.fn<BridgeRemotes["pair"]>(async () => ({
       token: "a".repeat(64),
-      protocolVersion: 3 as const,
+      protocolVersion: PROTOCOL_VERSION,
       expiresInSeconds: 1800,
     })),
     readSnapshot: vi.fn(async () => snapshot),
@@ -266,7 +266,7 @@ describe("웹 브리지 제어와 복구", () => {
     expect(fixture.remotes.applyCommand).toHaveBeenCalledWith({
       token: "a".repeat(64),
       command: {
-        protocolVersion: 3,
+        protocolVersion: PROTOCOL_VERSION,
         projectId: initialSnapshot.projectId,
         commandId: "command-1",
         expectedRevision: 0,
@@ -462,7 +462,7 @@ describe("웹 브리지 제어와 복구", () => {
     fixture.remotes.applyCommand = vi.fn(async () => {
       throw new TypeError("lost");
     });
-    await first.execute({ type: "transport.stop" });
+    await first.execute({ type: "output.setGain", value: 0.5 });
     fixture.remotes.readCommandResult = vi.fn(async () => {
       throw new BridgeRequestError(404, "COMMAND_UNKNOWN", "기록 없음");
     });
@@ -506,7 +506,7 @@ describe("웹 브리지 제어와 복구", () => {
     expect(fixture.remotes.applyCommand).toHaveBeenCalledWith(
       expect.objectContaining({
         command: {
-          protocolVersion: 3,
+          protocolVersion: PROTOCOL_VERSION,
           projectId: initialSnapshot.projectId,
           commandId: "import-command",
           expectedRevision: 0,
@@ -605,4 +605,344 @@ test("AI 계획은 요청 ID와 원래 기준 리비전을 한 개 명령으로 
     }),
   );
   controller.dispose();
+});
+
+describe("편집과 독립적인 안전 정지", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((success, failure) => {
+      resolve = success;
+      reject = failure;
+    });
+    return { promise, resolve, reject };
+  }
+
+  test.each(["stop-first", "edit-first"])(
+    "동시 편집의 원문과 busy 상태를 보존한다: %s",
+    async (order) => {
+      const fixture = createFixture();
+      fixture.setSnapshot({ ...initialSnapshot, playing: true });
+      const editor =
+        deferred<Awaited<ReturnType<BridgeRemotes["applyCommand"]>>>();
+      const stopped =
+        deferred<Awaited<ReturnType<BridgeRemotes["applyCommand"]>>>();
+      fixture.remotes.applyCommand = vi.fn(({ command }) =>
+        command.operation.type === "transport.stop"
+          ? stopped.promise
+          : editor.promise,
+      );
+      const controller = fixture.createController();
+      await controller.pair({ code: "12345678" });
+      const edit = controller.execute({ type: "output.setGain", value: 0.6 });
+      const original = fixture.storage.read();
+      const stop = controller.stopPlayback();
+      await controller.stopPlayback(); // 연속 클릭은 정지 요청을 중복 생성하지 않는다.
+      expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(2);
+      expect(fixture.remotes.applyCommand).toHaveBeenLastCalledWith({
+        token: "a".repeat(64),
+        command: {
+          protocolVersion: PROTOCOL_VERSION,
+          projectId: initialSnapshot.projectId,
+          commandId: "stop-command-1",
+          expectedRevision: 0,
+          operation: { type: "transport.stop" },
+        },
+      });
+      expect(fixture.storage.read()).toEqual(original);
+      expect(controller.getSnapshot().isBusy).toBe(true);
+      expect(controller.getSnapshot().isStopping).toBe(true);
+      fixture.setSnapshot({
+        ...initialSnapshot,
+        playing: false,
+        revision: 1,
+        outputGain: 0.6,
+      });
+      if (order === "stop-first") {
+        stopped.resolve({
+          commandId: "stop-command-1",
+          status: "applied" as const,
+          revision: 0,
+        });
+        await stop;
+        expect(controller.getSnapshot().isBusy).toBe(true);
+        expect(fixture.storage.read()).toEqual(original);
+        editor.resolve({
+          commandId: "command-1",
+          status: "applied" as const,
+          revision: 1,
+        });
+        await edit;
+      } else {
+        editor.resolve({
+          commandId: "command-1",
+          status: "applied" as const,
+          revision: 1,
+        });
+        await edit;
+        expect(controller.getSnapshot().isBusy).toBe(false);
+        stopped.resolve({
+          commandId: "stop-command-1",
+          status: "applied" as const,
+          revision: 0,
+        });
+        await stop;
+      }
+      expect(controller.getSnapshot().snapshot?.revision).toBe(1);
+      expect(controller.getSnapshot().snapshot?.playing).toBe(false);
+      expect(controller.getSnapshot().isStopping).toBe(false);
+      expect(fixture.storage.read().pendingCommand).toBeNull();
+    },
+  );
+
+  test("서버 준비 중 보류 편집을 보존하고 execute 정지도 별도로 보낸다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({
+      ...initialSnapshot,
+      playing: true,
+      preparingSample: true,
+    });
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => ({
+      commandId: command.commandId,
+      status:
+        command.operation.type === "transport.stop"
+          ? ("applied" as const)
+          : ("pending" as const),
+      revision: 0,
+    }));
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    const original = fixture.storage.read();
+    fixture.setSnapshot({
+      ...initialSnapshot,
+      playing: false,
+      preparingSample: true,
+    });
+    await controller.execute({ type: "transport.stop" });
+    expect(fixture.storage.read()).toEqual(original);
+    expect(controller.getSnapshot().pendingCommand).toEqual(
+      original.pendingCommand,
+    );
+    expect(controller.getSnapshot().snapshot?.playing).toBe(false);
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(2);
+  });
+
+  test("편집 응답 유실·읽기 전용·storage 실패 중에도 정지는 세션에 쓰지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({
+      ...initialSnapshot,
+      playing: true,
+      recoveryRequired: true,
+      lastError: "worker failure",
+    });
+    fixture.storage.write({
+      token: "a".repeat(64),
+      pendingCommand: {
+        protocolVersion: 2,
+        commandId: "original-edit",
+        expectedRevision: 0,
+        operation: { type: "sample.setEdits", untouched: [1, 2] },
+      },
+    });
+    const write = vi.fn(() => {
+      throw new Error("quota");
+    });
+    fixture.remotes.readCommandResult = vi.fn(async () => {
+      throw new TypeError("worker failed");
+    });
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => {
+      fixture.setSnapshot({
+        ...initialSnapshot,
+        playing: false,
+        recoveryRequired: true,
+        lastError: "worker failure",
+      });
+      return {
+        commandId: command.commandId,
+        status: "applied" as const,
+        revision: 0,
+      };
+    });
+    const controller = fixture.createController({ ...fixture.storage, write });
+    await controller.reconnect();
+    expect(controller.getSnapshot().status).toBe("unavailable");
+    const original = fixture.storage.read();
+    await controller.stopPlayback();
+    expect(fixture.storage.read()).toEqual(original);
+    expect(write).not.toHaveBeenCalled();
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().snapshot?.lastError).toBe("worker failure");
+    expect(controller.getSnapshot().error).toContain("브리지 연결");
+  });
+
+  test("정지 응답이 유실되면 정지 ID만 조회하고 편집 ID는 재전송하지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({ ...initialSnapshot, playing: true });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => {
+      if (command.operation.type !== "transport.stop")
+        return {
+          commandId: command.commandId,
+          status: "pending" as const,
+          revision: 0,
+        };
+      throw new TypeError("lost stop response");
+    });
+    await controller.execute({ type: "output.setGain", value: 0.5 });
+    const original = fixture.storage.read();
+    fixture.remotes.readCommandResult = vi.fn(async ({ commandId }) => ({
+      commandId,
+      status: "pending" as const,
+      revision: 0,
+    }));
+    await controller.stopPlayback();
+    expect(controller.getSnapshot().stopMessage).toContain("같은 정지 ID");
+    expect(fixture.storage.read()).toEqual(original);
+    expect(fixture.remotes.readCommandResult).toHaveBeenCalledWith({
+      token: "a".repeat(64),
+      commandId: "stop-command-1",
+    });
+    fixture.setSnapshot({ ...initialSnapshot, playing: false });
+    await controller.stopPlayback();
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(2);
+    expect(fixture.storage.read()).toEqual(original);
+    expect(controller.getSnapshot().stopMessage).toBe("");
+  });
+
+  test("읽기 전용 정지의 완료 기록이 없어도 snapshot으로 정지를 확인한다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({
+      ...initialSnapshot,
+      playing: true,
+      recoveryRequired: true,
+    });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      fixture.setSnapshot({ ...initialSnapshot, recoveryRequired: true });
+      throw new TypeError("lost");
+    });
+    fixture.remotes.readCommandResult = vi.fn(async () => {
+      throw new BridgeRequestError(404, "COMMAND_UNKNOWN", "기록 없음");
+    });
+    await controller.stopPlayback();
+    expect(controller.getSnapshot().snapshot?.playing).toBe(false);
+    expect(controller.getSnapshot().stopMessage).toBe("");
+    expect(fixture.storage.read().pendingCommand).toBeNull();
+  });
+
+  test("프로젝트 전환 충돌은 현재 상태만 갱신하며 새 프로젝트 정지를 만들지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({ ...initialSnapshot, playing: true });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    const original = fixture.storage.read();
+    fixture.remotes.applyCommand = vi.fn(async () => {
+      fixture.setSnapshot({
+        ...initialSnapshot,
+        projectId: "bridge-" + "b".repeat(32),
+        playing: true,
+      });
+      throw new BridgeRequestError(409, "PROJECT_CONFLICT", "프로젝트가 바뀜");
+    });
+    await controller.stopPlayback();
+    await controller.poll();
+    expect(controller.getSnapshot().snapshot?.projectId).toBe(
+      "bridge-" + "b".repeat(32),
+    );
+    expect(controller.getSnapshot().stopMessage).toContain("프로젝트가 바뀌어");
+    expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+    expect(fixture.storage.read()).toEqual(original);
+  });
+
+  test("정지 응답 후 늦은 과거 snapshot은 현재 상태를 덮어쓰지 않는다", async () => {
+    const fixture = createFixture();
+    fixture.setSnapshot({ ...initialSnapshot, playing: true });
+    const controller = fixture.createController();
+    await controller.pair({ code: "12345678" });
+    const late = deferred<BridgeSnapshot>();
+    vi.mocked(fixture.remotes.readSnapshot).mockImplementationOnce(
+      () => late.promise,
+    );
+    const polling = controller.poll();
+    fixture.remotes.applyCommand = vi.fn(async ({ command }) => {
+      fixture.setSnapshot({ ...initialSnapshot, playing: false, revision: 4 });
+      return {
+        commandId: command.commandId,
+        status: "applied" as const,
+        revision: 1,
+      };
+    });
+    await controller.stopPlayback();
+    late.resolve({ ...initialSnapshot, playing: true });
+    await polling;
+    expect(controller.getSnapshot().snapshot?.playing).toBe(false);
+    expect(controller.getSnapshot().snapshot?.revision).toBe(4);
+  });
+});
+
+test("정지 확인 폴링은 계속 실행 중인 편집의 ID를 재전송하거나 완료 처리하지 않는다", async () => {
+  const fixture = createFixture();
+  fixture.setSnapshot({ ...initialSnapshot, playing: true });
+  let finishEdit!: (
+    value: Awaited<ReturnType<BridgeRemotes["applyCommand"]>>,
+  ) => void;
+  fixture.remotes.applyCommand = vi.fn(async ({ command }) => {
+    if (command.operation.type === "transport.stop")
+      throw new TypeError("stop response lost");
+    return new Promise<Awaited<ReturnType<BridgeRemotes["applyCommand"]>>>(
+      (resolve) => {
+        finishEdit = resolve;
+      },
+    );
+  });
+  fixture.remotes.readCommandResult = vi.fn(async ({ commandId }) => ({
+    commandId,
+    status: "pending" as const,
+    revision: 0,
+  }));
+  const controller = fixture.createController();
+  await controller.pair({ code: "12345678" });
+  const edit = controller.execute({ type: "output.setGain", value: 0.6 });
+  const original = fixture.storage.read();
+  await controller.stopPlayback();
+  fixture.setSnapshot({ ...initialSnapshot, playing: false });
+  fixture.remotes.readCommandResult = vi.fn(async ({ commandId }) => ({
+    commandId,
+    status: "applied" as const,
+    revision: 0,
+  }));
+  await controller.poll();
+  expect(fixture.remotes.readCommandResult).toHaveBeenCalledTimes(1);
+  expect(fixture.remotes.readCommandResult).toHaveBeenCalledWith({
+    token: "a".repeat(64),
+    commandId: "stop-command-1",
+  });
+  expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(2);
+  expect(fixture.storage.read()).toEqual(original);
+  expect(controller.getSnapshot().isBusy).toBe(true);
+  expect(controller.getSnapshot().stopMessage).toBe("");
+  finishEdit({ commandId: "command-1", status: "pending", revision: 0 });
+  await edit;
+  expect(fixture.storage.read()).toEqual(original);
+});
+
+test("정지 POST가 거절되거나 기록이 없으면 자동 재전송 없이 새 사용자 클릭을 기다린다", async () => {
+  const fixture = createFixture();
+  fixture.setSnapshot({ ...initialSnapshot, playing: true });
+  const controller = fixture.createController();
+  await controller.pair({ code: "12345678" });
+  fixture.remotes.applyCommand = vi.fn(async () => {
+    throw new TypeError("not delivered");
+  });
+  fixture.remotes.readCommandResult = vi.fn(async () => {
+    throw new BridgeRequestError(404, "COMMAND_UNKNOWN", "기록 없음");
+  });
+  await controller.stopPlayback();
+  await controller.poll();
+  expect(fixture.remotes.applyCommand).toHaveBeenCalledTimes(1);
+  expect(controller.getSnapshot().stopMessage).toContain("다시 정지");
+  expect(controller.getSnapshot().pendingCommand).toBeNull();
 });

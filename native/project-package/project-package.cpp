@@ -15,7 +15,7 @@
 
 namespace ayotbi {
 namespace {
-constexpr juce::int64 MAX_DOCUMENT_BYTES = 40 * 1024 * 1024;
+constexpr juce::int64 MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
 constexpr juce::int64 MAX_MANIFEST_BYTES = 1024 * 1024;
 constexpr int MAX_ASSETS = 1024;
 juce::var object(std::initializer_list<std::pair<juce::String, juce::var>> fields) {
@@ -119,15 +119,59 @@ bool sequence(const juce::var &value) {
   }
   return true;
 }
+bool locks(const juce::var &value, const juce::var &sequenceState) {
+  if (!value.isArray() || value.size() > 152)
+    return false;
+  std::set<juce::String> present;
+  for (const auto &lock : *value.getArray()) {
+    if (!keys(lock, {"type", "id"}) || !lock["type"].isString() || !lock["id"].isString())
+      return false;
+    const auto type = lock["type"].toString(), id = lock["id"].toString();
+    bool target = type == "track" && id == "sampler";
+    if (type == "track")
+      for (int index = 1; index <= 7; ++index)
+        target = target || id == "audio-" + juce::String(index);
+    if (type == "pad")
+      for (int index = 0; index < 16; ++index)
+        target = target || id == "pad-" + juce::String(index);
+    if (type == "clip" && sequenceState["clips"].isArray())
+      for (const auto &clip : *sequenceState["clips"].getArray())
+        target = target || id == clip["clipId"].toString();
+    if (!target || !present.insert(type + ":" + id).second)
+      return false;
+  }
+  return true;
+}
+bool mixer(const juce::var &value, bool checkPlugins, bool hasMasterPlugin) {
+  if (!keys(value, {"tracks"}) || !value["tracks"].isArray() || value["tracks"].size() != 8)
+    return false;
+  int plugins = hasMasterPlugin ? 1 : 0;
+  for (const auto &track : *value["tracks"].getArray()) {
+    if (!keys(track, {"gain", "pan", "muted", "solo", "plugin"}) ||
+        !number(track["gain"], 0, 1) || !number(track["pan"], -1, 1) ||
+        !track["muted"].isBool() || !track["solo"].isBool())
+      return false;
+    const auto plugin = track["plugin"];
+    if (plugin.isVoid()) continue;
+    if (++plugins > 4 || !keys(plugin, {"pluginPath", "pluginState", "bypassed"}) ||
+        !plugin["pluginPath"].isString() || plugin["pluginPath"].toString().isEmpty() || plugin["pluginPath"].toString().length() > 4096 ||
+        !isValidPluginStateEncoding(plugin["pluginState"]) || !plugin["bypassed"].isBool() ||
+        (checkPlugins && !installedPlugin(plugin["pluginPath"].toString())))
+      return false;
+  }
+  return true;
+}
 bool engineState(const juce::var &state, bool checkpoint, bool checkPlugins) {
   if (!keys(state, {"pluginPath", "pluginState", "outputGain", "bypassed"},
-            checkpoint ? std::initializer_list<juce::String>{"sampleAssetId", "sampleEdits", "sequence"}
-                       : std::initializer_list<juce::String>{"sampleEdits", "sequence"}) ||
+            checkpoint ? std::initializer_list<juce::String>{"sampleAssetId", "sampleEdits", "sequence", "locks", "mixer"}
+                       : std::initializer_list<juce::String>{"sampleEdits", "sequence", "locks", "mixer"}) ||
       (checkpoint && (!state.hasProperty("sampleAssetId") || !assetReference(state["sampleAssetId"]))) ||
-      !state["pluginPath"].isString() || !isValidPluginStateEncoding(state["pluginState"]) ||
+      !state["pluginPath"].isString() || state["pluginPath"].toString().length() > 4096 || !isValidPluginStateEncoding(state["pluginState"]) ||
       !number(state["outputGain"], 0, 1) || !state["bypassed"].isBool() ||
       (state.hasProperty("sampleEdits") && !edits(state["sampleEdits"])) ||
-      (state.hasProperty("sequence") && !sequence(state["sequence"])))
+      (state.hasProperty("sequence") && !sequence(state["sequence"])) ||
+      (state.hasProperty("locks") && !locks(state["locks"], state["sequence"])) ||
+      (state.hasProperty("mixer") && !mixer(state["mixer"], checkPlugins, state["pluginPath"].toString().isNotEmpty())))
     return false;
   const auto path = state["pluginPath"].toString();
   if (path.isEmpty() && state["pluginState"].toString() != "0.")
@@ -202,6 +246,16 @@ juce::Result validateWave(const juce::File &file, const juce::String &id, juce::
   if (!reader || reader->sampleRate != 48000 || reader->numChannels < 1 || reader->numChannels > 2 ||
       reader->lengthInSamples <= 0 || reader->lengthInSamples > 48000 * 120)
     return fail(juce::String::fromUTF8("패키지 원본은 48kHz, 모노/스테레오, 120초 이하 WAV여야 합니다."));
+  juce::AudioBuffer<float> decoded(2, 8192);
+  for (juce::int64 cursor = 0; cursor < reader->lengthInSamples; cursor += decoded.getNumSamples()) {
+    const auto count = static_cast<int>(std::min<juce::int64>(decoded.getNumSamples(), reader->lengthInSamples - cursor));
+    if (!reader->read(&decoded, 0, count, cursor, true, true))
+      return fail(juce::String::fromUTF8("패키지 원본 오디오가 잘렸거나 읽을 수 없습니다."));
+    for (unsigned int channel = 0; channel < reader->numChannels; ++channel)
+      for (int frame = 0; frame < count; ++frame)
+        if (!std::isfinite(decoded.getSample(static_cast<int>(channel), frame)))
+          return fail(juce::String::fromUTF8("패키지 원본에 유효하지 않은 오디오 값이 있습니다."));
+  }
   return juce::Result::ok();
 }
 bool cancelled(const std::atomic<bool> *flag) { return flag && flag->load(); }
@@ -287,7 +341,7 @@ juce::Result ProjectPackage::validateDocument(const juce::var &document, bool ch
       !document["storageVersion"].isInt() || static_cast<int>(document["storageVersion"]) != 2 ||
       !number(document["revision"], 0, 9007199254740991.0, true) ||
       !assetReference(document["sampleAssetId"]) || !document["commands"].isArray() || document["commands"].size() != 0 ||
-      !engineState(document["engine"], false, checkInstalledPlugins) ||
+      !engineState(document["engine"], false, false) ||
       !keys(document["history"], {"version", "undo", "redo"}) ||
       !document["history"]["version"].isInt() || static_cast<int>(document["history"]["version"]) != 1 ||
       !document["history"]["undo"].isArray() || !document["history"]["redo"].isArray() ||
@@ -298,8 +352,28 @@ juce::Result ProjectPackage::validateDocument(const juce::var &document, bool ch
     return fail(juce::String::fromUTF8("지원하지 않거나 손상된 브리지 백업입니다. 원본을 보존했습니다."));
   for (const auto &key : {"undo", "redo"})
     for (const auto &entry : *document["history"][key].getArray())
-      if (!engineState(entry, true, checkInstalledPlugins))
+      if (!engineState(entry, true, false))
         return fail(juce::String::fromUTF8("이력의 원본·편집·플러그인 상태를 복구할 수 없습니다. 설치된 VST3를 확인해 주세요."));
+  if (checkInstalledPlugins) {
+    juce::Array<juce::var> states;
+    states.add(document["engine"]);
+    for (const auto &key : {"undo", "redo"})
+      for (const auto &state : *document["history"][key].getArray())
+        states.add(state);
+    std::set<juce::String> checked;
+    for (const auto &state : states) {
+      juce::StringArray paths;
+      paths.add(state["pluginPath"].toString());
+      if (state.hasProperty("mixer"))
+        for (const auto &track : *state["mixer"]["tracks"].getArray())
+          if (!track["plugin"].isVoid()) paths.add(track["plugin"]["pluginPath"].toString());
+      for (const auto &path : paths)
+        if (checked.insert(path).second && !installedPlugin(path)) {
+          const auto name = juce::File::isAbsolutePath(path) ? juce::File(path).getFileName() : path;
+          return fail(juce::String::fromUTF8("필요한 VST3를 표준 설치 폴더에서 찾지 못했습니다: ") + name.substring(0, 255));
+        }
+    }
+  }
   return juce::Result::ok();
 }
 
@@ -331,7 +405,7 @@ juce::Result ProjectPackage::write(const juce::File &destination, const juce::Fi
   builder.addEntry(std::make_unique<juce::MemoryInputStream>(documentText.toRawUTF8(), documentBytes, true),
                    6, "project.json", juce::Time::getCurrentTime());
   juce::Array<juce::var> assets;
-  juce::int64 total = documentBytes;
+  juce::int64 total = documentBytes, assetBytes = 0;
   for (const auto &id : references) {
     if (cancelled(flag))
       return fail(juce::String::fromUTF8("프로젝트 보관을 취소했습니다."));
@@ -340,7 +414,8 @@ juce::Result ProjectPackage::write(const juce::File &destination, const juce::Fi
     if (checked.failed())
       return checked;
     total += file.getSize();
-    if (total > maximumTotalBytes)
+    assetBytes += file.getSize();
+    if (total > maximumTotalBytes || assetBytes > 512 * 1024 * 1024)
       return fail(juce::String::fromUTF8("프로젝트 패키지 크기 한도를 넘습니다."));
     const auto metadata = juce::JSON::parse(directory.getChildFile("asset-metadata/" + id + ".json"));
     const auto label = metadata["name"].toString();
@@ -452,6 +527,7 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
   }
   std::set<juce::String> restored;
   std::map<juce::String, juce::int64> lengths;
+  juce::int64 assetBytes = 0;
   for (const auto &asset : *manifest["assets"].getArray()) {
     const auto id = asset["id"].toString(), name = asset["name"].toString();
     if (!keys(asset, {"id", "name", "byteLength"}) || !asset["id"].isString() || !hash(id) ||
@@ -460,6 +536,9 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
         !restored.insert(id).second || !entries.contains("blobs/" + id + ".wav") ||
         zip.getEntry(entries.at("blobs/" + id + ".wav"))->uncompressedSize != static_cast<juce::int64>(asset["byteLength"]))
       return fail(juce::String::fromUTF8("원본 목록의 이름·해시·크기가 잘못됐습니다."));
+    assetBytes += static_cast<juce::int64>(asset["byteLength"]);
+    if (assetBytes > 512 * 1024 * 1024)
+      return fail(juce::String::fromUTF8("프로젝트 원본 보관 한도 512MB를 넘습니다."));
     const auto file = staging.getChildFile("blobs/" + id + ".wav");
     copied = copyEntry(zip, entries.at("blobs/" + id + ".wav"), file, flag);
     if (copied.failed())
@@ -487,7 +566,8 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
       if (!validRegion(state, state["sampleAssetId"].toString()))
         return fail(juce::String::fromUTF8("편집 이력의 범위가 원본 길이를 넘습니다."));
   manifestFile.deleteFile();
-  if (cancelled(flag) || !syncFile(staging.getChildFile("blobs")) || !syncFile(staging))
+  if (cancelled(flag) || !syncFile(staging.getChildFile("blobs")) ||
+      !syncFile(staging.getChildFile("asset-metadata")) || !syncFile(staging))
     return fail(juce::String::fromUTF8("프로젝트 복구 준비를 마치지 못했습니다."));
   prepared = {staging, document};
   cleanup.keep = true;
@@ -501,7 +581,7 @@ juce::Result ProjectPackage::install(const juce::File &active, const PreparedPro
   if (!active.isDirectory() || active.isSymbolicLink() || !staging.isDirectory() || staging.isSymbolicLink() ||
       staging.getParentDirectory() != active.getParentDirectory() || staging == active)
     return fail(juce::String::fromUTF8("같은 디스크의 검증된 복구 폴더가 필요합니다."));
-  if (!swapDirectories(active, staging))
+  if (!syncFile(staging) || !swapDirectories(active, staging))
     return fail(juce::String::fromUTF8("프로젝트 폴더를 원자적으로 교체하지 못했습니다. 기존 프로젝트는 보존됩니다."));
   // After the atomic exchange, staging contains the complete previous project.
   const auto previous = active.getSiblingFile(active.getFileName() + ".before-open-" + juce::Uuid().toString());

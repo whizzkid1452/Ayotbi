@@ -20,6 +20,22 @@ juce::var checkpoint(const juce::String &id = {}) {
 juce::var document(const juce::String &id = {}) {
   auto state = checkpoint();
   state.getDynamicObject()->removeProperty("sampleAssetId");
+  juce::Array<juce::var> pads, clips, tracks, locks;
+  for (int index = 0; index < 16; ++index) {
+    juce::Array<juce::var> steps;
+    for (int step = 0; step < 128; ++step)
+      steps.add(index == 0 && step == 0 && id.isNotEmpty() ? 0.75 : 0.0);
+    pads.add(object({{"assetId", index == 0 ? id : juce::String()}, {"steps", steps}}));
+  }
+  if (id.isNotEmpty()) {
+    clips.add(object({{"clipId", "clip-1"}, {"assetId", id}, {"trackIndex", 1}, {"startTick", 0}, {"lengthTicks", 960}}));
+    locks.add(object({{"type", "clip"}, {"id", "clip-1"}}));
+  }
+  for (int index = 0; index < 8; ++index)
+    tracks.add(object({{"gain", 0.7}, {"pan", 0.0}, {"muted", false}, {"solo", false}, {"plugin", juce::var()}}));
+  state.getDynamicObject()->setProperty("sequence", object({{"enabled", true}, {"tempoBpm", 120}, {"pads", pads}, {"clips", clips}}));
+  state.getDynamicObject()->setProperty("locks", locks);
+  state.getDynamicObject()->setProperty("mixer", object({{"tracks", tracks}}));
   juce::Array<juce::var> undo;
   undo.add(checkpoint(id));
   return object({{"storageVersion", 2}, {"revision", 12}, {"sampleAssetId", id}, {"engine", state},

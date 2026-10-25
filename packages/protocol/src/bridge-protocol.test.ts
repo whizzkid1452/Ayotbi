@@ -163,3 +163,21 @@ describe("비파괴 샘플 편집 계약", () => {
     );
   });
 });
+
+describe("프로젝트 보관·열기 계약", () => {
+  test.each(["project.savePackage", "project.openPackage"])(
+    "%s는 네이티브 선택기만 연다",
+    (type) => {
+      expect(
+        bridgeCommandSchema.safeParse({ ...command, operation: { type } })
+          .success,
+      ).toBe(true);
+      expect(
+        bridgeCommandSchema.safeParse({
+          ...command,
+          operation: { type, path: "/private/arbitrary.ayotbi" },
+        }).success,
+      ).toBe(false);
+    },
+  );
+});

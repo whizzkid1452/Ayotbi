@@ -26,6 +26,6 @@ public:
   static juce::var resolveEngineState(const juce::var &state, const juce::String &sampleAssetId,
                                       const juce::File &directory);
   static constexpr juce::int64 maximumAssetBytes = 64 * 1024 * 1024;
-  static constexpr juce::int64 maximumTotalBytes = 560 * 1024 * 1024;
+  static constexpr juce::int64 maximumTotalBytes = 600 * 1024 * 1024;
 };
 } // namespace ayotbi

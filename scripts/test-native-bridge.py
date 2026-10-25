@@ -649,6 +649,8 @@ class BridgeTests(unittest.TestCase):
             {"type": "output.setGain", "value": True},
             {"type": "sample.choose", "path": "/private/secret"},
             {"type": "project.exportWav", "path": "/private/export.wav"},
+            {"type": "project.savePackage", "path": "/private/backup.ayotbi"},
+            {"type": "project.openPackage", "path": "/private/backup.ayotbi"},
             {"type": "shell.execute", "command": "arbitrary"},
             {"type": "plugin.setParameter", "index": 0.5, "value": 0.2},
         ]:
@@ -659,6 +661,17 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "project.exportWav"}))[1]["code"], "SAMPLE_REQUIRED")
         self.assertIsNone(self.request("GET", "/snapshot")[1]["exportStatus"])
         self.assertEqual(self.request("GET", "/snapshot")[1]["revision"], 0)
+
+    def test_project_identity_is_persisted_without_exposing_storage_paths(self):
+        self.pair()
+        snapshot = self.request("GET", "/snapshot")[1]
+        self.assertTrue(snapshot["projectId"].startswith("bridge-"))
+        self.assertIsNone(snapshot["projectFilesStatus"])
+        self.assertEqual(self.request("POST", "/commands", self.command(0, {"type": "output.setGain", "value": 0.3}))[0], 200)
+        self.stop()
+        self.start()
+        self.pair()
+        self.assertEqual(self.request("GET", "/snapshot")[1]["projectId"], snapshot["projectId"])
 
     def test_corrupt_document_is_preserved(self):
         self.stop()

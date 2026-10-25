@@ -5,8 +5,10 @@
 #include <map>
 #include <vector>
 #include <thread>
+#include "../project-package/project-package.h"
 
 namespace ayotbi {
+struct ProjectPackageWork;
 struct Reply {
   int status;
   juce::var body;
@@ -41,6 +43,13 @@ private:
   Reply startSequenceEdit(const juce::var &command, const juce::var &previous);
   void finishSequenceEdit(const juce::String &id, juce::int64 sourceRevision, const juce::var &previous,
                           std::shared_ptr<PreparedProjectAudio> prepared);
+  void chooseProjectPackage(bool opening);
+  void startProjectPackageJob(const juce::File &file, bool opening);
+  void finishProjectPackageOpen(std::shared_ptr<ProjectPackageWork> work);
+  juce::var projectFilesStatus;
+  bool packageBusy = false;
+  std::shared_ptr<std::atomic<bool>> packageCancelled = std::make_shared<std::atomic<bool>>(false);
+  std::thread packageWorker;
   Reply startSampleEdit(const juce::var &command, const juce::var &previous);
   void finishSampleEdit(const juce::String &id, juce::int64 sourceRevision,
                         const juce::var &previous, const SampleEdits &edits,
@@ -65,6 +74,7 @@ private:
   double pairingExpires = 0, sessionExpires = 0;
   int attempts = 0;
   juce::int64 revision = 0;
+  juce::String projectId = "bridge-" + juce::Uuid().toString();
   std::map<juce::String, juce::var> results;
   std::map<juce::String, juce::String> commandBodies;
   ProjectHistory history;

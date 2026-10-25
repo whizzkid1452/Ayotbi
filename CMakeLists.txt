@@ -78,3 +78,10 @@ target_compile_definitions(AyotbiSequencePreparationTests PRIVATE JUCE_WEB_BROWS
 target_link_libraries(AyotbiSequencePreparationTests PRIVATE
   juce::juce_audio_formats juce::juce_cryptography AyotbiSampleDsp juce::juce_recommended_config_flags)
 add_test(NAME sequence-preparation COMMAND AyotbiSequencePreparationTests)
+juce_add_console_app(AyotbiPackageTests PRODUCT_NAME "Ayotbi Package Tests")
+target_sources(AyotbiPackageTests PRIVATE
+  native/project-package/project-package.cpp native/project-package/project-package.test.cpp)
+target_compile_definitions(AyotbiPackageTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(AyotbiPackageTests PRIVATE
+  juce::juce_audio_formats juce::juce_cryptography juce::juce_recommended_config_flags)
+add_test(NAME project-package COMMAND AyotbiPackageTests)

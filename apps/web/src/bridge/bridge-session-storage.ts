@@ -1,17 +1,22 @@
 import { z } from "zod";
-import { bridgeCommandSchema, type BridgeCommand } from "@ayotbi/protocol";
+import { bridgeCommandSchema } from "@ayotbi/protocol";
 
 const STORAGE_KEY = "ayotbi.phase0.session.v1";
+const storedCommandSchema = z.union([
+  bridgeCommandSchema,
+  bridgeCommandSchema.extend({ protocolVersion: z.literal(1) }),
+]);
+export type StoredBridgeCommand = z.infer<typeof storedCommandSchema>;
 const sessionSchema = z.object({
   token: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .nullable(),
-  pendingCommand: bridgeCommandSchema.nullable(),
+  pendingCommand: storedCommandSchema.nullable(),
 });
 export type StoredBridgeSession = {
   token: string | null;
-  pendingCommand: BridgeCommand | null;
+  pendingCommand: StoredBridgeCommand | null;
 };
 
 export function createBridgeSessionStorage(

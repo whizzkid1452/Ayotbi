@@ -9,13 +9,16 @@ import {
   BridgeRequestError,
   type BridgeRemotes,
 } from "./remotes/bridge-remotes";
-import type { BridgeSessionStorage } from "./bridge-session-storage";
+import type {
+  BridgeSessionStorage,
+  StoredBridgeCommand,
+} from "./bridge-session-storage";
 
 export type BridgeConnectionState = {
   status:
     "disconnected" | "connecting" | "connected" | "unavailable" | "reauthorize";
   snapshot: BridgeSnapshot | null;
-  pendingCommand: BridgeCommand | null;
+  pendingCommand: StoredBridgeCommand | null;
   isBusy: boolean;
   error: string;
 };
@@ -218,7 +221,15 @@ export function createBridgeController({
     async retryPending() {
       if (disposed || state.isBusy || !session.pendingCommand || !session.token)
         return;
-      await sendCommand(session.pendingCommand);
+      const current = bridgeCommandSchema.safeParse(session.pendingCommand);
+      if (!current.success) {
+        update({
+          error:
+            "이전 버전의 미완료 명령을 보존했습니다. 결과 조회를 먼저 완료해 주세요. 이전 명령을 이 버전으로 다시 보내지 않습니다.",
+        });
+        return;
+      }
+      await sendCommand(current.data);
     },
     dispose() {
       disposed = true;

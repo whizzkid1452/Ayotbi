@@ -1,4 +1,5 @@
 #include "asset-store.h"
+#include "asset-metadata.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -158,6 +159,33 @@ juce::String AssetStore::nameForSampleFileName(const juce::String &fileName) con
     return fileName;
   const auto name = juce::JSON::parse(metadata.getChildFile(id + ".json"))["name"].toString();
   return name.isEmpty() ? fileName : name;
+}
+
+juce::var AssetStore::metadataFor(const juce::String &id) const {
+  auto saved = juce::JSON::parse(metadata.getChildFile(id + ".json"));
+  return object({{"sourceBpm", saved["sourceBpm"]}, {"rights", saved.hasProperty("rights") ? saved["rights"] : emptyAssetMetadata()["rights"]}});
+}
+juce::var AssetStore::metadataSnapshot() const {
+  const auto stamp = metadata.getLastModificationTime();
+  if (!cachedMetadata.isVoid() && stamp == metadataStamp) return cachedMetadata;
+  juce::Array<juce::var> list;
+  for (const auto &file : metadata.findChildFiles(juce::File::findFiles, false, "*.json")) {
+    const auto id = file.getFileNameWithoutExtension(); if (!hash(id) || !blobs.getChildFile(id + ".wav").existsAsFile()) continue;
+    auto saved = juce::JSON::parse(file); auto info = metadataFor(id);
+    if (!validAssetMetadataValue(info)) continue;
+    list.add(object({{"assetId", id}, {"name", saved["name"].toString()}, {"sourceBpm", info["sourceBpm"]}, {"rights", info["rights"]}}));
+  }
+  cachedMetadata = list; metadataStamp = stamp; return cachedMetadata;
+}
+juce::Result AssetStore::setMetadata(const juce::String &id, const juce::var &info) {
+  if (!hash(id) || !validAssetMetadataValue(info)) return juce::Result::fail("Invalid asset metadata");
+  StoredAsset asset; auto found = find(id, asset); if (found.failed()) return found;
+  auto value = object({{"name", asset.name}, {"sourceBpm", info["sourceBpm"]}, {"rights", info["rights"]}});
+  const auto temporary = pending.getNonexistentChildFile("metadata", ".json", false);
+  if (!temporary.replaceWithText(juce::JSON::toString(value))) return juce::Result::fail("Cannot save asset metadata");
+  chmod(temporary.getFullPathName().toRawUTF8(), 0600);
+  if (!syncFile(temporary) || !temporary.moveFileTo(metadata.getChildFile(id + ".json"))) { temporary.deleteFile(); return juce::Result::fail("Cannot commit asset metadata"); }
+  cachedMetadata = juce::var(); syncFile(metadata); return juce::Result::ok();
 }
 
 AssetReply AssetStore::handle(const juce::String &path, const juce::var &input) {

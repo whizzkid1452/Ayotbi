@@ -36,6 +36,8 @@ target_sources(AyotbiBridge PRIVATE
   native/plugin-host/worker-process.cpp
   native/bridge/bridge-project-files.cpp
   native/project-package/project-package.cpp
+  native/project-format/project-format.cpp
+  native/project-format/plugin-access.cpp
   native/bridge/branch-commands.cpp
   native/branch-sampler/candidate-plan.cpp
   native/branch-sampler/branch-comparison.cpp
@@ -136,3 +138,24 @@ target_link_libraries(AyotbiHostedPluginTests PRIVATE juce::juce_audio_utils juc
 target_compile_options(AyotbiHostedPluginTests PRIVATE "$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang,GNU>:-UNDEBUG>")
 add_test(NAME plugin-host-audio COMMAND AyotbiHostedPluginTests)
 set_tests_properties(plugin-host-audio PROPERTIES ENVIRONMENT "AYOTBI_PLUGIN_WORKER_PATH=$<TARGET_FILE:AyotbiPluginWorker>")
+juce_add_console_app(AyotbiProjectFormatTests PRODUCT_NAME "Ayotbi Project Format Tests")
+target_sources(AyotbiProjectFormatTests PRIVATE native/project-format/project-format.cpp native/project-format/project-format.test.cpp native/project-package/project-package.cpp)
+target_compile_definitions(AyotbiProjectFormatTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(AyotbiProjectFormatTests PRIVATE juce::juce_audio_formats juce::juce_cryptography juce::juce_recommended_config_flags)
+add_test(NAME project-format COMMAND AyotbiProjectFormatTests)
+
+juce_add_console_app(AyotbiProjectFormatEngineTests PRODUCT_NAME "Ayotbi Project Format Engine Tests")
+target_sources(AyotbiProjectFormatEngineTests PRIVATE
+  native/project-format/project-format-engine.test.cpp native/project-format/project-format.cpp native/project-format/plugin-access.cpp
+  native/plugin-host/host-events.cpp native/plugin-host/hosted-plugin.cpp native/plugin-host/host-ipc.cpp native/plugin-host/worker-process.cpp
+  native/project-package/project-package.cpp native/assets/asset-store.cpp
+  native/audio-engine/audio-engine.cpp native/mixer/track-plugin-rack.cpp native/mixer/stereo-mixer.cpp
+  native/sequencer/sequence-document.cpp native/sequencer/sequence-renderer.cpp native/sequencer/sequence-preparation.cpp
+  native/sample-dsp/sample-edit-state.cpp native/intent-locks/intent-lock-protocol.cpp native/intent-locks/intent-lock-guard.cpp
+  native/render/offline-render.cpp native/render/track-render-source.cpp)
+target_compile_definitions(AyotbiProjectFormatEngineTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=0 JUCE_PLUGINHOST_AU=0 JUCE_PLUGINHOST_LADSPA=0)
+target_link_libraries(AyotbiProjectFormatEngineTests PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_cryptography AyotbiSampleDsp juce::juce_recommended_config_flags)
+add_test(NAME project-format-engine COMMAND AyotbiProjectFormatEngineTests)
+
+add_dependencies(AyotbiProjectFormatEngineTests AyotbiPluginWorker)
+set_tests_properties(project-format-engine PROPERTIES ENVIRONMENT "AYOTBI_PLUGIN_WORKER_PATH=$<TARGET_FILE:AyotbiPluginWorker>")

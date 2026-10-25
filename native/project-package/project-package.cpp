@@ -1,5 +1,7 @@
 #include "project-package.h"
 #include "../audio-engine/plugin-state-validation.h"
+#include "../assets/asset-metadata.h"
+#include "../project-format/project-provenance.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -289,7 +291,7 @@ juce::Result copyEntry(juce::ZipFile &zip, int index, const juce::File &target,
   output.reset();
   return syncFile(target) ? juce::Result::ok() : fail(juce::String::fromUTF8("원본 저장을 확인하지 못했습니다."));
 }
-juce::Result preflightZip(const juce::File &file, int &expectedEntries) {
+juce::Result preflightZip(const juce::File &file, int &expectedEntries, int maximumEntries = MAX_ASSETS + 2) {
   const auto size = file.getSize();
   if (!regularFile(file) || size < 22 || size > ProjectPackage::maximumTotalBytes + MAX_MANIFEST_BYTES)
     return fail(juce::String::fromUTF8("패키지 크기가 허용 범위를 벗어납니다."));
@@ -313,7 +315,7 @@ juce::Result preflightZip(const juce::File &file, int &expectedEntries) {
     const auto centralOffset = juce::ByteOrder::littleEndianInt(header + 16);
     if (juce::ByteOrder::littleEndianShort(header + 4) != 0 ||
         juce::ByteOrder::littleEndianShort(header + 6) != 0 ||
-        juce::ByteOrder::littleEndianShort(header + 8) != entries || entries < 2 || entries > MAX_ASSETS + 2 ||
+        juce::ByteOrder::littleEndianShort(header + 8) != entries || entries < 2 || entries > maximumEntries ||
         centralSize > 2 * 1024 * 1024 || static_cast<juce::int64>(centralOffset) + centralSize > size - bytes + offset)
       return fail(juce::String::fromUTF8("분할·ZIP64 또는 항목 한도를 넘는 패키지는 지원하지 않습니다."));
     expectedEntries = entries;
@@ -339,7 +341,8 @@ struct StagingCleanup {
 } // namespace
 
 juce::Result ProjectPackage::validateDocument(const juce::var &document, bool checkInstalledPlugins) {
-  if (!keys(document, {"storageVersion", "revision", "sampleAssetId", "engine", "history", "commands"}, {"projectId"}) ||
+  if (!keys(document, {"storageVersion", "revision", "sampleAssetId", "engine", "history", "commands"}, {"projectId", "projectProvenance"}) ||
+      (document.hasProperty("projectProvenance") && !validProjectProvenance(document["projectProvenance"])) ||
       !document["storageVersion"].isInt() || static_cast<int>(document["storageVersion"]) != 2 ||
       !number(document["revision"], 0, 9007199254740991.0, true) ||
       !assetReference(document["sampleAssetId"]) || !document["commands"].isArray() || document["commands"].size() != 0 ||
@@ -422,10 +425,12 @@ juce::Result ProjectPackage::write(const juce::File &destination, const juce::Fi
     const auto metadata = juce::JSON::parse(directory.getChildFile("asset-metadata/" + id + ".json"));
     const auto label = metadata["name"].toString();
     const auto name = label.isNotEmpty() && label.length() <= 255 && !label.containsAnyOf("/\\\r\n") ? label : juce::String("sample.wav");
-    assets.add(object({{"id", id}, {"name", name}, {"byteLength", file.getSize()}}));
+    auto info = object({{"sourceBpm", metadata["sourceBpm"]}, {"rights", metadata.hasProperty("rights") ? metadata["rights"] : emptyAssetMetadata()["rights"]}});
+    if (!validAssetMetadataValue(info)) return fail("Invalid local asset metadata");
+    assets.add(object({{"id", id}, {"name", name}, {"byteLength", file.getSize()}, {"metadata", info}}));
     builder.addFile(file, 0, "blobs/" + id + ".wav");
   }
-  const auto manifest = object({{"format", "ayotbi.bridge-backup"}, {"schemaVersion", 1},
+  const auto manifest = object({{"format", "ayotbi.bridge-backup"}, {"schemaVersion", 2},
                                  {"nativeStorageVersion", 2},
                                  {"project", object({{"sha256", juce::SHA256(documentText.toRawUTF8(), documentBytes).toHexString()},
                                                        {"byteLength", static_cast<juce::int64>(documentBytes)}})},
@@ -498,7 +503,7 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
   const auto manifest = readJson(manifestFile);
   if (!keys(manifest, {"format", "schemaVersion", "nativeStorageVersion", "project", "assets"}) ||
       manifest["format"].toString() != "ayotbi.bridge-backup" ||
-      !manifest["schemaVersion"].isInt() || static_cast<int>(manifest["schemaVersion"]) != 1 ||
+      !manifest["schemaVersion"].isInt() || (static_cast<int>(manifest["schemaVersion"]) != 1 && static_cast<int>(manifest["schemaVersion"]) != 2) ||
       !manifest["nativeStorageVersion"].isInt() || static_cast<int>(manifest["nativeStorageVersion"]) != 2 ||
       !keys(manifest["project"], {"sha256", "byteLength"}) ||
       !manifest["project"]["sha256"].isString() || !hash(manifest["project"]["sha256"].toString()) ||
@@ -532,7 +537,9 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
   juce::int64 assetBytes = 0;
   for (const auto &asset : *manifest["assets"].getArray()) {
     const auto id = asset["id"].toString(), name = asset["name"].toString();
-    if (!keys(asset, {"id", "name", "byteLength"}) || !asset["id"].isString() || !hash(id) ||
+    const bool metadataVersion = static_cast<int>(manifest["schemaVersion"]) == 2;
+    const auto info = metadataVersion ? asset["metadata"] : emptyAssetMetadata();
+    if (!(metadataVersion ? keys(asset, {"id", "name", "byteLength", "metadata"}) : keys(asset, {"id", "name", "byteLength"})) || !validAssetMetadataValue(info) || !asset["id"].isString() || !hash(id) ||
         !asset["name"].isString() || name.isEmpty() || name.length() > 255 || name.containsAnyOf("/\\\r\n") ||
         !number(asset["byteLength"], 1, maximumAssetBytes, true) || !references.contains(id) ||
         !restored.insert(id).second || !entries.contains("blobs/" + id + ".wav") ||
@@ -551,7 +558,7 @@ juce::Result ProjectPackage::prepare(const juce::File &archive, const juce::File
     juce::WavAudioFormat wave;
     std::unique_ptr<juce::AudioFormatReader> reader(wave.createReaderFor(file.createInputStream().release(), true));
     lengths[id] = reader->lengthInSamples;
-    const auto metadataResult = writeJson(staging.getChildFile("asset-metadata/" + id + ".json"), object({{"name", name}}));
+    const auto metadataResult = writeJson(staging.getChildFile("asset-metadata/" + id + ".json"), object({{"name", name}, {"sourceBpm", info["sourceBpm"]}, {"rights", info["rights"]}}));
     if (metadataResult.failed())
       return metadataResult;
   }
@@ -607,5 +614,63 @@ juce::Result ProjectPackage::rollback(const juce::File &active, const juce::File
   backup.deleteRecursively();
   syncFile(active.getParentDirectory());
   return juce::Result::ok();
+}
+
+juce::var ProjectPackage::readCheckedJson(const juce::File &file) { return readJson(file); }
+juce::Result ProjectPackage::extractContentArchive(const juce::File &archive, const juce::File &parent,
+                                                   juce::File &staging, const std::atomic<bool> *flag) {
+  staging = juce::File();
+  int count = 0;
+  auto result = preflightZip(archive, count, 2048);
+  if (result.failed()) return result;
+  juce::ZipFile zip(archive);
+  if (zip.getNumEntries() != count) return fail("Archive entry count differs");
+  std::set<juce::String> names;
+  juce::int64 total = 0;
+  for (int index = 0; index < count; ++index) {
+    const auto *entry = zip.getEntry(index);
+    const auto name = entry->filename;
+    const bool blob = name.startsWith("blobs/") && hash(name.substring(6));
+    const auto limit = name == "history.json" ? 32 * 1024 * 1024 : 64 * 1024 * 1024;
+    if ((!blob && name != "project.json" && name != "history.json") || entry->isSymbolicLink ||
+        (entry->externalFileAttributes & 0x10) != 0 || (((entry->externalFileAttributes >> 16) & S_IFMT) != 0 && ((entry->externalFileAttributes >> 16) & S_IFMT) != S_IFREG) || !names.insert(name).second || entry->uncompressedSize <= 0 || entry->uncompressedSize > limit ||
+        (total += entry->uncompressedSize) > maximumTotalBytes)
+      return fail("Invalid content archive entry");
+  }
+  if (!names.contains("project.json") || !names.contains("history.json")) return fail("Missing project documents");
+  const auto folder = parent.getNonexistentChildFile(".ayotbi-content-" + juce::Uuid().toString(), "", false);
+  if (folder.createDirectory().failed() || folder.getChildFile("blobs").createDirectory().failed()) return fail("Cannot create staging folder");
+  chmod(folder.getFullPathName().toRawUTF8(), 0700);
+  chmod(folder.getChildFile("blobs").getFullPathName().toRawUTF8(), 0700);
+  StagingCleanup cleanup{folder};
+  for (int index = 0; index < count; ++index) {
+    result = copyEntry(zip, index, folder.getChildFile(zip.getEntry(index)->filename), flag);
+    if (result.failed()) return result;
+  }
+  cleanup.keep = true;
+  staging = folder;
+  return juce::Result::ok();
+}
+juce::Result ProjectPackage::createContentArchive(const juce::File &file, const juce::File &staging) {
+  juce::ZipFile::Builder builder;
+  juce::int64 total = 0;
+  const auto entries = staging.findChildFiles(juce::File::findFiles, true);
+  if (entries.size() < 2 || entries.size() > 2048) return fail("Invalid content archive size");
+  for (const auto &entry : entries) {
+    const auto name = entry.getRelativePathFrom(staging);
+    if (!regularFile(entry) || (name != "project.json" && name != "history.json" &&
+        !(name.startsWith("blobs/") && hash(name.substring(6)))) ||
+        entry.getSize() <= 0 || entry.getSize() > 64 * 1024 * 1024 || (total += entry.getSize()) > maximumTotalBytes)
+      return fail("Invalid content archive file");
+    builder.addFile(entry, name.startsWith("blobs/") ? 0 : 6, name);
+  }
+  auto output = file.createOutputStream();
+  if (!output) return fail("Cannot create archive");
+  chmod(file.getFullPathName().toRawUTF8(), 0600);
+  const bool written = builder.writeToStream(*output, nullptr);
+  output->flush();
+  const bool ok = written && output->getStatus().wasOk();
+  output.reset();
+  return ok && syncFile(file) ? juce::Result::ok() : fail("Cannot save archive");
 }
 } // namespace ayotbi

@@ -42,7 +42,14 @@ export const projectAssetMetadataSchema = z.strictObject({
 });
 const asset = z.strictObject({
   id: hash,
-  name: z.string().min(1).max(256),
+  name: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine(
+      (name) =>
+        !name.includes("/") && !name.includes("\\") && !/[\r\n]/.test(name),
+    ),
   content: blobReferenceSchema,
   format: z.literal("wav"),
   sampleRate: z.literal(48000),

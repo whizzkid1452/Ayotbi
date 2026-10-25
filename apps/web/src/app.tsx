@@ -2,6 +2,7 @@ import { TrackMixer } from "./bridge/components/track-mixer";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BridgeController } from "./bridge/bridge-controller";
 import { useEditorLease } from "./bridge/hooks/use-editor-lease";
+import { ProjectFiles } from "./bridge/components/project-files";
 import { Waveform } from "./bridge/components/waveform";
 import { PadSequencer } from "./bridge/components/pad-sequencer";
 import { SampleImport } from "./bridge/components/sample-import";
@@ -35,8 +36,14 @@ export function App({ controller }: { controller: BridgeController }) {
       )
     : !!snapshot?.sample;
   const parameter = plugin?.parameters[parameterIndex];
+  const projectFileStatus = snapshot?.projectFilesStatus?.status;
+  const projectFilesBusy =
+    projectFileStatus === "choosing" ||
+    projectFileStatus === "opening" ||
+    projectFileStatus === "saving";
   const disabled =
     !hasLease ||
+    projectFilesBusy ||
     state.status !== "connected" ||
     state.isBusy ||
     !!snapshot?.preparingSample ||
@@ -143,6 +150,16 @@ export function App({ controller }: { controller: BridgeController }) {
           </p>
         </section>
         <div className="editor">
+          <ProjectFiles
+            snapshot={snapshot}
+            disabled={disabled}
+            onSave={() => {
+              void controller.execute({ type: "project.savePackage" });
+            }}
+            onOpen={() => {
+              void controller.execute({ type: "project.openPackage" });
+            }}
+          />
           <section className="panel sample">
             <div className="section-title">
               <div>

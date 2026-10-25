@@ -44,6 +44,8 @@ export const commandOperationSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("project.undo") }),
   z.strictObject({ type: z.literal("project.redo") }),
   z.strictObject({ type: z.literal("project.exportWav") }),
+  z.strictObject({ type: z.literal("project.savePackage") }),
+  z.strictObject({ type: z.literal("project.openPackage") }),
 ]);
 
 export const bridgeCommandSchema = z.strictObject({
@@ -72,6 +74,26 @@ export const exportStatusSchema = z.discriminatedUnion("status", [
     tailTruncated: z.boolean(),
   }),
   z.strictObject({ status: z.literal("failed"), message: z.string() }),
+]);
+
+const projectFileAction = z.enum(["save", "open"]);
+export const projectFilesStatusSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("choosing"), action: projectFileAction }),
+  z.strictObject({ status: z.literal("saving"), action: z.literal("save") }),
+  z.strictObject({ status: z.literal("opening"), action: z.literal("open") }),
+  z.strictObject({
+    status: z.literal("succeeded"),
+    action: projectFileAction,
+    fileName: z.string(),
+    sourceRevision: revision,
+    backupName: z.string(),
+  }),
+  z.strictObject({
+    status: z.literal("failed"),
+    action: projectFileAction,
+    message: z.string(),
+    rollback: z.enum(["restored", "unverified"]),
+  }),
 ]);
 
 export const bridgeSnapshotSchema = z.strictObject({
@@ -111,6 +133,7 @@ export const bridgeSnapshotSchema = z.strictObject({
   preparingSample: z.boolean().optional(),
   sequence: sequenceSnapshotSchema.optional(),
   sequenceStep: z.number().int().min(0).max(127).optional(),
+  projectFilesStatus: projectFilesStatusSchema.nullable().optional(),
   canUndo: z.boolean(),
   canRedo: z.boolean(),
   exportStatus: exportStatusSchema.nullable().optional(),

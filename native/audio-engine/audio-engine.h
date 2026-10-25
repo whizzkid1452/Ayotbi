@@ -69,6 +69,7 @@ public:
                                    std::unique_ptr<PreparedSequence> preparedSequence);
   bool setParameter(int index, float value);
   void openEditor();
+  void closeEditor() { editorWindow.reset(); }
   void setPlaying(bool value) {
     if (!value) sequenceReset.store(true);
     playing.store(value);

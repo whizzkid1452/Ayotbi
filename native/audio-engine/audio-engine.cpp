@@ -539,6 +539,7 @@ juce::String AudioEngine::restorePreparedState(const juce::var &state, PreparedS
   if (!preparedSequence || (state.hasProperty("sequence") && !parseSequence(state["sequence"], expected)) ||
       juce::JSON::toString(serializeSequence(expected), true) != juce::JSON::toString(serializeSequence(preparedSequence->document), true))
     return juce::String::fromUTF8("복원할 패턴과 준비한 소리가 다릅니다.");
+  DeviceMutation mutation(*this);
   const auto error = restoreNonSampleState(state, true);
   if (error.isNotEmpty()) return error;
   applyPreparedSequence(std::move(preparedSequence));

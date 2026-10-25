@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { bridgeCommandSchema } from "./bridge-protocol";
+import { bridgeCommandSchema, PROTOCOL_VERSION } from "./bridge-protocol";
 import { sequenceSnapshotSchema } from "./sequence-protocol";
 
 const command = (operation: unknown) => ({
-  protocolVersion: 1,
+  protocolVersion: PROTOCOL_VERSION,
   commandId: "sequence-1",
   expectedRevision: 0,
   operation,

@@ -5,10 +5,40 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  # A PR diff is cumulative. A push diff is not: a later docs-only push must
+  # never cancel validation of an earlier native push.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
-  web:
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      native: ${{ steps.scope.outputs.native }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 .github/scripts/test_ci_scope.py
+      - id: scope
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/ci_scope.py
+  web:
+    needs: changes
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require successful change detection
+        env:
+          DETECTION_RESULT: ${{ needs.changes.result }}
+        run: test "$DETECTION_RESULT" = success
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -16,29 +46,55 @@ jobs:
           node-version: 26.4.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check documentation formatting
+        if: needs.changes.outputs.full != 'true'
+        run: pnpm format:check
       - run: pnpm check
+        if: needs.changes.outputs.full == 'true'
       - run: pnpm evidence:phase0 --scope javascript
+        if: needs.changes.outputs.full == 'true'
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.full == 'true'
         with:
           name: phase0-web-evidence
           path: build/evidence/phase0/javascript
           if-no-files-found: error
           retention-days: 14
   native:
-    runs-on: macos-15
+    needs: changes
+    if: ${{ always() && !cancelled() }}
+    # Keep the required check name, but do not allocate macOS for unrelated edits.
+    runs-on: ${{ needs.changes.outputs.native == 'true' && 'macos-15' || 'ubuntu-latest' }}
+    timeout-minutes: 45
     steps:
+      - name: Require successful change detection
+        env:
+          DETECTION_RESULT: ${{ needs.changes.result }}
+        run: test "$DETECTION_RESULT" = success
+      - name: Report why macOS validation is unnecessary
+        if: needs.changes.outputs.native != 'true'
+        run: echo 'macOS not run; only documentation or isolated web files changed.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.native == 'true'
       - uses: actions/cache@v4
+        if: needs.changes.outputs.native == 'true'
         with:
           path: build/native/_deps
-          key: juce-9.0.4-httplib-0.61.0-macos-15
+          key: native-deps-macos-15-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt') }}
       - run: cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Debug
+        if: needs.changes.outputs.native == 'true'
       - run: cmake --build build/native --parallel 4
+        if: needs.changes.outputs.native == 'true'
       - run: ctest --test-dir build/native --output-on-failure
+        if: needs.changes.outputs.native == 'true'
       - run: python3 scripts/test-native-bridge.py
+        if: needs.changes.outputs.native == 'true'
       - run: python3 scripts/test-ai-plans.py
+        if: needs.changes.outputs.native == 'true'
       - run: python3 scripts/collect-phase0-evidence.py --scope native
+        if: needs.changes.outputs.native == 'true'
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.native == 'true'
         with:
           name: phase0-native-evidence
           path: build/evidence/phase0/native

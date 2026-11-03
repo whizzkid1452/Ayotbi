@@ -13,3 +13,5 @@ ctest --preset macos-debug
 플랫폼별 준비·실행 경로와 검증 한계는 [빌드 안내](docs/building.md)를 참고한다.
 
 곡의 데이터 구조·단위·정규화 규칙은 [프로젝트 형식](docs/project-format.md)에 정리한다.
+
+편집 API와 재시도·Undo 계약은 [프로젝트 편집 API](docs/project-editor.md)를 참고한다.

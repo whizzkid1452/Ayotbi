@@ -1,0 +1,88 @@
+#pragma once
+
+#include "Project.h"
+
+#include <memory>
+#include <set>
+
+namespace ayotbi::project {
+
+enum class PutMode { create, replace };
+
+template <typename T>
+struct Put {
+    Id id;
+    T value;
+    PutMode mode = PutMode::create;
+};
+
+template <typename T>
+struct Erase { Id id; };
+
+struct SetSettings {
+    std::string name;
+    int ticksPerQuarter = 960;
+    int sampleRateHz = 48000;
+    double masterGainDb = 0.0;
+};
+struct SetTrackOrder { std::vector<Id> ids; };
+struct SetTimeMap {
+    std::vector<TempoPoint> tempo;
+    std::vector<TimeSignature> meters;
+};
+using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,
+    Put<Track>, Erase<Track>, Put<AudioAsset>, Erase<AudioAsset>,
+    Put<AudioClip>, Erase<AudioClip>, Put<Pattern>, Erase<Pattern>,
+    Put<MidiClip>, Erase<MidiClip>, Put<Plugin>, Erase<Plugin>,
+    Put<Route>, Erase<Route>, Put<AutomationLane>, Erase<AutomationLane>>;
+struct Apply { std::vector<Command> commands; };
+struct Undo {};
+struct Redo {};
+using EditAction = std::variant<Apply, Undo, Redo>;
+using Revision = std::uint64_t;
+
+struct EditRequest {
+    Id requestId;
+    Id generation;
+    Revision baseRevision = 0;
+    EditAction action;
+    int commandVersion = 1;
+};
+
+struct EditResult {
+    bool accepted = false;
+    Revision revision = 0;
+    std::vector<std::string> changedPaths;
+    ValidationIssues errors;
+    bool operator==(const EditResult&) const = default;
+};
+
+struct ProjectSnapshot {
+    std::shared_ptr<const Project> project;
+    Id generation;
+    Revision revision = 0;
+};
+
+// Single control-thread owner. Never call from an audio callback.
+// A new editor after load/switch requires a new generation supplied by the caller.
+class Editor {
+public:
+    explicit Editor(Project, Id generation, std::size_t undoLimit = 128, std::size_t requestLimit = 4096);
+    [[nodiscard]] ProjectSnapshot snapshot() const;
+    [[nodiscard]] EditResult execute(const EditRequest&);
+    [[nodiscard]] bool canUndo() const;
+    [[nodiscard]] bool canRedo() const;
+    [[nodiscard]] std::set<std::string> referencedContent() const;
+
+private:
+    struct CachedRequest { std::string fingerprint; EditResult result; };
+    Id generation_;
+    Revision revision_ = 0;
+    std::vector<std::shared_ptr<const Project>> history_;
+    std::size_t cursor_ = 0;
+    std::size_t undoLimit_;
+    std::size_t requestLimit_;
+    std::map<Id, CachedRequest> requests_;
+};
+
+}

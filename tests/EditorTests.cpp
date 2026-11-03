@@ -1,0 +1,182 @@
+#include "project/Editor.h"
+
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+using namespace ayotbi::project;
+namespace {
+int checks = 0;
+void require(bool condition, const char* message)
+{
+    ++checks;
+    if (!condition) throw std::runtime_error(message);
+}
+Project emptyProject()
+{
+    Project p; p.id = "song"; p.name = "곡"; return p;
+}
+EditRequest request(std::string id, Revision revision, EditAction action)
+{
+    return { std::move(id), "activation-a", revision, std::move(action), 1 };
+}
+void expectError(const EditResult& result, const std::string& code)
+{
+    require(!result.accepted, "Invalid request must fail");
+    require(std::any_of(result.errors.begin(), result.errors.end(), [&](const auto& e) { return e.code == code; }), "Expected error code");
+}
+Apply createTrack()
+{
+    return { { Put<Track> { "audio", Track { "보컬" } }, SetTrackOrder { { "audio" } },
+               Put<Route> { "output", Route { "audio" } } } };
+}
+void testAtomicHistory()
+{
+    Editor editor(emptyProject(), "activation-a");
+    const auto original = editor.snapshot();
+    const auto create = request("create", 0, createTrack());
+    const auto created = editor.execute(create);
+    require(created.accepted && created.revision == 1, "Atomic track and route creation succeeds");
+    require(created.changedPaths == std::vector<std::string> { "routes/output", "trackOrder", "tracks/audio" }, "Changed paths are deterministic");
+    require(original.project->tracks.empty(), "Prior snapshot is immutable");
+    require(editor.canUndo() && !editor.canRedo(), "Creation adds one undo step");
+    require(editor.execute(create) == created, "Retry preserves the exact result");
+    require(editor.snapshot().revision == 1, "Retry does not change revision");
+
+    const auto beforeFailure = editor.snapshot();
+    auto partial = request("partial", 1, Apply { { SetSettings { "changed" }, Erase<Track> { "missing" } } });
+    const auto failed = editor.execute(partial);
+    expectError(failed, "missing_object");
+    require(failed.errors.front().path == "commands/1/missing", "Command errors identify their index");
+    require(editor.snapshot().project == beforeFailure.project && editor.snapshot().revision == 1, "Mid-transaction failure leaves state unchanged");
+    const auto dangling = editor.execute(request("dangling", 1, Apply { { Erase<Track> { "audio" } } }));
+    expectError(dangling, "missing_track");
+    require(editor.snapshot().project == beforeFailure.project, "Final integrity failure rolls back every command");
+
+    auto changedTrack = editor.snapshot().project->tracks.at("audio"); changedTrack.gainDb = -3.0;
+    const auto changed = editor.execute(request("gain", 1, Apply { { Put<Track> { "audio", changedTrack, PutMode::replace } } }));
+    require(changed.accepted && changed.revision == 2, "Track replacement increments revision");
+    require(editor.execute(partial) == failed, "Failed retry preserves its original revision and errors");
+    require(editor.execute(create) == created, "Old successful request replays after other edits");
+    auto conflicting = create; std::get<Apply>(conflicting.action).commands.clear();
+    expectError(editor.execute(conflicting), "request_id_conflict");
+    expectError(editor.execute(request("stale", 1, Undo {})), "stale_revision");
+    auto undo = request("undo", 2, Undo {});
+    const auto undone = editor.execute(undo);
+    require(undone.accepted && undone.revision == 3, "Undo increments revision rather than rolling it back");
+    require(editor.snapshot().project->tracks.at("audio").gainDb == 0.0, "Undo restores exact previous state");
+    require(editor.execute(undo) == undone && editor.snapshot().revision == 3, "Retried undo runs once");
+    require(editor.canRedo(), "Undo exposes redo");
+    const auto noop = editor.execute(request("noop", 3, Apply {}));
+    require(noop.accepted && noop.revision == 3 && noop.changedPaths.empty(), "No-op preserves revision");
+    require(editor.canRedo(), "No-op preserves redo");
+    const auto redone = editor.execute(request("redo", 3, Redo {}));
+    require(redone.accepted && redone.revision == 4 && *editor.snapshot().project != *beforeFailure.project, "Redo restores edited state");
+    require(editor.snapshot().project->tracks.at("audio").gainDb == -3.0, "Redo restores gain");
+    require(editor.execute(request("undo-again", 4, Undo {})).accepted, "Second undo succeeds");
+    require(editor.execute(request("branch", 5, Apply { { SetSettings { "별도 편집" } } })).accepted, "Edit after undo succeeds");
+    require(!editor.canRedo(), "Edit after undo discards redo");
+    expectError(editor.execute(request("empty-redo", 6, Redo {})), "nothing_to_redo");
+    require(editor.execute(request("undo-branch", 6, Undo {})).accepted, "Undo branch edit");
+    require(editor.execute(request("undo-create", 7, Undo {})).accepted, "Whole creation undo");
+    require(*editor.snapshot().project == *original.project, "Undo creation removes track, order and route together");
+    expectError(editor.execute(request("empty-undo", 8, Undo {})), "nothing_to_undo");
+}
+
+void testAllObjectCommandsAndPins()
+{
+    Editor editor(emptyProject(), "activation-a");
+    const auto hash = std::string(64, 'a');
+    const auto stateHash = std::string(64, 'b');
+    Apply all { {
+        Put<Track> { "audio", Track { "Audio", TrackKind::audio, 0, 0, false, false, { "fx" } } },
+        Put<Track> { "midi", Track { "MIDI", TrackKind::midi } },
+        SetTrackOrder { { "audio", "midi" } },
+        Put<Route> { "out-a", Route { "audio" } }, Put<Route> { "out-m", Route { "midi" } },
+        Put<AudioAsset> { hash, AudioAsset { 48000, 2, { 96000 } } },
+        Put<AudioClip> { "clip", AudioClip { "audio", hash, { 0 }, { 0 }, { 48000 } } },
+        Put<Pattern> { "pattern", Pattern { { 960 }, { { "note", Note { { 0 }, { 240 } } } } } },
+        Put<MidiClip> { "midi-clip", MidiClip { "midi", "pattern", { 0 }, { 0 }, { 960 } } },
+        Put<Plugin> { "fx", Plugin { PluginFormat::vst3, "test.fx", stateHash, { { "gain", 0.5 } } } },
+        Put<AutomationLane> { "lane", AutomationLane { AutomationTarget::pluginParameter, "fx", "gain", { { "point", { { 0 }, 0.5 } } } } },
+        SetTimeMap { { { "tempo-new", { 0 }, 140 } }, { { "meter-new", { 0 }, 3, 4 } } }
+    } };
+    require(editor.execute(request("all", 0, all)).accepted, "All entity types and time maps are editable");
+    const auto full = editor.snapshot();
+    require(editor.referencedContent() == std::set<std::string> { hash, stateHash }, "Assets and plugin states are pinned");
+    Apply remove { { Erase<Track> { "audio" }, Erase<Track> { "midi" }, SetTrackOrder {},
+        Erase<Route> { "out-a" }, Erase<Route> { "out-m" }, Erase<AudioAsset> { hash }, Erase<AudioClip> { "clip" },
+        Erase<Pattern> { "pattern" }, Erase<MidiClip> { "midi-clip" }, Erase<Plugin> { "fx" }, Erase<AutomationLane> { "lane" } } };
+    require(editor.execute(request("remove", 1, remove)).accepted, "Explicit related removals are one valid transaction");
+    require(editor.snapshot().project->tracks.empty(), "Removal applied");
+    require(editor.referencedContent() == std::set<std::string> { hash, stateHash }, "Undo protects removed content");
+    require(editor.execute(request("undo", 2, Undo {})).accepted, "Undo restores all entity types");
+    require(*editor.snapshot().project == *full.project, "Restored state is exact");
+}
+
+void testInvalidRequests()
+{
+    Editor editor(emptyProject(), "activation-a");
+    auto r = request("invalid", 0, Apply {}); r.generation = "activation-old";
+    expectError(editor.execute(r), "wrong_generation");
+    r = request("invalid", 0, Apply {}); r.commandVersion = 2;
+    expectError(editor.execute(r), "unsupported_command_version");
+    r = request("bad/id", 0, Apply {}); expectError(editor.execute(r), "invalid_request_id");
+    r = request("many", 0, Apply { std::vector<Command>(4097, SetTrackOrder {}) });
+    expectError(editor.execute(r), "too_many_commands");
+    r = request("utf8", 0, Apply { { SetSettings { std::string(1, '\xff') } } });
+    expectError(editor.execute(r), "invalid_payload");
+    auto invalid = request("nan", 0, Apply { { SetSettings { "name", 960, 48000, std::numeric_limits<double>::quiet_NaN() } } });
+    const auto failed = editor.execute(invalid);
+    expectError(failed, "invalid_number");
+    require(editor.execute(invalid) == failed, "Even invalid NaN requests retry consistently");
+    std::get<SetSettings>(std::get<Apply>(invalid.action).commands.front()).masterGainDb = std::numeric_limits<double>::infinity();
+    expectError(editor.execute(invalid), "request_id_conflict");
+    expectError(editor.execute(request("replace", 0, Apply { { Put<Track> { "missing", Track {}, PutMode::replace } } })), "missing_object");
+    require(editor.execute(request("create", 0, createTrack())).accepted, "Valid request follows invalid inputs");
+    expectError(editor.execute(request("duplicate", 1, createTrack())), "already_exists");
+    auto invalidEnum = createTrack();
+    std::get<Put<Track>>(invalidEnum.commands[0]).value.kind = static_cast<TrackKind>(99);
+    std::get<Put<Track>>(invalidEnum.commands[0]).mode = PutMode::replace;
+    auto enumRequest = request("enum", 1, invalidEnum);
+    const auto enumError = editor.execute(enumRequest);
+    require(!enumError.accepted, "Invalid enum is rejected");
+    std::get<Put<Track>>(std::get<Apply>(enumRequest.action).commands[0]).value.kind = static_cast<TrackKind>(100);
+    expectError(editor.execute(enumRequest), "request_id_conflict");
+    require(editor.snapshot().revision == 1, "Rejected requests do not change revision");
+    bool threw = false;
+    try { Editor invalidEditor(Project {}, "activation-a"); } catch (const std::invalid_argument&) { threw = true; }
+    require(threw, "Invalid initial project is rejected");
+}
+
+void testLimitsAndGenerations()
+{
+    Editor editor(emptyProject(), "activation-a", 1, 10);
+    require(editor.execute(request("one", 0, Apply { { Put<AudioAsset> { std::string(64, 'a'), AudioAsset { 48000, 1, { 100 } } } } })).accepted, "Content edit succeeds");
+    require(editor.execute(request("two", 1, Apply { { Erase<AudioAsset> { std::string(64, 'a') } } })).accepted, "Content removal succeeds");
+    require(editor.referencedContent().size() == 1, "Retained undo pins content");
+    require(editor.execute(request("three", 2, Apply { { SetSettings { "new" } } })).accepted, "Third edit succeeds");
+    require(editor.referencedContent().empty(), "Expired undo releases content pins");
+    require(editor.execute(request("undo", 3, Undo {})).accepted, "Most recent undo remains");
+    require(!editor.canUndo(), "Undo retention is bounded");
+    Editor limited(emptyProject(), "activation-a", 1, 1);
+    const auto r = request("one", 0, Apply { { SetSettings { "new" } } });
+    const auto result = limited.execute(r);
+    require(result.accepted, "First request accepted at capacity one");
+    expectError(limited.execute(request("two", 1, Undo {})), "request_capacity");
+    require(limited.execute(r) == result, "Ledger never evicts a retry result to admit another request");
+    Editor replacement(*editor.snapshot().project, "activation-b");
+    expectError(replacement.execute(request("late", 0, Apply {})), "wrong_generation");
+}
+}
+
+int main()
+{
+    try {
+        testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations();
+        std::cout << checks << " editor checks passed\n"; return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "Editor test failed after " << checks << " checks: " << e.what() << '\n'; return 1;
+    }
+}

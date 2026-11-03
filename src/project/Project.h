@@ -152,6 +152,7 @@ struct ValidationIssue {
     std::string path;
     std::string code;
     std::string message;
+    bool operator==(const ValidationIssue&) const = default;
 };
 
 using ValidationIssues = std::vector<ValidationIssue>;

@@ -39,6 +39,37 @@ if(AYOTBI_BUILD_DESKTOP)
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
     )
+
+    juce_add_gui_app(AyotbiAudioProbe
+        PRODUCT_NAME "Ayotbi Audio Probe"
+        COMPANY_NAME "Ayotbi"
+        BUNDLE_ID "com.ayotbi.audio-probe"
+        VERSION "${PROJECT_VERSION}"
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "Audio input is used only when explicitly selected for a diagnostic probe."
+    )
+    target_sources(AyotbiAudioProbe PRIVATE src/audio_probe/Main.cpp)
+    target_include_directories(AyotbiAudioProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_definitions(AyotbiAudioProbe PRIVATE
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=0 JUCE_PLUGINHOST_AU=0
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0
+    )
+    target_link_libraries(AyotbiAudioProbe PRIVATE
+        tracktion::tracktion_engine
+        juce::juce_recommended_config_flags
+    )
+
+    set(AYOTBI_ASIO_SDK_PATH "" CACHE PATH "ASIO SDK directory for Windows audio probes")
+    if(WIN32 AND AYOTBI_ASIO_SDK_PATH)
+        if(NOT EXISTS "${AYOTBI_ASIO_SDK_PATH}/common/iasiodrv.h")
+            message(FATAL_ERROR "ASIO SDK must contain common/iasiodrv.h")
+        endif()
+        target_include_directories(AyotbiAudioProbe PRIVATE "${AYOTBI_ASIO_SDK_PATH}/common")
+        target_compile_definitions(AyotbiAudioProbe PRIVATE JUCE_ASIO=1)
+    else()
+        target_compile_definitions(AyotbiAudioProbe PRIVATE JUCE_ASIO=0)
+    endif()
 endif()
 
 if(BUILD_TESTING)
@@ -53,5 +84,9 @@ if(BUILD_TESTING)
     if(TARGET Ayotbi)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
+        add_test(NAME audio-probe-startup
+            COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiAudioProbe>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyAudioProbe.cmake")
+        set_tests_properties(audio-probe-startup PROPERTIES TIMEOUT 30)
     endif()
 endif()

@@ -2,6 +2,26 @@
 
 기준일: 2026년 11월 4일. [제품 개발 계획](development-plan.md)을 구현과 검증 단위로 나눈 실행 계획이다. P01 등의 식별자는 실제 GitHub PR 번호와 구분한다.
 
+## 현재 구현 상태
+
+2026년 11월 4일 로컬 검증 기준이다. 계획 전체의 완료를 뜻하지 않으며 모든 PR은 Draft 상태다. 상세 근거와 대기 항목은 [협업 기록](coordination.md)을 따른다.
+
+| 계획 항목 | PR | 현재 결과 |
+| --- | --- | --- |
+| 계획·협업 기록 | [#34](https://github.com/whizzkid1452/Ayotbi/pull/34) | 문서 저장 |
+| P01 빌드 기반 | [#35](https://github.com/whizzkid1452/Ayotbi/pull/35) | macOS 앱·headless 검증. Windows·Linux 실행 미확인 |
+| P02 장치 진단 | [#36](https://github.com/whizzkid1452/Ayotbi/pull/36) | CoreAudio 입력 없는 짧은 실행 확인. 실입력·루프백·Windows·장기 부하 미검증 |
+| P03 플러그인 진단 | [#41](https://github.com/whizzkid1452/Ayotbi/pull/41) | macOS 테스트 VST3·기본 AU와 worker 실패·시간 초과 확인 |
+| P04 엔진 채택 검증 | [#42](https://github.com/whizzkid1452/Ayotbi/pull/42) | 모델 편집·Undo·플러그인 상태·WAV 연결 실험 통과. 채택 조건은 대기 |
+| P05 모델 | [#37](https://github.com/whizzkid1452/Ayotbi/pull/37) | 검증 104개 통과 |
+| P06 편집 API | [#38](https://github.com/whizzkid1452/Ayotbi/pull/38) | 검증 83개 통과 |
+| P07 저장·복구 | [#39](https://github.com/whizzkid1452/Ayotbi/pull/39) | 검증 102개와 프로세스 종료·쓰기 실패 복구 확인 |
+| P08 스냅샷 일관성 | 미착수 | P04에서 통제한 플러그인 복원 실험만 있음. 일반 저장 조정 계층은 남아 있음 |
+| P09 헤드리스 도구 | [#40](https://github.com/whizzkid1452/Ayotbi/pull/40) | diff/병합 31개와 실제 CLI·공통 fixture 검증 통과 |
+| P10-P36 | 미착수 | 아래 의존 관계와 단계별 통과 조건에 따라 진행 |
+
+통합 브랜치에서 macOS 전체 빌드와 CTest 11개를 통과했다. 코어 6개 CTest는 ASan·UBSan에서도 통과했다. GitHub PR 병합, 원격 CI 실행, 제품 배포는 수행하지 않았다.
+
 ## 1. 목표와 확정한 범위
 
 0-4단계를 36개의 구현 PR로 나눈다. 계획 수립 시점의 저장소에는 제품 개발 계획만 있으므로 빌드 환경부터 구성한다.

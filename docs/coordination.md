@@ -35,7 +35,8 @@
 - [P06 편집 트랜잭션 PR #38](https://github.com/whizzkid1452/Ayotbi/pull/38): Draft 등록 완료. 편집 검증 83개, 기존 모델 검증 104개와 CTest 3개 통과. ASan·UBSan에서도 통과했다. 메모리 요청 원장·Undo 보관량과 제어 스레드 계약을 문서화했다.
 - [P07 저장·복구 PR #39](https://github.com/whizzkid1452/Ayotbi/pull/39): Draft 등록 완료. 저장 검증 102개, 실제 자식 프로세스 종료 및 OS 쓰기 실패 후 복구 확인. CTest 4개와 ASan·UBSan 통과. 전원 차단·실제 ENOSPC·Windows/Linux는 미검증이다.
 - [P09 헤드리스 도구 PR #40](https://github.com/whizzkid1452/Ayotbi/pull/40): Draft 등록 완료. diff·초기 병합 검증 31개, 실제 CLI·공통 fixture 검증, CTest 6개와 ASan·UBSan 통과. 전체 음악 병합 정책은 P24-P26 범위다.
-- P03 플러그인 별도 프로세스 스캔·상태 복원 진단 도구 구현 중. 작업 브랜치: feature/plugin-probe. 작업 경로: ../Ayotbi-worktrees/native-foundation. P02 위에 쌓는다.
+- [P03 플러그인 진단 PR #41](https://github.com/whizzkid1452/Ayotbi/pull/41): Draft 등록 완료. macOS CTest 5개 통과. 테스트 VST3·기본 AU의 새 인스턴스 상태 복원, 비정상 종료·SIGKILL·시간 초과·잘못된 보고서·실패 후 계속 실행을 확인했다.
+- P04 모델·엔진 연결 검증 구현 중. 작업 경로: ../Ayotbi-worktrees/engine-validation. feature/engine-validation-base는 #40과 #41을 로컬 통합한 검토 기반 브랜치다. main 또는 GitHub PR을 병합하지 않았다. feature/engine-validation에서 합성 WAV·모델 gain/Undo·VST3 상태 저장·재로드·오프라인 WAV 출력을 검증한다. 실제 마이크 녹음 검증은 별도다.
 - P03/P04의 엔진 채택 검증과 병행할 수 있는 엔진 독립 코어부터 진행한다. P10 이후 엔진 의존 기능은 채택 조건 확인 후 연결한다.
 - Draft PR 생성은 승인받았다. 병합이나 유료 라이선스 구매를 승인받은 것으로 해석하지 않는다.
 
@@ -46,7 +47,7 @@
 | Dot 전달 위치 | 현재 도구 목록에는 다른 Codex 대화로 직접 메시지를 보내는 경로가 없고, 브라우저 목록에도 Dot이 없음. 사용자에게 이 문서와 계획 파일의 로컬 경로를 전달함 | Dot이 읽었다는 확인 전에는 알림 완료로 표시하지 않음. 별도 대화에서는 저장소의 feature/implementation-plan 브랜치 또는 위 PR #34로도 확인 가능 |
 | 원격 CI 실행 | 기존 PR #33에는 Actions 사용 한도·비용 때문에 원격 실행을 보류한 기록이 있음. 현재 예산은 미확인 | 로컬 검증과 원격 설정을 구분해 기록하고, 비용 상태를 확인한 뒤 원격 실행 정책 확정 |
 | 외부 배포 라이선스 | 비공개 배포 방향만 확정. JUCE·Tracktion의 사용 권한 확보 여부는 미확인 | P04에서 고정한 버전의 조건과 실제 사용 권한 확인. 구매나 계약 수락은 별도 결정 |
-| 지원 장비 | 현재 호스트는 macOS arm64. Windows 실장치와 오디오 루프백 시험은 미실시 | P02-P04 측정 기록을 확보하기 전 지원 검증 완료로 표시하지 않음 |
+| 지원 장비 | 현재 호스트는 macOS arm64. Windows 실장치와 오디오 루프백 시험은 미실시. 사용 가능한 Windows 실행 환경·루프백 장비와 보유 라이선스를 사용자에게 질문함 | 답변 대기. P02-P04 측정 기록을 확보하기 전 지원 검증 완료로 표시하지 않음 |
 
 ## 기록 원칙
 

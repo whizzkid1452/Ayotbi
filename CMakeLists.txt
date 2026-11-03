@@ -13,7 +13,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -34,6 +34,9 @@ else()
 endif()
 
 configure_file(cmake/BuildInfo.h.in generated/ayotbi/BuildInfo.h @ONLY)
+
+add_executable(ayotbi-project src/tools/ProjectMain.cpp)
+target_link_libraries(ayotbi-project PRIVATE ayotbi_storage nlohmann_json::nlohmann_json)
 
 add_executable(ayotbi-build-info src/tools/BuildInfoMain.cpp)
 target_include_directories(ayotbi-build-info PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -63,6 +66,15 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-diff-tests tests/ProjectDiffTests.cpp)
+    target_link_libraries(ayotbi-diff-tests PRIVATE ayotbi_project)
+    add_test(NAME project-diff COMMAND ayotbi-diff-tests)
+    set_tests_properties(project-diff PROPERTIES TIMEOUT 10)
+    add_test(NAME project-cli COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:ayotbi-project>"
+        "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/project-tools"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyProjectTool.cmake")
+    set_tests_properties(project-cli PROPERTIES TIMEOUT 20)
     add_executable(ayotbi-storage-tests tests/StorageTests.cpp)
     target_link_libraries(ayotbi-storage-tests PRIVATE ayotbi_storage)
     add_test(NAME project-storage COMMAND ayotbi-storage-tests)

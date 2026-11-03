@@ -29,8 +29,9 @@
 - 저장소: https://github.com/whizzkid1452/Ayotbi (비공개)
 - 계획 브랜치: feature/implementation-plan
 - [계획과 협업 기록 PR #34](https://github.com/whizzkid1452/Ayotbi/pull/34): Draft 등록 완료. 36개 PR 식별자, 상대 링크, UTF-8, diff 검사를 통과했다.
-- P01 작업 브랜치: feature/native-foundation. 작업 경로: ../Ayotbi-worktrees/native-foundation.
-- Tracktion v3.2.0과 그 릴리스가 지정한 JUCE 8.0.6 조합을 고정하고 네이티브 빌드 기반을 구현 중이다.
+- [P01 빌드 기반 PR #35](https://github.com/whizzkid1452/Ayotbi/pull/35): Draft 등록 완료. macOS 앱 빌드·CTest 2개, headless 빌드·CTest 1개, 실제 창 실행 확인. Windows·Linux·원격 CI는 미검증이다.
+- P02 작업 브랜치: feature/audio-device-probe. 선행 브랜치: feature/native-foundation. 작업 경로: ../Ayotbi-worktrees/native-foundation.
+- Tracktion v3.2.0과 그 릴리스가 지정한 JUCE 8.0.6 조합을 고정했다. 입력 장치를 명시할 때만 마이크를 여는 장치 진단 도구를 구현 중이다.
 - Draft PR 생성은 승인받았다. 병합이나 유료 라이선스 구매를 승인받은 것으로 해석하지 않는다.
 
 ## 결정 대기 항목

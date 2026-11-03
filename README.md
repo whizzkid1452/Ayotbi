@@ -13,3 +13,5 @@ ctest --preset macos-debug
 플랫폼별 준비·실행 경로와 검증 한계는 [빌드 안내](docs/building.md)를 참고한다.
 
 Tracktion 장치 연결과 처리 시간 측정은 [오디오 진단 도구](docs/audio-probe.md)로 수행한다. 입력 장치를 명시하지 않으면 마이크를 열지 않는다.
+
+별도 프로세스의 VST3·AU 검증은 [플러그인 진단](docs/plugin-probe.md)을 참고한다.

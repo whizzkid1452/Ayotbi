@@ -1,0 +1,11 @@
+execute_process(COMMAND "${PROGRAM}" --scan --format AudioUnit --candidate "AudioUnit:Effects/aufx,lmtr,appl"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Apple AUPeakLimiter scan/restore failed: ${output} ${errors}")
+endif()
+string(JSON difference GET "${output}" results 0 plugins 0 maxParameterDifferenceAfterRestore)
+string(JSON bytes GET "${output}" results 0 plugins 0 stateBytes)
+string(JSON peak GET "${output}" results 0 plugins 0 afterPeak)
+if(difference GREATER 0.00001 OR bytes LESS 1 OR peak LESS_EQUAL 0)
+    message(FATAL_ERROR "AU state or non-silent offline output was not restored: ${output}")
+endif()

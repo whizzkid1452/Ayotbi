@@ -60,6 +60,30 @@ if(AYOTBI_BUILD_DESKTOP)
         juce::juce_recommended_config_flags
     )
 
+    juce_add_gui_app(AyotbiPluginProbe
+        PRODUCT_NAME "Ayotbi Plugin Probe" COMPANY_NAME "Ayotbi"
+        BUNDLE_ID "com.ayotbi.plugin-probe" VERSION "${PROJECT_VERSION}")
+    target_sources(AyotbiPluginProbe PRIVATE src/plugin_probe/Main.cpp src/plugin_probe/ChildRunner.cpp)
+    target_include_directories(AyotbiPluginProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_definitions(AyotbiPluginProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>)
+    target_link_libraries(AyotbiPluginProbe PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+
+    if(APPLE)
+        target_link_libraries(AyotbiPluginProbe PRIVATE "-framework CoreAudioKit")
+    endif()
+
+    if(BUILD_TESTING)
+        juce_add_plugin(AyotbiTestGain
+            COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-gain"
+            PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atgn
+            FORMATS VST3 PRODUCT_NAME "Ayotbi Test Gain" COPY_PLUGIN_AFTER_BUILD FALSE
+            IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE)
+        target_sources(AyotbiTestGain PRIVATE tests/plugins/GainProcessor.cpp)
+        target_compile_definitions(AyotbiTestGain PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(AyotbiTestGain PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+    endif()
+
     set(AYOTBI_ASIO_SDK_PATH "" CACHE PATH "ASIO SDK directory for Windows audio probes")
     if(WIN32 AND AYOTBI_ASIO_SDK_PATH)
         if(NOT EXISTS "${AYOTBI_ASIO_SDK_PATH}/common/iasiodrv.h")
@@ -84,6 +108,18 @@ if(BUILD_TESTING)
     if(TARGET Ayotbi)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
+        get_target_property(AYOTBI_TEST_GAIN_BUNDLE AyotbiTestGain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        add_test(NAME plugin-probe
+            COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiPluginProbe>"
+                "-DPLUGIN=${AYOTBI_TEST_GAIN_BUNDLE}" "-DAPPLE_HOST=${APPLE}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyPluginProbe.cmake")
+        set_tests_properties(plugin-probe PROPERTIES TIMEOUT 45)
+        if(APPLE)
+            add_test(NAME audio-unit-probe
+                COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiPluginProbe>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyAudioUnitProbe.cmake")
+            set_tests_properties(audio-unit-probe PROPERTIES TIMEOUT 20)
+        endif()
         add_test(NAME audio-probe-startup
             COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiAudioProbe>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyAudioProbe.cmake")

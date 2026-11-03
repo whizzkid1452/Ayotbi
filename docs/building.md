@@ -1,0 +1,65 @@
+# 네이티브 앱 빌드와 검증
+
+## 준비
+
+- CMake 3.25 이상, Ninja, C++20 컴파일러.
+- macOS: Apple Silicon, macOS 14 이상을 초기 빌드 대상으로 사용한다. Apple Clang과 macOS SDK가 필요하다. 배포 지원 범위 확정은 실장치 검증 이후다.
+- Windows: x64 Native Tools Command Prompt for VS 2022에서 실행한다. C++ 데스크톱 개발 도구와 Windows SDK가 필요하다.
+- 첫 데스크톱 configure는 공식 GitHub 저장소에서 고정된 의존성 아카이브를 내려받아 SHA-256을 검증한다. 이후 동일 빌드 디렉터리를 재사용할 수 있다.
+
+| 의존성 | 고정 버전 | commit |
+| --- | --- | --- |
+| Tracktion Engine | v3.2.0 | 0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6 |
+| JUCE | 8.0.6, 위 Tracktion 릴리스의 하위 모듈 | 19edd538429c93d277bf95b55aaa7e3eb545f951 |
+
+양쪽 revision과 아카이브 해시는 `cmake/Dependencies.cmake`에서 함께 관리한다. 개발 브랜치의 최신 코드를 자동으로 가져오지 않는다. 현재 앱은 JUCE에 연결하고 Tracktion 모듈을 등록한다. Tracktion 실행 경로의 연결과 성능 검증은 P02 이후 범위다.
+
+## macOS
+
+저장소 루트에서 실행한다.
+
+```sh
+cmake --preset macos-debug
+cmake --build --preset macos-debug
+ctest --preset macos-debug
+open build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app
+```
+
+## Windows
+
+x64 Native Tools Command Prompt에서 저장소 루트로 이동한 뒤 실행한다.
+
+```bat
+cmake --preset windows-debug
+cmake --build --preset windows-debug
+ctest --preset windows-debug
+build\windows-debug\Ayotbi_artefacts\Debug\Ayotbi.exe
+```
+
+## 장치와 GUI 의존성 없는 도구 빌드
+
+이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. Linux 서버에서 공통 프로젝트 코어를 검증할 경계로 사용한다.
+
+```sh
+cmake --preset headless-debug
+cmake --build --preset headless-debug
+ctest --preset headless-debug
+build/headless-debug/ayotbi-build-info
+```
+
+Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존성 revision은 프로젝트의 고정 설정이며, headless 빌드에 해당 라이브러리를 연결했다는 뜻은 아니다.
+
+## 검사 범위와 원격 실행
+
+- `build-info`: 빌드 정보 JSON·버전·고정 revision과 잘못된 인자의 실패 상태를 확인한다.
+- `desktop-startup`: JUCE 초기화·작업 공간 생성·종료를 검사한다. 오디오 장치나 마이크를 열지 않는다.
+- 빌드·시작 검사는 청취·녹음·루프백 지연·플러그인 호환성·서명/공증 검증을 대체하지 않는다.
+- GitHub Actions는 기존 사용량 제한 기록을 고려해 수동 실행으로 구성한다. macOS·Windows·Linux 경로가 있으며, 실행하지 않은 환경은 통과로 기록하지 않는다. 자동 실행은 계정 사용량 정책 확인 후 별도 변경한다.
+
+## 배포 조건
+
+JUCE와 Tracktion은 각각 별도의 라이선스 조건을 가진다. 이 저장소에 소스 의존성을 고정하거나 로컬 빌드했다고 비공개 배포 권한이 확보되는 것은 아니다. 외부 바이너리 배포 전에 고정한 revision의 라이선스와 실제 계약·사용 권한을 확인한다.
+
+- [고정 JUCE 라이선스](https://github.com/juce-framework/JUCE/blob/19edd538429c93d277bf95b55aaa7e3eb545f951/LICENSE.md)
+- [고정 Tracktion 라이선스](https://github.com/Tracktion/tracktion_engine/blob/0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6/LICENSE.md)
+

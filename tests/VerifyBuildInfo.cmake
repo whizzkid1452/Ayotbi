@@ -1,0 +1,25 @@
+execute_process(COMMAND "${PROGRAM}" RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Build information command failed: ${status}: ${error}")
+endif()
+
+foreach(field IN ITEMS application version cppStandard juceRevision tracktionRevision)
+    string(JSON "${field}" GET "${output}" "${field}")
+endforeach()
+if(NOT application STREQUAL "Ayotbi" OR NOT version STREQUAL EXPECTED_VERSION OR NOT cppStandard EQUAL 20)
+    message(FATAL_ERROR "Unexpected build information: ${output}")
+endif()
+if(NOT juceRevision STREQUAL EXPECTED_JUCE_REVISION OR NOT tracktionRevision STREQUAL EXPECTED_TRACKTION_REVISION)
+    message(FATAL_ERROR "Dependency revisions do not match the configured build: ${output}")
+endif()
+
+execute_process(COMMAND "${PROGRAM}" --version RESULT_VARIABLE status OUTPUT_VARIABLE output)
+if(NOT status EQUAL 0 OR NOT output STREQUAL "Ayotbi ${EXPECTED_VERSION}\n")
+    message(FATAL_ERROR "Version output is incorrect: ${output}")
+endif()
+
+execute_process(COMMAND "${PROGRAM}" --unknown RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status EQUAL 2 OR NOT output STREQUAL "" OR NOT error MATCHES "Usage:")
+    message(FATAL_ERROR "Unknown arguments must fail with usage information")
+endif()
+

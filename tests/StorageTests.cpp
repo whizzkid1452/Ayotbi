@@ -1,0 +1,232 @@
+#include "storage/ProjectStore.h"
+
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <random>
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <sys/resource.h>
+#include <csignal>
+#include <unistd.h>
+#endif
+
+using namespace ayotbi::storage;
+using namespace ayotbi::project;
+namespace fs = std::filesystem;
+namespace {
+int checks = 0;
+void require(bool condition, const std::string& message)
+{
+    ++checks;
+    if (!condition) throw std::runtime_error(message);
+}
+template <typename T>
+T success(StoreResult<T> result)
+{
+    if (const auto* error = std::get_if<StoreError>(&result)) throw std::runtime_error(error->code + ": " + error->message);
+    ++checks;
+    return std::get<T>(std::move(result));
+}
+template <typename T>
+void expectError(const StoreResult<T>& result, const std::string& code)
+{
+    const auto* error = std::get_if<StoreError>(&result);
+    require(error && error->code == code, "Expected " + code + (error ? ", received " + error->code : ", received success"));
+}
+struct TempDirectory {
+    fs::path path = fs::temp_directory_path() / ("ayotbi-storage-" + std::to_string(std::random_device {}()) + "-한글");
+    TempDirectory() { fs::create_directory(path); }
+    ~TempDirectory() { std::error_code ignored; fs::remove_all(path, ignored); }
+};
+void write(const fs::path& file, const std::string& text)
+{
+    std::ofstream out(file, std::ios::binary); out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!out) throw std::runtime_error("Test fixture write failed");
+}
+std::string read(const fs::path& file)
+{
+    std::ifstream input(file, std::ios::binary);
+    return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+}
+ProjectSnapshot snapshot(std::string name, Revision revision = 0)
+{
+    Project project; project.id = "song"; project.name = std::move(name);
+    return { std::make_shared<const Project>(std::move(project)), "activation-a", revision };
+}
+std::string wav()
+{
+    std::string bytes;
+    auto integer = [&](unsigned value, unsigned count) { for (unsigned i = 0; i < count; ++i) bytes += static_cast<char>((value >> (8 * i)) & 255); };
+    bytes += "RIFF"; integer(40, 4); bytes += "WAVEfmt "; integer(16, 4); integer(1, 2); integer(1, 2);
+    integer(48000, 4); integer(96000, 4); integer(2, 2); integer(16, 2); bytes += "data"; integer(4, 4); integer(0, 4);
+    return bytes;
+}
+void testContentAndSave()
+{
+    TempDirectory temp;
+    ProjectStore store(temp.path / "프로젝트");
+    const auto source = temp.path / "input.wav";
+    const auto plugin = temp.path / "state.bin";
+    write(source, wav()); write(plugin, "abc");
+    const auto audioHash = success(store.importContent(ContentKind::audio, source));
+    const auto pluginHash = success(store.importContent(ContentKind::pluginState, plugin));
+    require(pluginHash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 known vector abc");
+    write(plugin, "");
+    require(success(store.importContent(ContentKind::pluginState, plugin)) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 empty vector");
+    write(plugin, std::string(1000000, 'a'));
+    require(success(store.importContent(ContentKind::pluginState, plugin)) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", "SHA-256 million-byte streaming vector");
+    require(success(store.importContent(ContentKind::audio, source)) == audioHash, "Import deduplicates identical bytes");
+    require(read(store.contentPath(ContentKind::audio, audioHash)) == wav(), "Imported bytes are exact");
+    auto project = *snapshot("테스트 곡").project;
+    project.assets.emplace(audioHash, AudioAsset { 48000, 1, { 2 } });
+    project.tracks.emplace("audio", Track { "보컬", TrackKind::audio, 0, 0, false, false, { "fx" } });
+    project.trackOrder = { "audio" };
+    project.routes.emplace("out", Route { "audio" });
+    project.plugins.emplace("fx", Plugin { PluginFormat::vst3, "test.plugin", pluginHash, {} });
+    project.audioClips.emplace("clip", AudioClip { "audio", audioHash, { 0 }, { 0 }, { 2 } });
+    ProjectSnapshot full { std::make_shared<const Project>(project), "activation-a", 42 };
+    const auto saved = success(store.save(full, std::nullopt));
+    const auto document = temp.path / "프로젝트" / "project.json";
+    const auto originalBytes = read(document);
+    const auto loaded = success(store.load());
+    require(loaded.project == project && loaded.documentHash == saved.documentHash && !loaded.recovered, "Complete snapshot loads exactly");
+    require(success(store.save(full, saved.documentHash)).documentHash == saved.documentHash && read(document) == originalBytes, "Repeated save is byte-identical");
+    expectError(store.save(snapshot("new"), std::nullopt), "stale_document");
+    require(read(document) == originalBytes, "Stale save preserves document");
+    write(store.contentPath(ContentKind::audio, audioHash), "broken");
+    expectError(store.load(), "content_hash_mismatch");
+    expectError(store.importContent(ContentKind::audio, source), "content_hash_mismatch");
+    require(read(store.contentPath(ContentKind::audio, audioHash)) == "broken", "Corrupt immutable content is not silently replaced");
+    fs::remove(store.contentPath(ContentKind::audio, audioHash));
+    expectError(store.load(), "missing_content");
+    expectError(store.save(full, saved.documentHash), "missing_content");
+    require(read(document) == originalBytes, "Missing content cannot replace last document");
+    success(store.importContent(ContentKind::audio, source));
+    auto future = originalBytes;
+    future.replace(future.find("\"schemaVersion\": 1"), std::string("\"schemaVersion\": 1").size(), "\"schemaVersion\": 2");
+    write(document, future);
+    expectError(store.load(), "unsupported_schema");
+    require(read(document) == future, "Unsupported schema is preserved for a compatible reader");
+}
+
+void testInterruptedSaves()
+{
+    for (int i = 0; i < 5; ++i) {
+        TempDirectory temp; ProjectStore store(temp.path);
+        const auto before = snapshot("before");
+        const auto after = snapshot("after", 1);
+        const auto oldHash = success(store.save(before, std::nullopt)).documentHash;
+        const auto stage = static_cast<SaveStage>(i);
+        const auto interrupted = store.save(after, oldHash, [&](SaveStage current) {
+            if (current == stage) throw std::runtime_error("Injected write failure");
+        });
+        expectError(interrupted, "storage_io");
+        if (i >= 1 && i <= 3) expectError(store.save(after, oldHash), "pending_recovery");
+        ProjectStore reopened(temp.path);
+        const auto loaded = success(reopened.load());
+        require(loaded.project == *(i < 3 ? before.project : after.project), "Interrupted save loads one complete revision");
+        require(loaded.recovered == (i >= 1 && i <= 3), "Recovery is explicitly reported");
+        require(!fs::exists(temp.path / ".local" / "save-journal.json"), "Recovery clears the journal");
+        success(reopened.save(after, loaded.documentHash));
+    }
+    // First save has no previous version; the complete staged snapshot is recoverable.
+    TempDirectory first; ProjectStore firstStore(first.path);
+    expectError(firstStore.save(snapshot("first"), std::nullopt, [](SaveStage stage) {
+        if (stage == SaveStage::journalWritten) throw std::runtime_error("First-save interruption");
+    }), "storage_io");
+    const auto recovered = success(firstStore.load());
+    require(recovered.project.name == "first" && recovered.recovered, "Interrupted first save recovers prepared snapshot");
+}
+
+void testRecoveryValidationAndLock()
+{
+    TempDirectory temp; ProjectStore store(temp.path);
+    const auto before = snapshot("before");
+    const auto oldHash = success(store.save(before, std::nullopt)).documentHash;
+    const auto interrupted = store.save(snapshot("after", 1), oldHash, [&](SaveStage stage) {
+        if (stage == SaveStage::documentPublished) throw std::runtime_error("Simulated process stop");
+    });
+    expectError(interrupted, "storage_io");
+    write(temp.path / "project.json", "{broken");
+    const auto loaded = success(store.load());
+    require(loaded.project == *before.project && loaded.recovered, "Broken published document recovers previous valid snapshot");
+    bool preserved = false;
+    for (const auto& entry : fs::directory_iterator(temp.path / ".local" / "snapshots"))
+        if (read(entry.path()) == "{broken") preserved = true;
+    require(preserved, "Broken document bytes are retained during recovery");
+    bool checkedLock = false;
+    success(store.save(snapshot("lock-test", 1), loaded.documentHash, [&](SaveStage stage) {
+        if (stage == SaveStage::snapshotPrepared) {
+            expectError(ProjectStore(temp.path).load(), "storage_io");
+            checkedLock = true;
+        }
+    }));
+    require(checkedLock, "Concurrent cooperative operations cannot enter while saving");
+    bool invalidHash = false;
+    try { (void)store.contentPath(ContentKind::audio, "../../escape"); } catch (const std::invalid_argument&) { invalidHash = true; }
+    require(invalidHash, "Hash paths reject traversal");
+#ifndef _WIN32
+    TempDirectory linked;
+    fs::create_directory_symlink(temp.path, linked.path / ".local");
+    expectError(ProjectStore(linked.path).load(), "storage_io");
+#endif
+}
+
+#ifndef _WIN32
+void testWriteFailure()
+{
+    TempDirectory temp; ProjectStore store(temp.path);
+    const auto saved = success(store.save(snapshot("intact"), std::nullopt));
+    const auto source = temp.path / "large.bin";
+    write(source, std::string(1024 * 1024, 'x'));
+    const auto pid = ::fork();
+    if (pid < 0) throw std::runtime_error("fork failed");
+    if (pid == 0) {
+        std::signal(SIGXFSZ, SIG_IGN);
+        const rlimit limit { 128, 128 };
+        if (::setrlimit(RLIMIT_FSIZE, &limit) != 0) ::_exit(88);
+        const auto result = store.importContent(ContentKind::pluginState, source);
+        const auto* error = std::get_if<StoreError>(&result);
+        ::_exit(error && error->code == "storage_io" ? 86 : 87);
+    }
+    int status = 0;
+    require(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 86, "OS write-size failure is reported");
+    const auto loaded = success(store.load());
+    require(loaded.documentHash == saved.documentHash, "Partial content write preserves saved project");
+    require(fs::is_empty(temp.path / "plugin-states"), "Partial content is never published");
+}
+
+void testProcessTermination()
+{
+    for (int i = 0; i < 5; ++i) {
+        TempDirectory temp; ProjectStore store(temp.path);
+        const auto oldHash = success(store.save(snapshot("old"), std::nullopt)).documentHash;
+        const auto pid = ::fork();
+        if (pid < 0) throw std::runtime_error("fork failed");
+        if (pid == 0) {
+            (void)store.save(snapshot("new", 1), oldHash, [i](SaveStage stage) {
+                if (static_cast<int>(stage) == i) ::_exit(86);
+            });
+            ::_exit(87);
+        }
+        int status = 0;
+        require(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 86, "Child terminates at the requested save stage");
+        const auto loaded = success(ProjectStore(temp.path).load());
+        require(loaded.project.name == (i < 3 ? "old" : "new"), "Process termination leaves a recoverable complete snapshot");
+    }
+}
+#endif
+}
+int main()
+{
+    try {
+        testContentAndSave(); testInterruptedSaves(); testRecoveryValidationAndLock();
+#ifndef _WIN32
+        testWriteFailure(); testProcessTermination();
+#endif
+        std::cout << checks << " storage checks passed\n"; return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "Storage test failed after " << checks << " checks: " << e.what() << '\n'; return 1;
+    }
+}

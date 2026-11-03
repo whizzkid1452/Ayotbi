@@ -15,3 +15,5 @@ ctest --preset macos-debug
 곡의 데이터 구조·단위·정규화 규칙은 [프로젝트 형식](docs/project-format.md)에 정리한다.
 
 편집 API와 재시도·Undo 계약은 [프로젝트 편집 API](docs/project-editor.md)를 참고한다.
+
+파일 저장 순서와 복구 조건은 [프로젝트 저장과 복구](docs/project-storage.md)를 참고한다.

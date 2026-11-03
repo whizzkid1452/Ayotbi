@@ -34,3 +34,15 @@ function(ayotbi_load_audio_dependencies)
     )
     FetchContent_MakeAvailable(tracktion_engine)
 endfunction()
+
+function(ayotbi_load_hash_dependency)
+    include(FetchContent)
+    set(PICOSHA2_TEST OFF CACHE BOOL "" FORCE)
+    set(PICOSHA2_EXAMPLE OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(picosha2
+        URL "https://codeload.github.com/okdshin/PicoSHA2/tar.gz/161cb3fc4170fa7a3eca9e582cebd27cc4d1fe29"
+        URL_HASH SHA256=6cf473a00c98298d3ddee0aed853e3c799791f49dbc01c996ea46cb248e85802
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    )
+    FetchContent_MakeAvailable(picosha2)
+endfunction()

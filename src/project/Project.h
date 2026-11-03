@@ -1,0 +1,165 @@
+#pragma once
+
+#include <compare>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace ayotbi::project {
+
+using Id = std::string;
+
+struct Ticks {
+    std::int64_t value = 0;
+    auto operator<=>(const Ticks&) const = default;
+};
+
+struct Samples {
+    std::int64_t value = 0;
+    auto operator<=>(const Samples&) const = default;
+};
+
+enum class TrackKind { audio, midi, bus };
+enum class PluginFormat { vst3, audioUnit };
+enum class RouteKind { output, send };
+enum class AutomationTarget { trackGain, trackPan, pluginParameter };
+
+struct Track {
+    std::string name;
+    TrackKind kind = TrackKind::audio;
+    double gainDb = 0.0;
+    double pan = 0.0;
+    bool muted = false;
+    bool solo = false;
+    std::vector<Id> pluginChain;
+    bool operator==(const Track&) const = default;
+};
+
+struct AudioAsset {
+    int sampleRateHz = 48000;
+    int channels = 2;
+    Samples length;
+    bool operator==(const AudioAsset&) const = default;
+};
+
+struct AudioClip {
+    Id trackId;
+    std::string assetHash;
+    Ticks position;
+    Samples sourceOffset;
+    Samples sourceLength;
+    Samples fadeIn;
+    Samples fadeOut;
+    double gainDb = 0.0;
+    bool operator==(const AudioClip&) const = default;
+};
+
+struct Note {
+    Ticks position;
+    Ticks length;
+    int pitch = 60;
+    int velocity = 100;
+    bool operator==(const Note&) const = default;
+};
+
+struct Pattern {
+    Ticks length;
+    std::map<Id, Note> notes;
+    bool operator==(const Pattern&) const = default;
+};
+
+struct MidiClip {
+    Id trackId;
+    Id patternId;
+    Ticks position;
+    Ticks sourceOffset;
+    Ticks length;
+    bool operator==(const MidiClip&) const = default;
+};
+
+struct Plugin {
+    PluginFormat format = PluginFormat::vst3;
+    std::string identifier;
+    std::optional<std::string> stateHash;
+    std::map<std::string, double> parameters;
+    bool operator==(const Plugin&) const = default;
+};
+
+struct Route {
+    Id sourceTrackId;
+    std::optional<Id> destinationTrackId; // No track means the master output.
+    RouteKind kind = RouteKind::output;
+    double gainDb = 0.0;
+    bool preFader = false;
+    bool operator==(const Route&) const = default;
+};
+
+struct AutomationPoint {
+    Ticks position;
+    double value = 0.0;
+    bool operator==(const AutomationPoint&) const = default;
+};
+
+struct AutomationLane {
+    AutomationTarget target = AutomationTarget::trackGain;
+    Id targetId;
+    std::string parameterId;
+    std::map<Id, AutomationPoint> points;
+    bool operator==(const AutomationLane&) const = default;
+};
+
+struct TempoPoint {
+    Id id;
+    Ticks position;
+    double bpm = 120.0;
+    bool operator==(const TempoPoint&) const = default;
+};
+
+struct TimeSignature {
+    Id id;
+    Ticks position;
+    int numerator = 4;
+    int denominator = 4;
+    bool operator==(const TimeSignature&) const = default;
+};
+
+struct Project {
+    int schemaVersion = 1;
+    Id id;
+    std::string name;
+    int ticksPerQuarter = 960;
+    int sampleRateHz = 48000;
+    double masterGainDb = 0.0;
+    std::vector<TempoPoint> tempoMap { { "tempo-initial", { 0 }, 120.0 } };
+    std::vector<TimeSignature> timeSignatures { { "meter-initial", { 0 }, 4, 4 } };
+    std::vector<Id> trackOrder;
+    std::map<Id, Track> tracks;
+    std::map<std::string, AudioAsset> assets;
+    std::map<Id, AudioClip> audioClips;
+    std::map<Id, Pattern> patterns;
+    std::map<Id, MidiClip> midiClips;
+    std::map<Id, Plugin> plugins;
+    std::map<Id, Route> routes;
+    std::map<Id, AutomationLane> automation;
+    bool operator==(const Project&) const = default;
+};
+
+struct ValidationIssue {
+    std::string path;
+    std::string code;
+    std::string message;
+};
+
+using ValidationIssues = std::vector<ValidationIssue>;
+using ProjectReadResult = std::variant<Project, ValidationIssues>;
+using ProjectWriteResult = std::variant<std::string, ValidationIssues>;
+
+[[nodiscard]] ValidationIssues validateProject(const Project&);
+[[nodiscard]] ProjectReadResult readProjectJson(std::string_view);
+[[nodiscard]] ProjectWriteResult writeProjectJson(const Project&);
+
+}

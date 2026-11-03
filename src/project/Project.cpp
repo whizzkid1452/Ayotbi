@@ -1,0 +1,235 @@
+#include "Project.h"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <set>
+
+namespace ayotbi::project {
+namespace {
+
+bool isId(std::string_view text)
+{
+    return !text.empty() && text.size() <= 128
+        && std::all_of(text.begin(), text.end(), [](unsigned char ch) {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+        });
+}
+
+bool isHash(std::string_view text)
+{
+    return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+    });
+}
+
+bool rangeFits(std::int64_t start, std::int64_t length, std::int64_t limit)
+{
+    return start >= 0 && length > 0 && start <= limit && length <= limit - start;
+}
+
+}
+
+ValidationIssues validateProject(const Project& project)
+{
+    ValidationIssues issues;
+    auto check = [&](bool valid, std::string path, std::string code, std::string message) {
+        if (!valid) issues.push_back({ std::move(path), std::move(code), std::move(message) });
+    };
+    std::set<Id> ids;
+    auto registerId = [&](const Id& id, const std::string& path) {
+        check(isId(id), path, "invalid_id", "IDs must contain 1-128 ASCII letters, digits, underscores or hyphens");
+        check(ids.insert(id).second, path, "duplicate_id", "Object IDs must be unique within a project");
+    };
+    auto finite = [&](double value, const std::string& path) {
+        check(std::isfinite(value), path, "invalid_number", "Value must be finite");
+    };
+    auto trackExists = [&](const Id& id, const std::string& path) {
+        check(project.tracks.contains(id), path, "missing_track", "Referenced track does not exist");
+    };
+
+    registerId(project.id, "id");
+    check(project.schemaVersion == 1, "schemaVersion", "unsupported_schema", "Only schema version 1 is supported");
+    check(project.ticksPerQuarter > 0, "ticksPerQuarter", "invalid_timebase", "Tick resolution must be positive");
+    check(project.sampleRateHz > 0, "sampleRateHz", "invalid_sample_rate", "Sample rate must be positive");
+    finite(project.masterGainDb, "masterGainDb");
+
+    auto validateTimeMap = [&](const auto& points, const std::string& path) {
+        check(!points.empty(), path, "missing_time_map", "Time map must start at tick zero");
+        std::int64_t previous = -1;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto& point = points[i];
+            const auto current = path + "/" + std::to_string(i);
+            registerId(point.id, current + "/id");
+            check(point.position.value > previous && (i != 0 || point.position.value == 0),
+                  current + "/positionTicks", "invalid_time_order", "Time maps must start at zero and increase strictly");
+            previous = point.position.value;
+        }
+    };
+    validateTimeMap(project.tempoMap, "tempoMap");
+    for (const auto& tempo : project.tempoMap)
+        check(std::isfinite(tempo.bpm) && tempo.bpm > 0.0, "tempoMap/" + tempo.id,
+              "invalid_tempo", "Tempo must be finite and positive");
+    validateTimeMap(project.timeSignatures, "timeSignatures");
+    for (const auto& meter : project.timeSignatures)
+        check(meter.numerator > 0 && meter.denominator > 0
+                  && (meter.denominator & (meter.denominator - 1)) == 0,
+              "timeSignatures/" + meter.id, "invalid_meter", "Numerator must be positive and denominator a power of two");
+
+    std::set<Id> orderedTracks;
+    for (const auto& id : project.trackOrder) {
+        trackExists(id, "trackOrder");
+        check(orderedTracks.insert(id).second, "trackOrder", "duplicate_track", "Track order must not contain duplicates");
+    }
+    check(orderedTracks.size() == project.tracks.size(), "trackOrder", "incomplete_track_order", "Track order must contain every track exactly once");
+
+    std::map<Id, int> pluginOwners;
+    for (const auto& [id, track] : project.tracks) {
+        const auto path = "tracks/" + id;
+        registerId(id, path);
+        check(track.kind == TrackKind::audio || track.kind == TrackKind::midi || track.kind == TrackKind::bus,
+              path + "/kind", "invalid_track_kind", "Unknown track kind");
+        finite(track.gainDb, path + "/gainDb");
+        check(std::isfinite(track.pan) && track.pan >= -1.0 && track.pan <= 1.0,
+              path + "/pan", "invalid_pan", "Pan must be in [-1, 1]");
+        for (const auto& pluginId : track.pluginChain) {
+            check(project.plugins.contains(pluginId), path + "/pluginChain", "missing_plugin", "Referenced plugin does not exist");
+            ++pluginOwners[pluginId];
+        }
+    }
+    for (const auto& [id, plugin] : project.plugins) {
+        const auto path = "plugins/" + id;
+        registerId(id, path);
+        check(pluginOwners[id] == 1, path, "invalid_plugin_owner", "Plugin must belong to exactly one chain");
+        check(plugin.format == PluginFormat::vst3 || plugin.format == PluginFormat::audioUnit,
+              path + "/format", "invalid_plugin_format", "Unknown plugin format");
+        check(!plugin.identifier.empty(), path + "/identifier", "missing_plugin_identifier", "Plugin identifier is required");
+        if (plugin.stateHash) check(isHash(*plugin.stateHash), path + "/stateHash", "invalid_hash", "State must reference a SHA-256 hash");
+        for (const auto& [parameter, value] : plugin.parameters)
+            check(!parameter.empty() && std::isfinite(value) && value >= 0.0 && value <= 1.0,
+                  path + "/parameters/" + parameter, "invalid_parameter", "Plugin parameters use normalized [0, 1] values");
+    }
+
+    for (const auto& [hash, asset] : project.assets) {
+        check(isHash(hash), "assets/" + hash, "invalid_hash", "Asset keys must be SHA-256 hashes");
+        check(asset.sampleRateHz > 0 && asset.channels > 0 && asset.length.value > 0,
+              "assets/" + hash, "invalid_asset", "Audio assets must have a positive rate, channel count and sample length");
+    }
+    for (const auto& [id, clip] : project.audioClips) {
+        const auto path = "audioClips/" + id;
+        registerId(id, path);
+        trackExists(clip.trackId, path + "/trackId");
+        if (const auto track = project.tracks.find(clip.trackId); track != project.tracks.end())
+            check(track->second.kind == TrackKind::audio, path, "invalid_clip_track", "Audio clips require an audio track");
+        check(clip.position.value >= 0, path + "/positionTicks", "invalid_position", "Position must not be negative");
+        const auto asset = project.assets.find(clip.assetHash);
+        check(asset != project.assets.end(), path + "/assetHash", "missing_asset", "Audio asset does not exist");
+        check(clip.sourceOffset.value >= 0 && clip.sourceLength.value > 0, path, "invalid_range", "Audio source range is invalid");
+        if (asset != project.assets.end())
+            check(rangeFits(clip.sourceOffset.value, clip.sourceLength.value, asset->second.length.value),
+                  path, "invalid_range", "Audio source range exceeds the asset");
+        check(clip.fadeIn.value >= 0 && clip.fadeOut.value >= 0 && clip.fadeIn.value <= clip.sourceLength.value
+                  && clip.fadeOut.value <= clip.sourceLength.value - clip.fadeIn.value,
+              path, "invalid_fade", "Fades must fit inside the source range");
+        finite(clip.gainDb, path + "/gainDb");
+    }
+
+    for (const auto& [id, pattern] : project.patterns) {
+        const auto path = "patterns/" + id;
+        registerId(id, path);
+        check(pattern.length.value > 0, path + "/lengthTicks", "invalid_length", "Pattern length must be positive");
+        for (const auto& [noteId, note] : pattern.notes) {
+            registerId(noteId, path + "/notes/" + noteId);
+            check(rangeFits(note.position.value, note.length.value, pattern.length.value),
+                  path + "/notes/" + noteId, "invalid_note_range", "Note must fit inside its pattern");
+            check(note.pitch >= 0 && note.pitch <= 127 && note.velocity >= 1 && note.velocity <= 127,
+                  path + "/notes/" + noteId, "invalid_midi_value", "Pitch must be 0-127 and note velocity 1-127");
+        }
+    }
+    for (const auto& [id, clip] : project.midiClips) {
+        const auto path = "midiClips/" + id;
+        registerId(id, path);
+        trackExists(clip.trackId, path + "/trackId");
+        if (const auto track = project.tracks.find(clip.trackId); track != project.tracks.end())
+            check(track->second.kind == TrackKind::midi, path, "invalid_clip_track", "MIDI clips require a MIDI track");
+        check(clip.position.value >= 0, path + "/positionTicks", "invalid_position", "Position must not be negative");
+        check(clip.sourceOffset.value >= 0 && clip.length.value > 0, path, "invalid_range", "MIDI source range is invalid");
+        const auto pattern = project.patterns.find(clip.patternId);
+        check(pattern != project.patterns.end(), path, "missing_pattern", "MIDI pattern does not exist");
+        if (pattern != project.patterns.end())
+            check(rangeFits(clip.sourceOffset.value, clip.length.value, pattern->second.length.value),
+                  path, "invalid_range", "MIDI source range exceeds the pattern");
+    }
+
+    std::map<Id, int> outputs;
+    std::map<Id, std::vector<Id>> adjacency;
+    for (const auto& [id, route] : project.routes) {
+        const auto path = "routes/" + id;
+        registerId(id, path);
+        trackExists(route.sourceTrackId, path + "/sourceTrackId");
+        check(route.kind == RouteKind::output || route.kind == RouteKind::send,
+              path, "invalid_route_kind", "Unknown route kind");
+        if (route.kind == RouteKind::output) {
+            ++outputs[route.sourceTrackId];
+            check(!route.preFader, path, "invalid_output_route", "Only sends can be pre-fader");
+        }
+        if (route.destinationTrackId) {
+            trackExists(*route.destinationTrackId, path + "/destinationTrackId");
+            if (const auto target = project.tracks.find(*route.destinationTrackId); target != project.tracks.end())
+                check(target->second.kind == TrackKind::bus, path, "invalid_route_target", "Track destinations must be buses");
+            adjacency[route.sourceTrackId].push_back(*route.destinationTrackId);
+        }
+        finite(route.gainDb, path + "/gainDb");
+    }
+    for (const auto& [id, track] : project.tracks) {
+        (void)track;
+        check(outputs[id] == 1, "tracks/" + id, "invalid_output_count", "Every track must have exactly one output route");
+    }
+    // Kahn's algorithm avoids recursion for deeply nested imported routing graphs.
+    std::map<Id, std::size_t> indegree;
+    for (const auto& [id, track] : project.tracks) { (void)track; indegree[id] = 0; }
+    for (const auto& [source, targets] : adjacency) {
+        if (!indegree.contains(source)) continue;
+        for (const auto& target : targets) if (indegree.contains(target)) ++indegree[target];
+    }
+    std::vector<Id> ready;
+    for (const auto& [id, degree] : indegree) if (degree == 0) ready.push_back(id);
+    for (std::size_t i = 0; i < ready.size(); ++i)
+        for (const auto& target : adjacency[ready[i]])
+            if (auto found = indegree.find(target); found != indegree.end() && --found->second == 0) ready.push_back(target);
+    check(ready.size() == project.tracks.size(), "routes", "routing_cycle", "Routing must not contain a feedback cycle");
+
+    std::set<std::string> automatedTargets;
+    for (const auto& [id, lane] : project.automation) {
+        const auto path = "automation/" + id;
+        registerId(id, path);
+        check(lane.target == AutomationTarget::trackGain || lane.target == AutomationTarget::trackPan
+                  || lane.target == AutomationTarget::pluginParameter,
+              path, "invalid_automation_target", "Unknown automation target");
+        if (lane.target == AutomationTarget::pluginParameter) {
+            const auto plugin = project.plugins.find(lane.targetId);
+            check(plugin != project.plugins.end() && plugin->second.parameters.contains(lane.parameterId),
+                  path, "missing_parameter", "Automation must reference an existing plugin parameter");
+        } else {
+            trackExists(lane.targetId, path + "/targetId");
+            check(lane.parameterId.empty(), path, "unexpected_parameter", "Track automation has no plugin parameter ID");
+        }
+        const auto targetKey = std::to_string(static_cast<int>(lane.target)) + "/" + lane.targetId + "/" + lane.parameterId;
+        check(automatedTargets.insert(targetKey).second, path, "duplicate_automation", "Only one lane may automate a target");
+        std::set<std::int64_t> positions;
+        for (const auto& [pointId, point] : lane.points) {
+            registerId(pointId, path + "/points/" + pointId);
+            check(point.position.value >= 0 && positions.insert(point.position.value).second,
+                  path + "/points/" + pointId, "invalid_automation_position", "Point positions must be nonnegative and unique within a lane");
+            finite(point.value, path + "/points/" + pointId);
+            if (lane.target == AutomationTarget::trackPan)
+                check(point.value >= -1.0 && point.value <= 1.0, path, "invalid_pan", "Pan automation must be in [-1, 1]");
+            if (lane.target == AutomationTarget::pluginParameter)
+                check(point.value >= 0.0 && point.value <= 1.0, path, "invalid_parameter", "Plugin automation must be in [0, 1]");
+        }
+    }
+    return issues;
+}
+
+}

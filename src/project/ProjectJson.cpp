@@ -1,0 +1,308 @@
+#include "Project.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <limits>
+#include <set>
+#include <stdexcept>
+
+namespace ayotbi::project {
+using Json = nlohmann::json;
+namespace {
+
+void fields(const Json& object, std::initializer_list<const char*> names)
+{
+    if (!object.is_object() || object.size() != names.size())
+        throw std::invalid_argument("Object contains missing or unknown fields");
+    for (const auto* name : names)
+        if (!object.contains(name)) throw std::invalid_argument(std::string("Missing field: ") + name);
+}
+
+std::int64_t integer(const Json& object, const char* name)
+{
+    const auto& value = object.at(name);
+    if (!value.is_number_integer())
+        throw std::invalid_argument(std::string("Expected integer: ") + name);
+    if (value.is_number_unsigned() && value.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        throw std::invalid_argument(std::string("Integer exceeds int64: ") + name);
+    return value.get<std::int64_t>();
+}
+
+int smallInteger(const Json& object, const char* name)
+{
+    const auto value = integer(object, name);
+    if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
+        throw std::invalid_argument(std::string("Integer exceeds int32: ") + name);
+    return static_cast<int>(value);
+}
+
+double number(const Json& object, const std::string& name)
+{
+    const auto& value = object.at(name);
+    if (!value.is_number() || !std::isfinite(value.get<double>()))
+        throw std::invalid_argument(std::string("Expected finite number: ") + name);
+    return value.get<double>();
+}
+
+std::string text(const Json& object, const char* name)
+{
+    return object.at(name).get<std::string>();
+}
+
+std::optional<std::string> optionalText(const Json& object, const char* name)
+{
+    if (object.at(name).is_null()) return std::nullopt;
+    return text(object, name);
+}
+
+template <typename T>
+T enumValue(const Json& object, const char* name, std::initializer_list<std::pair<const char*, T>> values)
+{
+    const auto value = text(object, name);
+    for (const auto& [label, result] : values) if (value == label) return result;
+    throw std::invalid_argument(std::string("Unknown enum value: ") + name + "=" + value);
+}
+
+template <typename T>
+std::map<std::string, T> objectMap(const Json& object, const char* name)
+{
+    const auto& value = object.at(name);
+    if (!value.is_object()) throw std::invalid_argument(std::string("Expected object map: ") + name);
+    return value.get<std::map<std::string, T>>();
+}
+
+void normaliseNumbers(Json& value)
+{
+    if (value.is_number_float() && value.get<double>() == 0.0) value = 0.0;
+    else if (value.is_structured()) for (auto& child : value) normaliseNumbers(child);
+}
+
+}
+
+void to_json(Json& j, const Track& v)
+{
+    j = { { "name", v.name }, { "kind", v.kind == TrackKind::audio ? "audio" : v.kind == TrackKind::midi ? "midi" : "bus" },
+          { "gainDb", v.gainDb }, { "pan", v.pan }, { "muted", v.muted }, { "solo", v.solo }, { "pluginChain", v.pluginChain } };
+}
+
+void from_json(const Json& j, Track& v)
+{
+    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" });
+    v.name = text(j, "name");
+    v.kind = enumValue<TrackKind>(j, "kind", { { "audio", TrackKind::audio }, { "midi", TrackKind::midi }, { "bus", TrackKind::bus } });
+    v.gainDb = number(j, "gainDb"); v.pan = number(j, "pan");
+    v.muted = j.at("muted").get<bool>(); v.solo = j.at("solo").get<bool>();
+    v.pluginChain = j.at("pluginChain").get<std::vector<Id>>();
+}
+
+void to_json(Json& j, const AudioAsset& v)
+{
+    j = { { "sampleRateHz", v.sampleRateHz }, { "channels", v.channels }, { "lengthSamples", v.length.value } };
+}
+
+void from_json(const Json& j, AudioAsset& v)
+{
+    fields(j, { "sampleRateHz", "channels", "lengthSamples" });
+    v.sampleRateHz = smallInteger(j, "sampleRateHz"); v.channels = smallInteger(j, "channels");
+    v.length = { integer(j, "lengthSamples") };
+}
+
+void to_json(Json& j, const AudioClip& v)
+{
+    j = { { "trackId", v.trackId }, { "assetHash", v.assetHash }, { "positionTicks", v.position.value },
+          { "sourceOffsetSamples", v.sourceOffset.value }, { "sourceLengthSamples", v.sourceLength.value },
+          { "fadeInSamples", v.fadeIn.value }, { "fadeOutSamples", v.fadeOut.value }, { "gainDb", v.gainDb } };
+}
+
+void from_json(const Json& j, AudioClip& v)
+{
+    fields(j, { "trackId", "assetHash", "positionTicks", "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples", "gainDb" });
+    v.trackId = text(j, "trackId"); v.assetHash = text(j, "assetHash");
+    v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetSamples") };
+    v.sourceLength = { integer(j, "sourceLengthSamples") }; v.fadeIn = { integer(j, "fadeInSamples") };
+    v.fadeOut = { integer(j, "fadeOutSamples") }; v.gainDb = number(j, "gainDb");
+}
+
+void to_json(Json& j, const Note& v)
+{
+    j = { { "positionTicks", v.position.value }, { "lengthTicks", v.length.value }, { "pitch", v.pitch }, { "velocity", v.velocity } };
+}
+
+void from_json(const Json& j, Note& v)
+{
+    fields(j, { "positionTicks", "lengthTicks", "pitch", "velocity" });
+    v.position = { integer(j, "positionTicks") }; v.length = { integer(j, "lengthTicks") };
+    v.pitch = smallInteger(j, "pitch"); v.velocity = smallInteger(j, "velocity");
+}
+
+void to_json(Json& j, const Pattern& v)
+{
+    j = { { "lengthTicks", v.length.value }, { "notes", v.notes } };
+}
+
+void from_json(const Json& j, Pattern& v)
+{
+    fields(j, { "lengthTicks", "notes" });
+    v.length = { integer(j, "lengthTicks") }; v.notes = objectMap<Note>(j, "notes");
+}
+
+void to_json(Json& j, const MidiClip& v)
+{
+    j = { { "trackId", v.trackId }, { "patternId", v.patternId }, { "positionTicks", v.position.value },
+          { "sourceOffsetTicks", v.sourceOffset.value }, { "lengthTicks", v.length.value } };
+}
+
+void from_json(const Json& j, MidiClip& v)
+{
+    fields(j, { "trackId", "patternId", "positionTicks", "sourceOffsetTicks", "lengthTicks" });
+    v.trackId = text(j, "trackId"); v.patternId = text(j, "patternId");
+    v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetTicks") };
+    v.length = { integer(j, "lengthTicks") };
+}
+
+void to_json(Json& j, const Plugin& v)
+{
+    j = { { "format", v.format == PluginFormat::vst3 ? "vst3" : "au" }, { "identifier", v.identifier },
+          { "stateHash", v.stateHash ? Json(*v.stateHash) : Json(nullptr) }, { "parameters", v.parameters } };
+}
+
+void from_json(const Json& j, Plugin& v)
+{
+    fields(j, { "format", "identifier", "stateHash", "parameters" });
+    v.format = enumValue<PluginFormat>(j, "format", { { "vst3", PluginFormat::vst3 }, { "au", PluginFormat::audioUnit } });
+    v.identifier = text(j, "identifier"); v.stateHash = optionalText(j, "stateHash");
+    if (!j.at("parameters").is_object()) throw std::invalid_argument("Expected parameter object");
+    for (const auto& [key, value] : j.at("parameters").items()) {
+        (void)value;
+        v.parameters.emplace(key, number(j.at("parameters"), key));
+    }
+}
+
+void to_json(Json& j, const Route& v)
+{
+    j = { { "sourceTrackId", v.sourceTrackId }, { "destinationTrackId", v.destinationTrackId ? Json(*v.destinationTrackId) : Json(nullptr) },
+          { "kind", v.kind == RouteKind::output ? "output" : "send" }, { "gainDb", v.gainDb }, { "preFader", v.preFader } };
+}
+
+void from_json(const Json& j, Route& v)
+{
+    fields(j, { "sourceTrackId", "destinationTrackId", "kind", "gainDb", "preFader" });
+    v.sourceTrackId = text(j, "sourceTrackId"); v.destinationTrackId = optionalText(j, "destinationTrackId");
+    v.kind = enumValue<RouteKind>(j, "kind", { { "output", RouteKind::output }, { "send", RouteKind::send } });
+    v.gainDb = number(j, "gainDb"); v.preFader = j.at("preFader").get<bool>();
+}
+
+void to_json(Json& j, const AutomationPoint& v)
+{
+    j = { { "positionTicks", v.position.value }, { "value", v.value } };
+}
+
+void from_json(const Json& j, AutomationPoint& v)
+{
+    fields(j, { "positionTicks", "value" });
+    v.position = { integer(j, "positionTicks") }; v.value = number(j, "value");
+}
+
+void to_json(Json& j, const AutomationLane& v)
+{
+    const auto* target = v.target == AutomationTarget::trackGain ? "trackGain" : v.target == AutomationTarget::trackPan ? "trackPan" : "pluginParameter";
+    j = { { "target", target }, { "targetId", v.targetId }, { "parameterId", v.parameterId }, { "points", v.points } };
+}
+
+void from_json(const Json& j, AutomationLane& v)
+{
+    fields(j, { "target", "targetId", "parameterId", "points" });
+    v.target = enumValue<AutomationTarget>(j, "target", { { "trackGain", AutomationTarget::trackGain },
+        { "trackPan", AutomationTarget::trackPan }, { "pluginParameter", AutomationTarget::pluginParameter } });
+    v.targetId = text(j, "targetId"); v.parameterId = text(j, "parameterId");
+    v.points = objectMap<AutomationPoint>(j, "points");
+}
+
+void to_json(Json& j, const TempoPoint& v)
+{
+    j = { { "id", v.id }, { "positionTicks", v.position.value }, { "bpm", v.bpm } };
+}
+
+void from_json(const Json& j, TempoPoint& v)
+{
+    fields(j, { "id", "positionTicks", "bpm" });
+    v.id = text(j, "id"); v.position = { integer(j, "positionTicks") }; v.bpm = number(j, "bpm");
+}
+
+void to_json(Json& j, const TimeSignature& v)
+{
+    j = { { "id", v.id }, { "positionTicks", v.position.value }, { "numerator", v.numerator }, { "denominator", v.denominator } };
+}
+
+void from_json(const Json& j, TimeSignature& v)
+{
+    fields(j, { "id", "positionTicks", "numerator", "denominator" });
+    v.id = text(j, "id"); v.position = { integer(j, "positionTicks") };
+    v.numerator = smallInteger(j, "numerator"); v.denominator = smallInteger(j, "denominator");
+}
+
+void to_json(Json& j, const Project& v)
+{
+    j = { { "schemaVersion", v.schemaVersion }, { "id", v.id }, { "name", v.name },
+          { "ticksPerQuarter", v.ticksPerQuarter }, { "sampleRateHz", v.sampleRateHz }, { "masterGainDb", v.masterGainDb },
+          { "tempoMap", v.tempoMap }, { "timeSignatures", v.timeSignatures }, { "trackOrder", v.trackOrder },
+          { "tracks", v.tracks }, { "assets", v.assets }, { "audioClips", v.audioClips }, { "patterns", v.patterns },
+          { "midiClips", v.midiClips }, { "plugins", v.plugins }, { "routes", v.routes }, { "automation", v.automation } };
+}
+
+void from_json(const Json& j, Project& v)
+{
+    fields(j, { "schemaVersion", "id", "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "tempoMap", "timeSignatures",
+                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" });
+    v.schemaVersion = smallInteger(j, "schemaVersion"); v.id = text(j, "id"); v.name = text(j, "name");
+    v.ticksPerQuarter = smallInteger(j, "ticksPerQuarter"); v.sampleRateHz = smallInteger(j, "sampleRateHz");
+    v.masterGainDb = number(j, "masterGainDb"); v.tempoMap = j.at("tempoMap").get<std::vector<TempoPoint>>();
+    v.timeSignatures = j.at("timeSignatures").get<std::vector<TimeSignature>>();
+    v.trackOrder = j.at("trackOrder").get<std::vector<Id>>(); v.tracks = objectMap<Track>(j, "tracks");
+    v.assets = objectMap<AudioAsset>(j, "assets"); v.audioClips = objectMap<AudioClip>(j, "audioClips");
+    v.patterns = objectMap<Pattern>(j, "patterns"); v.midiClips = objectMap<MidiClip>(j, "midiClips");
+    v.plugins = objectMap<Plugin>(j, "plugins"); v.routes = objectMap<Route>(j, "routes");
+    v.automation = objectMap<AutomationLane>(j, "automation");
+}
+
+ProjectReadResult readProjectJson(std::string_view input)
+{
+    try {
+        std::vector<std::set<std::string>> keys;
+        const auto rejectDuplicates = [&](int depth, Json::parse_event_t event, Json& parsed) {
+            if (depth > 64) throw std::invalid_argument("JSON nesting exceeds the project format limit");
+            if (event == Json::parse_event_t::object_start) keys.emplace_back();
+            else if (event == Json::parse_event_t::object_end) keys.pop_back();
+            else if (event == Json::parse_event_t::key && !keys.back().insert(parsed.get<std::string>()).second)
+                throw std::invalid_argument("Duplicate JSON key: " + parsed.get<std::string>());
+            return true;
+        };
+        const auto root = Json::parse(input.begin(), input.end(), rejectDuplicates);
+        if (smallInteger(root, "schemaVersion") != 1)
+            return ValidationIssues { { "schemaVersion", "unsupported_schema", "Only schema version 1 is supported" } };
+        auto project = root.get<Project>();
+        auto issues = validateProject(project);
+        if (!issues.empty()) return issues;
+        return project;
+    } catch (const Json::exception& error) {
+        return ValidationIssues { { "json", "invalid_json", error.what() } };
+    } catch (const std::invalid_argument& error) {
+        return ValidationIssues { { "json", "invalid_json", error.what() } };
+    }
+}
+
+ProjectWriteResult writeProjectJson(const Project& project)
+{
+    auto issues = validateProject(project);
+    if (!issues.empty()) return issues;
+    try {
+        Json root = project;
+        normaliseNumbers(root);
+        return root.dump(2) + "\n";
+    } catch (const Json::exception& error) {
+        return ValidationIssues { { "json", "invalid_json", error.what() } };
+    }
+}
+
+}

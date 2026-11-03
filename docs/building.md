@@ -38,7 +38,7 @@ build\windows-debug\Ayotbi_artefacts\Debug\Ayotbi.exe
 
 ## 장치와 GUI 의존성 없는 도구 빌드
 
-이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. Linux 서버에서 공통 프로젝트 코어를 검증할 경계로 사용한다.
+이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. 프로젝트 코어의 JSON 라이브러리만 고정 revision과 해시로 가져온다. Linux 서버에서도 같은 코어를 검증할 수 있는 빌드 경로다.
 
 ```sh
 cmake --preset headless-debug
@@ -52,6 +52,7 @@ Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존�
 ## 검사 범위와 원격 실행
 
 - `build-info`: 빌드 정보 JSON·버전·고정 revision과 잘못된 인자의 실패 상태를 확인한다.
+- `project-model`: 프로젝트 데이터의 왕복·정규화·무결성과 잘못된 입력의 거절을 확인한다.
 - `desktop-startup`: JUCE 초기화·작업 공간 생성·종료를 검사한다. 오디오 장치나 마이크를 열지 않는다.
 - 빌드·시작 검사는 청취·녹음·루프백 지연·플러그인 호환성·서명/공증 검증을 대체하지 않는다.
 - GitHub Actions는 기존 사용량 제한 기록을 고려해 수동 실행으로 구성한다. macOS·Windows·Linux 경로가 있으며, 실행하지 않은 환경은 통과로 기록하지 않는다. 자동 실행은 계정 사용량 정책 확인 후 별도 변경한다.

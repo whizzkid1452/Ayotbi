@@ -12,6 +12,17 @@ option(AYOTBI_BUILD_DESKTOP "Build the JUCE desktop application" ON)
 include(CTest)
 include(cmake/Dependencies.cmake)
 
+ayotbi_load_json_dependency()
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp)
+target_include_directories(ayotbi_project PUBLIC src)
+target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
+target_compile_features(ayotbi_project PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(ayotbi_project PRIVATE /W4 /WX)
+else()
+    target_compile_options(ayotbi_project PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
 configure_file(cmake/BuildInfo.h.in generated/ayotbi/BuildInfo.h @ONLY)
 
 add_executable(ayotbi-build-info src/tools/BuildInfoMain.cpp)
@@ -42,6 +53,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-project-tests tests/ProjectTests.cpp)
+    target_link_libraries(ayotbi-project-tests PRIVATE ayotbi_project)
+    add_test(NAME project-model COMMAND ayotbi-project-tests)
+    set_tests_properties(project-model PROPERTIES TIMEOUT 10)
     add_test(NAME build-info
         COMMAND "${CMAKE_COMMAND}"
             "-DPROGRAM=$<TARGET_FILE:ayotbi-build-info>"

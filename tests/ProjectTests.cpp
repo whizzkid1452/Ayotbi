@@ -1,0 +1,201 @@
+#include "project/Project.h"
+
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+
+using namespace ayotbi::project;
+
+namespace {
+int checks = 0;
+
+void require(bool condition, const std::string& message)
+{
+    ++checks;
+    if (!condition) throw std::runtime_error(message);
+}
+
+std::string serialise(const Project& project)
+{
+    auto result = writeProjectJson(project);
+    if (auto* text = std::get_if<std::string>(&result)) return *text;
+    const auto& issue = std::get<ValidationIssues>(result).front();
+    throw std::runtime_error(issue.path + ": " + issue.code + ": " + issue.message);
+}
+
+void expectIssue(const Project& project, const std::string& code)
+{
+    const auto issues = validateProject(project);
+    require(std::any_of(issues.begin(), issues.end(), [&](const auto& issue) { return issue.code == code; }), "Expected validation issue: " + code);
+    require(std::holds_alternative<ValidationIssues>(writeProjectJson(project)), "Invalid state must not serialize: " + code);
+}
+
+void replace(std::string& text, const std::string& before, const std::string& after)
+{
+    const auto position = text.find(before);
+    require(position != std::string::npos, "Missing test input token: " + before);
+    text.replace(position, before.size(), after);
+}
+
+Project fixture()
+{
+    Project p;
+    p.id = "song-a";
+    p.name = "보컬과 신스";
+    p.tracks.emplace("vocal", Track { "보컬", TrackKind::audio, -3.0, -0.25, false, false, { "gain-plugin", "au-plugin" } });
+    p.tracks.emplace("synth", Track { "신스", TrackKind::midi, -6.0, 0.25, true, false, {} });
+    p.tracks.emplace("mix", Track { "버스", TrackKind::bus, 0.0, 0.0, false, true, {} });
+    p.trackOrder = { "vocal", "synth", "mix" };
+    p.plugins.emplace("gain-plugin", Plugin { PluginFormat::vst3, "ayotbi.test.gain", std::string(64, 'b'), { { "gain", 0.75 } } });
+    p.plugins.emplace("au-plugin", Plugin { PluginFormat::audioUnit, "aufx:gain:AYTB", std::nullopt, { { "level", 0.5 } } });
+    p.assets.emplace(std::string(64, 'a'), AudioAsset { 48000, 2, { 96000 } });
+    p.audioClips.emplace("vocal-clip", AudioClip { "vocal", std::string(64, 'a'), { 960 }, { 64 }, { 48000 }, { 64 }, { 128 }, -1.0 });
+    p.patterns.emplace("pattern-a", Pattern { { 1920 }, { { "note-a", { { 0 }, { 480 }, 60, 100 } }, { "note-b", { { 480 }, { 960 }, 64, 127 } } } });
+    p.midiClips.emplace("synth-clip", MidiClip { "synth", "pattern-a", { 1920 }, { 0 }, { 1920 } });
+    p.routes.emplace("vocal-output", Route { "vocal", "mix", RouteKind::output, 0.0, false });
+    p.routes.emplace("synth-output", Route { "synth", "mix", RouteKind::output, 0.0, false });
+    p.routes.emplace("mix-output", Route { "mix", std::nullopt, RouteKind::output, 0.0, false });
+    p.routes.emplace("vocal-send", Route { "vocal", "mix", RouteKind::send, -12.0, true });
+    p.automation.emplace("pan-lane", AutomationLane { AutomationTarget::trackPan, "vocal", "", { { "pan-a", { { 0 }, 0.0 } }, { "pan-b", { { 960 }, 0.5 } } } });
+    p.automation.emplace("gain-lane", AutomationLane { AutomationTarget::pluginParameter, "gain-plugin", "gain", { { "gain-a", { { 0 }, 0.3 } }, { "gain-b", { { 1920 }, 0.75 } } } });
+    p.tempoMap.push_back({ "tempo-b", { 3840 }, 100.0 });
+    p.timeSignatures.push_back({ "meter-b", { 7680 }, 3, 4 });
+    return p;
+}
+
+void testRoundTrip()
+{
+    static_assert(!std::is_convertible_v<Ticks, Samples>);
+    static_assert(!std::is_convertible_v<Samples, Ticks>);
+    const auto original = fixture();
+    require(validateProject(original).empty(), "Complete project fixture is valid");
+    const auto encoded = serialise(original);
+    auto result = readProjectJson(encoded);
+    require(std::holds_alternative<Project>(result), "Complete project must load");
+    const auto loaded = std::get<Project>(result);
+    require(loaded == original, "All fields, units, orders and IDs must survive a round trip");
+    require(serialise(loaded) == encoded, "Repeated serialization must be byte-identical");
+    require(encoded.back() == '\n' && encoded.find('\r') == std::string::npos, "Canonical text uses LF with a final newline");
+    require(encoded.find("보컬과 신스") != std::string::npos, "Korean text remains UTF-8");
+    require(encoded.find("\"assets\"") < encoded.find("\"audioClips\""), "Root object keys are sorted");
+    auto reordered = original;
+    std::reverse(reordered.trackOrder.begin(), reordered.trackOrder.end());
+    require(serialise(reordered) != encoded, "Semantic track order must not be sorted away");
+    std::reverse(reordered.tracks.at("vocal").pluginChain.begin(), reordered.tracks.at("vocal").pluginChain.end());
+    require(std::get<Project>(readProjectJson(serialise(reordered))) == reordered, "Plugin chain order is preserved");
+
+    auto zero = original;
+    zero.masterGainDb = -0.0;
+    auto positiveZero = zero;
+    positiveZero.masterGainDb = 0.0;
+    require(serialise(zero) == serialise(positiveZero), "Negative zero is normalized");
+    auto largeTime = original;
+    largeTime.audioClips.at("vocal-clip").position.value = (std::int64_t { 1 } << 53) + 3;
+    largeTime.assets.begin()->second.length.value = std::numeric_limits<std::int64_t>::max();
+    largeTime.audioClips.at("vocal-clip").sourceOffset.value = std::numeric_limits<std::int64_t>::max() - 48000;
+    require(std::get<Project>(readProjectJson(serialise(largeTime))) == largeTime, "64-bit time values must not pass through floating point");
+    auto integerInput = encoded;
+    replace(integerInput, "\"masterGainDb\": 0.0", "\"masterGainDb\": 0");
+    require(serialise(std::get<Project>(readProjectJson(integerInput))) == encoded, "Numeric input spelling is normalized by the typed model");
+
+    Project empty;
+    empty.id = "empty-song";
+    empty.name = "빈 프로젝트";
+    require(std::get<Project>(readProjectJson(serialise(empty))) == empty, "An empty project must load without devices or tracks");
+}
+
+void testInvalidState()
+{
+    auto p = fixture(); p.schemaVersion = 2; expectIssue(p, "unsupported_schema");
+    p = fixture(); p.id = "../escape"; expectIssue(p, "invalid_id");
+    p = fixture(); p.trackOrder.pop_back(); expectIssue(p, "incomplete_track_order");
+    p = fixture(); p.trackOrder.push_back("vocal"); expectIssue(p, "duplicate_track");
+    p = fixture(); p.tracks.erase("vocal"); expectIssue(p, "missing_track");
+    p = fixture(); p.tracks.at("vocal").pan = 1.1; expectIssue(p, "invalid_pan");
+    p = fixture(); p.tracks.at("vocal").gainDb = std::numeric_limits<double>::quiet_NaN(); expectIssue(p, "invalid_number");
+    p = fixture(); p.tracks.at("vocal").pluginChain.push_back("gain-plugin"); expectIssue(p, "invalid_plugin_owner");
+    p = fixture(); p.plugins.at("gain-plugin").stateHash = "bad"; expectIssue(p, "invalid_hash");
+    p = fixture(); p.audioClips.at("vocal-clip").trackId = "synth"; expectIssue(p, "invalid_clip_track");
+    p = fixture(); p.assets.clear(); expectIssue(p, "missing_asset");
+    p = fixture(); p.audioClips.at("vocal-clip").sourceOffset.value = std::numeric_limits<std::int64_t>::max(); expectIssue(p, "invalid_range");
+    p = fixture(); p.audioClips.at("vocal-clip").fadeIn.value = 48000; expectIssue(p, "invalid_fade");
+    p = fixture(); p.patterns.at("pattern-a").notes.at("note-a").length.value = std::numeric_limits<std::int64_t>::max(); expectIssue(p, "invalid_note_range");
+    p = fixture(); p.patterns.at("pattern-a").notes.at("note-a").pitch = 128; expectIssue(p, "invalid_midi_value");
+    p = fixture(); p.patterns.at("pattern-a").notes.emplace("vocal-clip", Note { { 0 }, { 1 }, 60, 90 }); expectIssue(p, "duplicate_id");
+    p = fixture(); p.midiClips.at("synth-clip").patternId = "missing"; expectIssue(p, "missing_pattern");
+    p = fixture(); p.tempoMap[0].position = { 1 }; expectIssue(p, "invalid_time_order");
+    p = fixture(); p.tempoMap[1].bpm = 0.0; expectIssue(p, "invalid_tempo");
+    p = fixture(); p.timeSignatures[0].denominator = 3; expectIssue(p, "invalid_meter");
+    p = fixture(); p.routes.erase("mix-output"); expectIssue(p, "invalid_output_count");
+    p = fixture(); p.routes.at("mix-output").destinationTrackId = "mix"; expectIssue(p, "routing_cycle");
+    p = fixture(); p.routes.at("mix-output").destinationTrackId = "vocal"; expectIssue(p, "invalid_route_target");
+    p = fixture(); p.automation.at("gain-lane").parameterId = "missing"; expectIssue(p, "missing_parameter");
+    p = fixture(); p.automation.at("pan-lane").points.at("pan-b").position = { 0 }; expectIssue(p, "invalid_automation_position");
+    p = fixture(); p.automation.at("pan-lane").points.at("pan-b").value = 2.0; expectIssue(p, "invalid_pan");
+    p = fixture(); p.automation.at("gain-lane").points.at("gain-b").value = 2.0; expectIssue(p, "invalid_parameter");
+    p = fixture(); p.masterGainDb = std::numeric_limits<double>::infinity(); expectIssue(p, "invalid_number");
+    p = fixture(); p.name = std::string(1, '\xff');
+    require(std::holds_alternative<ValidationIssues>(writeProjectJson(p)), "Invalid UTF-8 must not be serialized");
+}
+
+void testInvalidJson()
+{
+    const auto valid = serialise(fixture());
+    const std::vector<std::pair<std::string, std::string>> replacements {
+        { "\"schemaVersion\": 1", "\"schemaVersion\": 2" },
+        { "\"ticksPerQuarter\": 960", "\"ticksPerQuarter\": 960.5" },
+        { "\"sampleRateHz\": 48000", "\"sampleRateHz\": 18446744073709551615" },
+        { "\"positionTicks\": 960", "\"positionTicks\": 9223372036854775808" },
+        { "\"pitch\": 60", "\"pitch\": 2147483648" },
+        { "\"kind\": \"audio\"", "\"kind\": \"unknown\"" },
+        { "\"muted\": false", "\"muted\": 0" },
+        { "\"masterGainDb\": 0.0", "\"masterGainDb\": null" },
+        { "\"masterGainDb\": 0.0", "\"masterGainDb\": 0.0, \"futureField\": true" },
+        { "\"masterGainDb\": 0.0", "\"masterGainDb\": 0.0, \"masterGainDb\": 6.0" },
+        { "\"pitch\": 60", "\"pitch\": 60, \"pitch\": 61" }
+    };
+    for (const auto& [before, after] : replacements) {
+        auto invalid = valid;
+        replace(invalid, before, after);
+        require(std::holds_alternative<ValidationIssues>(readProjectJson(invalid)), "Malformed field must not load: " + after);
+    }
+    for (const auto& invalid : { "", "null", "[]", "true", "{}", "{bad}", "{\"schemaVersion\":1e309}" })
+        require(std::holds_alternative<ValidationIssues>(readProjectJson(invalid)), "Malformed document must fail");
+    require(std::holds_alternative<ValidationIssues>(readProjectJson(std::string(70, '[') + "0" + std::string(70, ']'))), "Excessive nesting must fail");
+}
+
+void testDeepRouting()
+{
+    Project p;
+    p.id = "large-routing";
+    for (int i = 0; i < 1500; ++i) {
+        const auto id = "bus-" + std::to_string(i);
+        p.tracks.emplace(id, Track { id, TrackKind::bus, 0.0, 0.0, false, false, {} });
+        p.trackOrder.push_back(id);
+        Route route;
+        route.sourceTrackId = id;
+        if (i != 0) route.destinationTrackId = "bus-" + std::to_string(i - 1);
+        p.routes.emplace("route-" + std::to_string(i), route);
+    }
+    require(validateProject(p).empty(), "A deep acyclic routing graph is valid");
+    p.routes.at("route-0").destinationTrackId = "bus-1499";
+    expectIssue(p, "routing_cycle");
+}
+}
+
+int main()
+{
+    try {
+        testRoundTrip();
+        testInvalidState();
+        testInvalidJson();
+        testDeepRouting();
+        std::cout << checks << " project checks passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Project test failed after " << checks << " checks: " << error.what() << '\n';
+        return 1;
+    }
+}

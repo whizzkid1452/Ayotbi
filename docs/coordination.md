@@ -33,7 +33,9 @@
 - [P02 장치 진단 PR #36](https://github.com/whizzkid1452/Ayotbi/pull/36): Draft 등록 완료. Tracktion v3.2.0과 JUCE 8.0.6 revision 고정. CoreAudio 48kHz·64/128/256 버퍼에서 입력 없는 5초 처리 검증, xrun 0회. 입력 모니터링·루프백·30분 부하·Windows는 미검증이다.
 - [P05 프로젝트 모델 PR #37](https://github.com/whizzkid1452/Ayotbi/pull/37): Draft 등록 완료. 프로젝트 검증 104개와 headless CTest 2개 통과. ASan·UBSan에서도 통과했다.
 - [P06 편집 트랜잭션 PR #38](https://github.com/whizzkid1452/Ayotbi/pull/38): Draft 등록 완료. 편집 검증 83개, 기존 모델 검증 104개와 CTest 3개 통과. ASan·UBSan에서도 통과했다. 메모리 요청 원장·Undo 보관량과 제어 스레드 계약을 문서화했다.
-- P07 내용 해시 자산·저장·복구 구현 중. 작업 브랜치: feature/project-storage. 작업 경로: ../Ayotbi-worktrees/project-model. P06 위에 쌓는다.
+- [P07 저장·복구 PR #39](https://github.com/whizzkid1452/Ayotbi/pull/39): Draft 등록 완료. 저장 검증 102개, 실제 자식 프로세스 종료 및 OS 쓰기 실패 후 복구 확인. CTest 4개와 ASan·UBSan 통과. 전원 차단·실제 ENOSPC·Windows/Linux는 미검증이다.
+- [P09 헤드리스 도구 PR #40](https://github.com/whizzkid1452/Ayotbi/pull/40): Draft 등록 완료. diff·초기 병합 검증 31개, 실제 CLI·공통 fixture 검증, CTest 6개와 ASan·UBSan 통과. 전체 음악 병합 정책은 P24-P26 범위다.
+- P03 플러그인 별도 프로세스 스캔·상태 복원 진단 도구 구현 중. 작업 브랜치: feature/plugin-probe. 작업 경로: ../Ayotbi-worktrees/native-foundation. P02 위에 쌓는다.
 - P03/P04의 엔진 채택 검증과 병행할 수 있는 엔진 독립 코어부터 진행한다. P10 이후 엔진 의존 기능은 채택 조건 확인 후 연결한다.
 - Draft PR 생성은 승인받았다. 병합이나 유료 라이선스 구매를 승인받은 것으로 해석하지 않는다.
 

@@ -97,6 +97,16 @@ if(AYOTBI_BUILD_DESKTOP)
         target_link_libraries(AyotbiPluginProbe PRIVATE "-framework CoreAudioKit")
     endif()
 
+    juce_add_gui_app(AyotbiEngineProbe
+        PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
+        BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp)
+    target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+    target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_storage tracktion::tracktion_engine juce::juce_recommended_config_flags)
+
     if(BUILD_TESTING)
         juce_add_plugin(AyotbiTestGain
             COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-gain"
@@ -154,6 +164,11 @@ if(BUILD_TESTING)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
         get_target_property(AYOTBI_TEST_GAIN_BUNDLE AyotbiTestGain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        add_test(NAME engine-model-probe
+            COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiEngineProbe>"
+                "-DPLUGIN=${AYOTBI_TEST_GAIN_BUNDLE}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyEngineProbe.cmake")
+        set_tests_properties(engine-model-probe PROPERTIES TIMEOUT 60)
         add_test(NAME plugin-probe
             COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiPluginProbe>"
                 "-DPLUGIN=${AYOTBI_TEST_GAIN_BUNDLE}" "-DAPPLE_HOST=${APPLE}"

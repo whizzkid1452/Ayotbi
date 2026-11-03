@@ -55,4 +55,3 @@ if(BUILD_TESTING)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
     endif()
 endif()
-

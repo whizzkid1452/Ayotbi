@@ -22,4 +22,3 @@ execute_process(COMMAND "${PROGRAM}" --unknown RESULT_VARIABLE status OUTPUT_VAR
 if(NOT status EQUAL 2 OR NOT output STREQUAL "" OR NOT error MATCHES "Usage:")
     message(FATAL_ERROR "Unknown arguments must fail with usage information")
 endif()
-

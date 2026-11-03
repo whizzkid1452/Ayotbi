@@ -11,4 +11,3 @@ ctest --preset macos-debug
 ```
 
 플랫폼별 준비·실행 경로와 검증 한계는 [빌드 안내](docs/building.md)를 참고한다.
-

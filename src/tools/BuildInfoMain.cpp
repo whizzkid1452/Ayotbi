@@ -23,4 +23,3 @@ int main(int argc, char* argv[])
               << "  \"tracktionRevision\": \"" << ayotbi::build::tracktionRevision << "\"\n"
               << "}\n";
 }
-

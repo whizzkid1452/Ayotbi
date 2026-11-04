@@ -4,6 +4,8 @@
 
 ## 읽기 순서
 
+다른 Mac에서 작업을 이어갈 때는 [Dot 전달 문서](dot-handoff.md)부터 읽는다. 사용자가 해당 PC에서 직접 진행하기로 했으므로 기존 Mac에서의 SSH 연결은 현재 작업 범위에서 제외한다.
+
 1. [제품 개발 계획](development-plan.md)
 2. [36개 PR 구현 계획](implementation-plan.md)
 3. 이 문서의 합의 사항·진행 상황·결정 대기 항목
@@ -19,6 +21,7 @@
 - 계획을 Markdown 파일로 저장하고 실제 구현·검증·PR 등록을 진행하도록 요청받았다.
 - 작업을 계속 진행하고, 끝나면 대기한다. Mac을 수동으로 잠자기에 넣으라는 요청은 아니다.
 - 결정할 일이 생기면 Dot에 알리고, Dot도 대화 내용을 읽을 수 있도록 공유 자료를 유지한다.
+- 사용자가 Dot이 실행 중인 Mac 서버로 직접 이동해 진행한다. 이를 위한 전달 문서를 요청했으며 접속 정보를 더 받기 위해 대기하지 않는다.
 
 ## 용어 설명에서 확인한 기준
 
@@ -38,7 +41,7 @@
 - [P03 플러그인 진단 PR #41](https://github.com/whizzkid1452/Ayotbi/pull/41): Draft 등록 완료. macOS CTest 5개 통과. 테스트 VST3·기본 AU의 새 인스턴스 상태 복원, 비정상 종료·SIGKILL·시간 초과·잘못된 보고서·실패 후 계속 실행을 확인했다.
 - [P04 연결 실험 PR #42](https://github.com/whizzkid1452/Ayotbi/pull/42): Draft 등록 완료. 작업 경로: ../Ayotbi-worktrees/engine-validation, 브랜치: feature/engine-validation. 모델 -6dB 편집 비율 0.5011873, Undo 최대 샘플 차이 0, VST3 전체 상태 저장/재로드 출력 비율 0.25를 확인했다. macOS 통합 빌드·CTest 11개와 headless CTest 6개 통과. 실제 마이크 녹음은 미검증이다.
 - #42의 base인 feature/engine-validation-base는 #40과 #41을 로컬 통합한 검토 기반 브랜치다. main 또는 GitHub PR을 병합하지 않았다. 선행 PR을 병합한 뒤 #42를 main으로 retarget해야 한다.
-- 전체 36개 구현 계획은 아직 완료되지 않았다. P08 및 P10-P36은 남아 있고, P04 엔진 채택은 실제 녹음·루프백·Windows·30분 부하·배포 사용권의 근거가 더 필요하다. 사용자는 다른 로컬이 Dot이 실행 중인 Mac 서버라고 확인했다. macOS 버전·CPU 종류·접속 방법·장비 구성·보유 라이선스는 아직 확인되지 않았다. 별도 Windows 환경은 확인되지 않았다.
+- 전체 36개 구현 계획은 아직 완료되지 않았다. P08 및 P10-P36은 남아 있고, P04 엔진 채택은 실제 녹음·루프백·Windows·30분 부하·배포 사용권의 근거가 더 필요하다. 사용자는 다른 로컬이 Dot이 실행 중인 Mac 서버라고 확인했다. macOS 버전·CPU 종류·장비 구성·보유 라이선스는 아직 확인되지 않았다. 별도 Windows 환경은 확인되지 않았다.
 - 다른 컴퓨터에서 같은 코드를 검증하는 [실행 안내와 결과 양식](https://github.com/whizzkid1452/Ayotbi/blob/feature/engine-validation/docs/other-machine-validation.md)을 PR #42에 추가했다. 기준 commit은 3afb9b8f028e60eecff44c454e3e673eb3361ea8이다. 다른 컴퓨터에서 실행한 결과는 아직 없다.
 - P03/P04의 엔진 채택 검증과 병행할 수 있는 엔진 독립 코어부터 진행한다. P10 이후 엔진 의존 기능은 채택 조건 확인 후 연결한다.
 - Draft PR 생성은 승인받았다. 병합이나 유료 라이선스 구매를 승인받은 것으로 해석하지 않는다.
@@ -47,11 +50,11 @@
 
 | 항목 | 확인된 사실 | 다음 조치 |
 | --- | --- | --- |
-| Dot 전달 위치 | 사용자에 따르면 Dot은 다른 Mac 서버에서 실행 중임. 현재 도구에는 해당 Dot으로 직접 보내는 경로가 없으며, 이 Mac의 기본 SSH 설정 파일도 없음. Dot의 구체적인 실행 방식과 접근 주소는 미확인 | 서버의 SSH 주소·호스트 별칭 또는 Dot 대화 링크를 질문함. Dot이 읽었다는 확인 전에는 알림 완료로 표시하지 않음. 저장소의 feature/implementation-plan 브랜치 또는 PR #34로 공유 자료 확인 가능 |
+| Dot 전달 방법 | 사용자가 Dot이 실행 중인 Mac 서버에서 직접 진행하기로 함. [전달 문서](dot-handoff.md)를 작성함 | 사용자가 문서 링크를 해당 PC의 Dot에 전달. SSH 주소·접속 링크는 더 이상 대기 항목이 아님. Dot의 실제 열람·실행은 아직 미확인 |
 | 원격 CI 실행 | 기존 PR #33에는 Actions 사용 한도·비용 때문에 원격 실행을 보류한 기록이 있음. 현재 예산은 미확인 | 로컬 검증과 원격 설정을 구분해 기록하고, 비용 상태를 확인한 뒤 원격 실행 정책 확정 |
 | 외부 배포 라이선스 | 비공개 배포 방향만 확정. JUCE·Tracktion의 사용 권한 확보 여부는 미확인 | P04에서 고정한 버전의 조건과 실제 사용 권한 확인. 구매나 계약 수락은 별도 결정 |
 | Linux 코어 검증 | Docker CLI는 있으나 로컬 Docker daemon/socket이 실행 중이지 않음. headless 코어는 macOS에서만 실행 확인 | Linux 런타임 또는 CI 실행 환경 확보 후 같은 fixture 검증 |
-| 지원 장비와 접근 방법 | 현재 호스트는 macOS arm64. 다른 로컬은 Dot이 실행 중인 Mac 서버로 확인됨. 서버의 macOS 버전·CPU 종류·접속 방법·오디오 장비는 미확인 | 접근 경로 확인 후 환경에 맞는 검증 절차 선택. 다른 Mac의 결과를 Windows 검증으로 취급하지 않음. 실제 실행 결과 확보 전 원격 검증 완료로 표시하지 않음 |
+| 지원 장비 | 현재 호스트는 macOS arm64. 다른 로컬은 Dot이 실행 중인 Mac 서버로 확인됨. 서버의 macOS 버전·CPU 종류·오디오 장비는 미확인 | 사용자가 해당 PC에서 진행할 때 환경에 맞는 검증 절차 선택. 다른 Mac의 결과를 Windows 검증으로 취급하지 않음. 실제 결과 확보 전 검증 완료로 표시하지 않음 |
 
 ## 기록 원칙
 
@@ -62,12 +65,8 @@
 
 ## Dot 또는 다른 대화에 전달할 내용
 
-이 대화와 자동으로 연결된 메시지 채널은 없다. 다른 대화에는 다음처럼 한 번 전달하면 된다.
+다른 Mac에서는 [Dot 전달 문서](https://github.com/whizzkid1452/Ayotbi/blob/feature/implementation-plan/docs/dot-handoff.md)를 열고 다음처럼 전달한다.
 
-> `/Users/user/Documents/code/whizzkid/Ayotbi/docs/coordination.md`와 같은 폴더의 `implementation-plan.md`를 읽어줘. PR #34-#42의 진행 상황과 결정 대기 항목이 있어. 실제 통합 코드와 테스트는 `/Users/user/Documents/code/whizzkid/Ayotbi-worktrees/engine-validation`의 `feature/engine-validation` 브랜치에 있어. P04는 아직 엔진 채택 조건을 통과하지 않았어.
+> 이 문서를 읽고 Ayotbi 작업을 이어서 진행해줘. 현재 Mac의 환경과 기준 코드의 빌드·테스트부터 확인하고, 결과를 기록한 뒤 남은 구현과 Draft PR 작업을 진행해줘. 중요한 결정은 선택지와 근거를 정리해줘.
 
-다른 컴퓨터에서는 위 Mac의 로컬 경로를 사용할 수 없다. 저장소 접근 권한이 있는 대화에는 다음처럼 전달한다.
-
-> 비공개 저장소 `whizzkid1452/Ayotbi`의 `feature/implementation-plan` 브랜치에서 `docs/coordination.md`와 `docs/implementation-plan.md`를 읽어줘. 검증 코드는 `feature/engine-validation` 브랜치에 있고, 그 브랜치의 `docs/other-machine-validation.md`에 고정 commit·OS별 실행 절차·결과 양식이 있어. 먼저 현재 컴퓨터의 OS와 사용 가능한 장비를 확인하고, 실행 결과와 실패 로그를 남겨줘. P04의 실제 녹음·루프백·지속 부하·사용권 확인은 아직 완료되지 않았어.
-
-이 문서는 저장소 접근 권한이 있는 Dot 또는 다른 대화가 읽을 수 있는 공유 파일이다. 실제 열람·알림 수신은 확인하지 않았다.
+이 대화와 자동으로 연결된 메시지 채널은 없다. 전달 문서는 저장소 접근 권한이 있는 Dot 또는 다른 대화가 읽을 수 있다. 실제 열람·알림 수신은 확인하지 않았다.

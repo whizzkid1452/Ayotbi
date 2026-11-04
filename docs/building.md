@@ -12,7 +12,7 @@
 | Tracktion Engine | v3.2.0 | 0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6 |
 | JUCE | 8.0.6, 위 Tracktion 릴리스의 하위 모듈 | 19edd538429c93d277bf95b55aaa7e3eb545f951 |
 
-양쪽 revision과 아카이브 해시는 `cmake/Dependencies.cmake`에서 함께 관리한다. 개발 브랜치의 최신 코드를 자동으로 가져오지 않는다. 현재 앱은 JUCE에 연결하고 Tracktion 모듈을 등록한다. Tracktion 실행 경로의 연결과 성능 검증은 P02 이후 범위다.
+의존성 revision과 아카이브 해시는 `cmake/Dependencies.cmake`에서 관리한다. 개발 브랜치의 최신 코드를 자동으로 가져오지 않는다. 현재 앱 시작 검사와 별도 진단 도구에서 장치 연결·플러그인 복원·프로젝트 모델의 렌더 반영을 검증한다. 다른 컴퓨터에서 같은 코드와 검사 결과를 남기는 방법은 [다른 컴퓨터 검증 안내](other-machine-validation.md)를 따른다.
 
 ## macOS
 
@@ -38,7 +38,7 @@ build\windows-debug\Ayotbi_artefacts\Debug\Ayotbi.exe
 
 ## 장치와 GUI 의존성 없는 도구 빌드
 
-이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. 프로젝트 코어의 JSON 라이브러리만 고정 revision과 해시로 가져온다. Linux 서버에서도 같은 코어를 검증할 수 있는 빌드 경로다.
+이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. 프로젝트 코어의 JSON 라이브러리인 nlohmann/json과 SHA-256 라이브러리인 PicoSHA2를 고정 revision과 해시로 가져온다. Linux 서버에서도 같은 코어를 검증할 수 있는 빌드 경로다.
 
 ```sh
 cmake --preset headless-debug
@@ -53,7 +53,12 @@ Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존�
 
 - `build-info`: 빌드 정보 JSON·버전·고정 revision과 잘못된 인자의 실패 상태를 확인한다.
 - `project-model`: 프로젝트 데이터의 왕복·정규화·무결성과 잘못된 입력의 거절을 확인한다.
+- `project-editor`: 편집 명령·Undo/Redo·요청 중복 처리와 revision 검사를 확인한다.
+- `project-storage`: 내용 해시 저장·문서 교체·저장 중단 후 복구를 확인한다.
+- `project-diff`, `project-cli`: 속성 변경·3방향 병합과 실제 명령줄 입출력을 확인한다.
 - `desktop-startup`: JUCE 초기화·작업 공간 생성·종료를 검사한다. 오디오 장치나 마이크를 열지 않는다.
+- `engine-model-probe`: 합성 WAV로 모델 편집·Undo·플러그인 전체 상태의 저장/재로드 후 렌더를 확인한다. 장치를 열지 않으며 [엔진 채택 기록](engine-adoption.md)에 실험 범위를 기록한다.
+- `plugin-probe`: 테스트 VST3의 상태 복원과 자식 프로세스 실패·시간 초과를 검사한다. macOS 전용 `audio-unit-probe`는 기본 AU의 복원을 검사한다.
 - `audio-probe-startup`: Tracktion 생성·종료와 장치 미개방, 잘못된 명령의 실패 처리를 확인한다. 실제 장치 측정은 [오디오 진단 안내](audio-probe.md)를 따른다.
 - 빌드·시작 검사는 청취·녹음·루프백 지연·플러그인 호환성·서명/공증 검증을 대체하지 않는다.
 - GitHub Actions는 기존 사용량 제한 기록을 고려해 수동 실행으로 구성한다. macOS·Windows·Linux 경로가 있으며, 실행하지 않은 환경은 통과로 기록하지 않는다. 자동 실행은 계정 사용량 정책 확인 후 별도 변경한다.

@@ -44,6 +44,7 @@ private:
                     require(controller_.execute(project::Redo {}) && controller_.snapshot().project->tracks.size() == 2, "Import Redo lost tracks");
                     verifyGestures();
                     verifyMidiGestures();
+                    verifyMixerControls();
                     const auto audio = controller_.audioFile(current.project->assets.begin()->first);
                     storage::ProjectStore other(folder_.getChildFile("cancelled").getFullPathName().toStdString());
                     const auto cancelled = importAudio(audio, folder_.getChildFile("scratch"), other, [] { return true; });
@@ -102,6 +103,26 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyMixerControls()
+    {
+        const auto original = controller_.snapshot(); const auto id = original.project->trackOrder.front();
+        const auto position = controller_.positionSeconds();
+        for (int index = 1; index <= 5; ++index)
+            require(controller_.editMixer(id, { -static_cast<double>(index), 0.003, false, false }, controller_.snapshot(), "mixer-gesture"), "Controller mixer gesture failed");
+        require(controller_.snapshot().project->tracks.at(id).gainDb == -5 && controller_.snapshot().project->tracks.at(id).pan == 0.003,
+            "Mixer controller lost the final gain or exact pan value");
+        require(std::abs(controller_.positionSeconds() - position) < 0.001 && !controller_.audioDeviceOpen(), "Mixer editing moved transport or opened a device");
+        const auto beforeStale = controller_.snapshot();
+        require(!controller_.editMixer(id, { -9, 0, false, false }, original), "Stale controller mixer request was accepted");
+        require(!controller_.editMixer(id, { 6.01, 0, false, false }, beforeStale), "Out-of-range mixer gain accepted");
+        require(controller_.snapshot().project == beforeStale.project && controller_.snapshot().revision == beforeStale.revision, "Rejected mixer control changed the project");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project, "One controller Undo did not restore the whole mixer gesture");
+        require(controller_.editMasterGain(-3, controller_.snapshot(), "master-gesture")
+            && controller_.editMasterGain(-6, controller_.snapshot(), "master-gesture"), "Controller master gesture failed");
+        require(controller_.snapshot().project->masterGainDb == -6 && controller_.snapshot().project->tracks == original.project->tracks, "Master gesture changed a track");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project, "Master gesture Undo differs");
     }
 
     void verifyMidiGestures()

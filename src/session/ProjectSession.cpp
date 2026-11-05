@@ -47,7 +47,22 @@ project::EditResult ProjectSession::execute(const project::EditRequest& request)
     if (preparing_) return { false, editor_->snapshot().revision, {}, { { "session", "session_busy", "An engine transition is already being prepared" } } };
     PreparingScope scope(preparing_);
     std::unique_ptr<ProjectRuntime> prepared;
+    std::unique_ptr<PreparedRuntimeUpdate> update;
     const auto result = editor_->execute(request, [&](const project::ProjectSnapshot& candidate) {
+        try {
+            auto staged = runtime_->prepareUpdate(candidate);
+            if (const auto* error = std::get_if<storage::StoreError>(&staged))
+                return project::ValidationIssues { { "runtime", error->code, error->message } };
+            update = std::get<std::unique_ptr<PreparedRuntimeUpdate>>(std::move(staged));
+            if (update) {
+                const auto& target = update->target();
+                if (target.project != candidate.project || target.generation != candidate.generation || target.revision != candidate.revision)
+                    return project::ValidationIssues { { "runtime", "runtime_update_mismatch", "Prepared update does not target the candidate snapshot" } };
+                return project::ValidationIssues {};
+            }
+        } catch (const std::exception& error) {
+            return project::ValidationIssues { { "runtime", "runtime_update_failed", error.what() } };
+        }
         auto runtime = prepareRuntime(prepare_, candidate);
         if (const auto* error = std::get_if<storage::StoreError>(&runtime))
             return project::ValidationIssues { { "runtime", error->code, error->message } };
@@ -57,6 +72,7 @@ project::EditResult ProjectSession::execute(const project::EditRequest& request)
         return project::ValidationIssues {};
     });
     if (result.accepted && prepared) runtime_.swap(prepared);
+    else if (result.accepted && update) update->commit();
     return result;
 }
 

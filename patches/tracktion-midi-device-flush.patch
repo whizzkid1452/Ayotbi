@@ -16,14 +16,18 @@ diff --git a/modules/tracktion_engine/playback/tracktion_DeviceManager.h b/modul
 diff --git a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
 --- a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
-@@ -753,6 +753,11 @@ void DeviceManager::dispatchPendingUpdates()
+@@ -753,6 +753,15 @@ void DeviceManager::dispatchPendingUpdates()
      prepareToStartCaller->handleUpdateNowIfNeeded();
  }
 -
 +
 +void DeviceManager::dispatchPendingMidiUpdates()
 +{
-+    applyNewMidiDeviceList();
++    do
++    {
++        applyNewMidiDeviceList();
++    }
++    while (! onlyRescanMidiOnHardwareChange);
 +}
 +
  juce::Result DeviceManager::createVirtualMidiDevice (const juce::String& name)

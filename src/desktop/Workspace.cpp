@@ -2,6 +2,7 @@
 #include "AudioInputPanel.h"
 #include "MidiInputPanel.h"
 #include "PianoRollPanel.h"
+#include "MixerPanel.h"
 
 #include <cmath>
 
@@ -13,6 +14,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     setWantsKeyboardFocus(true);
     import_.setButtonText(juce::String::fromUTF8("오디오 가져오기"));
     addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };
+    addAndMakeVisible(mixer_); mixer_.onClick = [this] { mixerWindow_ = createMixerWindow(controller_); };
     addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
@@ -80,6 +82,7 @@ void Workspace::refresh()
     import_.setEnabled(available); open_.setEnabled(available); save_.setEnabled(available);
     undo_.setEnabled(controller_.canUndo() && !inputActive); redo_.setEnabled(controller_.canRedo() && !inputActive);
     timeline_.setEnabled(!inputActive);
+    mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
     demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
     status_.setText(controller_.status(), juce::dontSendNotification);
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
@@ -119,7 +122,7 @@ void Workspace::resized()
     play_.setBounds(536, 76, 72, 32); stop_.setBounds(614, 76, 88, 32); demo_.setBounds(716, 76, 82, 32);
     position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
     input_.setBounds(getWidth() - 300, 20, 106, 30);
-    midi_.setBounds(804, 76, 82, 32);
+    midi_.setBounds(804, 76, 82, 32); mixer_.setBounds(716, 76, 82, 32);
     viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
     const int inspectorY = getHeight() - 130;
     clipSelector_.setBounds(20, inspectorY - 8, 288, 27); clipInfo_.setBounds(18, inspectorY + 20, 300, 24);

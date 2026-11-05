@@ -1,0 +1,181 @@
+#include "MixerPanel.h"
+#include <cmath>
+
+namespace ayotbi::desktop {
+namespace {
+class MixerStrip final : public juce::Component {
+public:
+    MixerStrip(DesktopController& controller, project::Id track) : controller_(controller), track_(std::move(track))
+    {
+        setSize(174, 480);
+        for (auto* slider : { &gain_, &pan_ }) addAndMakeVisible(slider);
+        gain_.setRange(-60, 6, 0.01); gain_.setSliderStyle(juce::Slider::LinearVertical);
+        gain_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 100, 26); gain_.setTextValueSuffix(" dB"); gain_.setDoubleClickReturnValue(true, 0);
+        gain_.setTitle(juce::String::fromUTF8("볼륨 데시벨"));
+        mute_.setTooltip(juce::String::fromUTF8("이 트랙 음소거")); solo_.setTooltip(juce::String::fromUTF8("이 트랙만 듣기"));
+        pan_.setRange(-1, 1, 0.001); pan_.setSliderStyle(juce::Slider::LinearHorizontal);
+        pan_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 128, 24); pan_.setDoubleClickReturnValue(true, 0);
+        pan_.setTitle(juce::String::fromUTF8("팬 · 왼쪽 -1 · 오른쪽 1"));
+        gain_.onDragStart = [this] { beginGesture(); }; pan_.onDragStart = [this] { beginGesture(); };
+        gain_.onDragEnd = [this] { gesture_.reset(); sync(controller_.snapshot()); };
+        pan_.onDragEnd = [this] { gesture_.reset(); sync(controller_.snapshot()); };
+        gain_.onValueChange = [this] { submit(true); }; pan_.onValueChange = [this] { submit(false); };
+        for (auto* button : { &mute_, &solo_ }) { addAndMakeVisible(button); button->setClickingTogglesState(true); }
+        mute_.onClick = [this] { submitToggle(true); }; solo_.onClick = [this] { submitToggle(false); };
+        if (track_.empty()) { pan_.setVisible(false); mute_.setVisible(false); solo_.setVisible(false); }
+        sync(controller_.snapshot());
+    }
+    void sync(const project::ProjectSnapshot& source)
+    {
+        const auto found = source.project->tracks.find(track_);
+        if (!track_.empty() && found == source.project->tracks.end()) { setEnabled(false); return; }
+        name_ = track_.empty() ? juce::String::fromUTF8("마스터") : juce::String(found->second.name);
+        const auto title = name_ + juce::String::fromUTF8(" 볼륨 데시벨"); gain_.setTitle(title);
+        mute_.setTitle(name_ + juce::String::fromUTF8(" 음소거")); solo_.setTitle(name_ + juce::String::fromUTF8(" 솔로"));
+        if (gesture_ && (source.generation != gesture_->source.generation || source.revision != gesture_->source.revision)) gesture_->cancelled = true;
+        if (!gesture_ || gesture_->cancelled) {
+            gain_.setValue(track_.empty() ? source.project->masterGainDb : found->second.gainDb, juce::dontSendNotification);
+            if (!track_.empty()) pan_.setValue(found->second.pan, juce::dontSendNotification);
+        }
+        if (!track_.empty()) { mute_.setToggleState(found->second.muted, juce::dontSendNotification); solo_.setToggleState(found->second.solo, juce::dontSendNotification); }
+        const bool available = !controller_.inputActive() && !controller_.busy();
+        gain_.setEnabled(available); pan_.setEnabled(available); mute_.setEnabled(available); solo_.setEnabled(available);
+        repaint();
+    }
+    void poll(double elapsed)
+    {
+        const auto levels = controller_.readLevels(track_);
+        for (std::size_t index = 0; index < display_.size(); ++index) display_[index] = std::max(levels.decibels[index], display_[index] - static_cast<float>(24 * elapsed));
+        overloaded_ = overloaded_ || levels.overloaded; repaint();
+    }
+    void resetPeak() { overloaded_ = false; }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(track_.empty() ? 0xff29313a : 0xff1d2731));
+        g.setColour(juce::Colour(0xff344352)); g.drawRect(getLocalBounds());
+        g.setColour(juce::Colour(track_.empty() ? 0xfff1c979 : 0xffdce7f3)); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+        g.drawFittedText(name_, 12, 10, 150, 36, juce::Justification::centred, 2);
+        for (int channel = 0; channel < 2; ++channel) {
+            const int x = 126 + channel * 16;
+            const juce::Rectangle<float> area { static_cast<float>(x), 100, 10, 254 };
+            g.setColour(juce::Colour(0xff10171e)); g.fillRect(area);
+            const float amount = juce::jlimit(0.0f, 1.0f, (display_[static_cast<std::size_t>(channel)] + 60) / 66);
+            g.setColour(juce::Colour(display_[static_cast<std::size_t>(channel)] >= 0 ? 0xffe45f69 : 0xff5dd6a2));
+            g.fillRect(area.withTrimmedTop(area.getHeight() * (1 - amount)));
+        }
+        g.setColour(juce::Colour(overloaded_ ? 0xffed6675 : 0xff8295a8)); g.setFont(juce::FontOptions(11.0f));
+        g.drawText(overloaded_ ? juce::String::fromUTF8("0 dBFS 도달") : "L / R", 108, 70, 58, 24, juce::Justification::centred);
+        g.setColour(juce::Colour(0xffa1b2c4));
+        const float peak = std::max(display_[0], display_[1]);
+        g.drawText(peak <= -99 ? juce::String::fromUTF8("무음") : juce::String(peak, 1) + " dBFS", 104, 364, 66, 24, juce::Justification::centred);
+        if (!track_.empty()) g.drawText(juce::String::fromUTF8("팬  L / R"), 12, 402, 150, 20, juce::Justification::centred);
+    }
+    void resized() override
+    {
+        mute_.setBounds(12, 54, 46, 28); solo_.setBounds(64, 54, 46, 28);
+        gain_.setBounds(14, 94, 96, 294); pan_.setBounds(12, 424, 150, 50);
+    }
+private:
+    struct Gesture { project::ProjectSnapshot source; project::Id group; bool cancelled = false; };
+    void beginGesture() { gesture_ = Gesture { controller_.snapshot(), juce::Uuid().toString().toStdString(), false }; }
+    void submit(bool gain)
+    {
+        if (gesture_ && gesture_->cancelled) return;
+        const auto source = gesture_ ? gesture_->source : controller_.snapshot();
+        const auto group = gesture_ ? std::optional(gesture_->group) : std::nullopt;
+        bool accepted = false;
+        if (track_.empty()) accepted = controller_.editMasterGain(gain_.getValue(), source, group);
+        else {
+            const auto found = source.project->tracks.find(track_); if (found == source.project->tracks.end()) return;
+            const auto& track = found->second;
+            MixerValues values { gain ? gain_.getValue() : track.gainDb, gain ? track.pan : pan_.getValue(), track.muted, track.solo };
+            accepted = controller_.editMixer(track_, values, source, group);
+        }
+        if (gesture_) { if (accepted) gesture_->source = controller_.snapshot(); else gesture_->cancelled = true; }
+        if (!accepted) sync(controller_.snapshot());
+    }
+    void submitToggle(bool mute)
+    {
+        const auto source = controller_.snapshot(); const auto found = source.project->tracks.find(track_); if (found == source.project->tracks.end()) return;
+        const auto& track = found->second;
+        controller_.editMixer(track_, { track.gainDb, track.pan, mute ? mute_.getToggleState() : track.muted, mute ? track.solo : solo_.getToggleState() }, source);
+        sync(controller_.snapshot());
+    }
+    DesktopController& controller_;
+    project::Id track_;
+    juce::String name_;
+    juce::Slider gain_, pan_;
+    juce::TextButton mute_ { "M" }, solo_ { "S" };
+    std::optional<Gesture> gesture_;
+    std::array<float, 2> display_ { -100, -100 };
+    bool overloaded_ = false;
+};
+
+class MixerPanel final : public juce::Component, private juce::Timer {
+public:
+    explicit MixerPanel(DesktopController& controller) : controller_(controller)
+    {
+        setSize(1000, 622); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(false, true);
+        for (auto* button : { &undo_, &redo_, &play_, &reset_ }) addAndMakeVisible(button);
+        undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); };
+        redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
+        play_.onClick = [this] { controller_.playPause(); }; reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffa9b8c9));
+        refreshChannels(); timerCallback(); startTimerHz(30);
+    }
+    ~MixerPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(0xff141b23)); g.setColour(juce::Colour(0xffe2eaf3)); g.setFont(juce::FontOptions(22.0f));
+        g.drawText(juce::String::fromUTF8("믹서"), 24, 12, 220, 36, juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xff98a9ba)); g.setFont(juce::FontOptions(12.0f));
+        g.drawText(juce::String::fromUTF8("M: 음소거 · S: 솔로 · 슬라이더 두 번 클릭: 0으로 복원 · 드래그 한 번은 Undo 한 번"), 24, 56, 930, 24, juce::Justification::centredLeft);
+    }
+    void resized() override
+    {
+        reset_.setBounds(428, 16, 144, 30); undo_.setBounds(584, 16, 112, 30); redo_.setBounds(708, 16, 112, 30); play_.setBounds(832, 16, 144, 30);
+        viewport_.setBounds(16, 96, 968, 498); status_.setBounds(20, 594, 956, 24);
+    }
+private:
+    void refreshChannels()
+    {
+        const auto source = controller_.snapshot(); auto ids = source.project->trackOrder; ids.push_back({});
+        if (ids == ids_ && source.generation == generation_) return;
+        channels_.clear(); ids_ = std::move(ids); generation_ = source.generation;
+        for (std::size_t index = 0; index < ids_.size(); ++index) {
+            auto strip = std::make_unique<MixerStrip>(controller_, ids_[index]); strips_.addAndMakeVisible(*strip);
+            strip->setBounds(static_cast<int>(index) * 182, 0, 174, 480); channels_.push_back(std::move(strip));
+        }
+        strips_.setSize(std::max(968, static_cast<int>(ids_.size()) * 182), 480);
+    }
+    void timerCallback() override
+    {
+        refreshChannels(); const auto source = controller_.snapshot();
+        const auto now = juce::Time::getMillisecondCounterHiRes(); const auto elapsed = juce::jlimit(0.0, 1.0, (now - lastPoll_) / 1000); lastPoll_ = now;
+        for (auto& strip : channels_) { strip->sync(source); strip->poll(elapsed); }
+        undo_.setEnabled(!controller_.inputActive() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && controller_.canRedo());
+        play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
+        status_.setText(controller_.status(), juce::dontSendNotification);
+    }
+    DesktopController& controller_;
+    juce::Viewport viewport_;
+    juce::Component strips_;
+    std::vector<std::unique_ptr<MixerStrip>> channels_;
+    std::vector<project::Id> ids_;
+    project::Id generation_;
+    juce::TextButton reset_ { juce::String::fromUTF8("피크 표시 지우기") }, undo_ { juce::String::fromUTF8("실행 취소") },
+        redo_ { juce::String::fromUTF8("다시 실행") }, play_ { juce::String::fromUTF8("재생") };
+    juce::Label status_;
+    double lastPoll_ = juce::Time::getMillisecondCounterHiRes();
+};
+class MixerWindow final : public juce::DialogWindow {
+public:
+    explicit MixerWindow(DesktopController& controller) : DialogWindow(juce::String::fromUTF8("믹서"), juce::Colour(0xff141b23), true)
+    {
+        setUsingNativeTitleBar(true); setContentOwned(new MixerPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true);
+    }
+    void closeButtonPressed() override { setVisible(false); }
+};
+}
+std::unique_ptr<juce::DialogWindow> createMixerWindow(DesktopController& controller) { return std::make_unique<MixerWindow>(controller); }
+}

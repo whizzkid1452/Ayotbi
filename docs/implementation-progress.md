@@ -16,6 +16,7 @@
 | P12 | 클립 이동·분할·트림·페이드 | [#46](https://github.com/whizzkid1452/Ayotbi/pull/46) | 구현·자동 검사 완료 |
 | P13 | 오디오 녹음·모니터링·복구 | [#47](https://github.com/whizzkid1452/Ayotbi/pull/47) | 구현·자동 검사 완료 |
 | P14 | MIDI 입력·기본 악기·녹음·원본 보존 | [#48](https://github.com/whizzkid1452/Ayotbi/pull/48) | 구현·자동 검사 완료 |
+| P15 | 피아노롤·노트 편집·퀀타이즈 | [#49](https://github.com/whizzkid1452/Ayotbi/pull/49) | 구현·자동 검사 완료 |
 
 ## 남은 구현
 
@@ -25,7 +26,7 @@
 - [x] P13 오디오 녹음·입력 모니터링·지연 보정·부분 WAV 복구. 가상 루프백·오류 중단 포함 macOS CTest 16개, headless 9개 통과. 실장치는 별도 보류.
 - [x] P14 MIDI 입력·녹음·악기 플러그인. 샘플 위치 회귀·실제 악기 재생·원본 백업·입력 해제 검사 포함 macOS CTest 17개, headless 9개 통과. 실장치는 별도 보류.
 - [x] P15 피아노롤·노트 편집·퀀타이즈. 코어 70개 확인과 실제 화면 이벤트·Undo 검사 포함 macOS CTest 18개, headless 10개 통과.
-- [ ] P16 믹서·미터
+- [x] P16 믹서·미터. 라이브 실행 상태·2,400샘플 스무딩·연속 조절 Undo·실제 peak·과부하·저장 복원 포함 macOS CTest 19개, headless 10개 통과.
 - [ ] P17 버스·센드·라우팅
 - [ ] P18 오토메이션
 - [ ] P19 플러그인 지연 보상·모니터링 정책

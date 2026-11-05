@@ -150,6 +150,50 @@ void testInvalidRequests()
     require(threw, "Invalid initial project is rejected");
 }
 
+void testUndoGroups()
+{
+    Editor editor(emptyProject(), "activation-a");
+    const auto original = editor.snapshot();
+    const auto grouped = [&](const char* id, double gain, const char* group) {
+        auto value = request(id, editor.snapshot().revision, Apply { { SetSettings { "곡", 960, 48000, gain } } });
+        value.undoGroup = group; return value;
+    };
+    const auto first = grouped("drag-1", -1, "gesture-a");
+    const auto result = editor.execute(first); require(result.accepted, "Grouped edit failed");
+    const auto immutable = editor.snapshot();
+    require(editor.execute(grouped("drag-2", -2, "gesture-a")).accepted, "Grouped continuation failed");
+    require(editor.execute(grouped("drag-3", -3, "gesture-a")).accepted, "Grouped final value failed");
+    require(editor.snapshot().revision == 3 && immutable.project->masterGainDb == -1, "Grouped edits lost revision or immutable snapshot");
+    require(editor.execute(first) == result && editor.snapshot().revision == 3, "Grouped request replay applied twice");
+    auto conflict = first; conflict.undoGroup = "different"; expectError(editor.execute(conflict), "request_id_conflict");
+    require(editor.execute(request("undo-group", 3, Undo {})).accepted && *editor.snapshot().project == *original.project,
+        "One Undo did not restore the entire continuous gesture");
+    require(!editor.canUndo(), "Continuous gesture left extra Undo steps");
+    require(editor.execute(request("redo-group", 4, Redo {})).accepted && editor.snapshot().project->masterGainDb == -3,
+        "Redo did not restore the final gesture value");
+    require(editor.execute(grouped("reuse-after-undo", -4, "gesture-a")).accepted, "Later group edit failed");
+    require(editor.execute(request("undo-later", 6, Undo {})).accepted && editor.snapshot().project->masterGainDb == -3,
+        "Undo/Redo did not break the previous gesture group");
+    auto invalid = grouped("invalid-group", -5, "invalid group"); expectError(editor.execute(invalid), "invalid_undo_group");
+    auto undoWithGroup = request("undo-with-group", 7, Undo {}); undoWithGroup.undoGroup = "gesture";
+    expectError(editor.execute(undoWithGroup), "invalid_undo_group");
+    require(editor.execute(grouped("new-drag", -5, "gesture-b")).accepted, "New group failed");
+    const auto rejected = editor.execute(grouped("rejected-stage", -6, "gesture-b"), [](const ProjectSnapshot&) {
+        return ValidationIssues { { "runtime", "unavailable", "Test rejection" } };
+    });
+    require(!rejected.accepted && editor.snapshot().project->masterGainDb == -5, "Rejected grouped update changed the model");
+    require(editor.execute(grouped("after-rejection", -7, "gesture-b")).accepted, "Group could not continue after rejected candidate");
+    require(editor.execute(request("undo-rejected-group", editor.snapshot().revision, Undo {})).accepted && editor.snapshot().project->masterGainDb == -3,
+        "Rejected candidate changed the Undo baseline");
+    Editor bounded(emptyProject(), "activation-a", 1, 100);
+    for (int index = 0; index < 20; ++index) {
+        auto item = request("long-" + std::to_string(index), bounded.snapshot().revision, Apply { { SetSettings { "곡", 960, 48000, -1.0 - index } } });
+        item.undoGroup = "long-drag"; require(bounded.execute(item).accepted, "Bounded grouped edit failed");
+    }
+    require(bounded.execute(request("bounded-undo", 20, Undo {})).accepted && *bounded.snapshot().project == *original.project,
+        "History limit removed the start of a continuous gesture");
+}
+
 void testLimitsAndGenerations()
 {
     Editor editor(emptyProject(), "activation-a", 1, 10);
@@ -174,7 +218,7 @@ void testLimitsAndGenerations()
 int main()
 {
     try {
-        testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations();
+        testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations(); testUndoGroups();
         std::cout << checks << " editor checks passed\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "Editor test failed after " << checks << " checks: " << e.what() << '\n'; return 1;

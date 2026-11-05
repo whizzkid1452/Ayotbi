@@ -2,7 +2,7 @@
 
 C++20·JUCE 기반 데스크톱 DAW와 Git 협업 프로젝트.
 
-현재 오디오 가져오기·파형·타임라인·재생 위치 화면, 장치·플러그인 진단, 프로젝트 모델·편집 API·저장·복구, 헤드리스 검증·초기 병합을 구현했다. 녹음·MIDI·믹싱·협업 연결은 [개발 계획](docs/development-plan.md)에 따라 후속 구현한다.
+현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·미터, 장치·플러그인 진단, 프로젝트 모델·저장·복구와 헤드리스 검증·초기 병합을 구현했다. 버스·오토메이션·Git 협업 연결은 [개발 계획](docs/development-plan.md)에 따라 이어간다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에서 구분한다.
 
 ```sh
 cmake --preset macos-debug
@@ -26,7 +26,15 @@ ctest --preset macos-debug
 
 파일 저장 순서와 복구 조건은 [프로젝트 저장과 복구](docs/project-storage.md)를 참고한다.
 
-같은 편집 시점의 플러그인 상태 수집·저장은 [플러그인 스냅샷](docs/plugin-snapshots.md)을 참고한다. 미디 입력·기본 악기·녹음은 [미디 녹음 안내](docs/midi-recording.md)를 참고한다. 노트 생성·이동·길이·벨로시티와 퀀타이즈는 [피아노롤 안내](docs/piano-roll.md)를 참고한다. 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
+같은 편집 시점의 플러그인 상태 수집·저장은 [플러그인 스냅샷](docs/plugin-snapshots.md)을 참고한다.
+
+미디 입력·기본 악기·녹음은 [미디 녹음 안내](docs/midi-recording.md)를 참고한다.
+
+노트 생성·이동·길이·벨로시티와 퀀타이즈는 [피아노롤 안내](docs/piano-roll.md)를 참고한다.
+
+실시간 볼륨·팬·음소거·솔로와 미터는 [믹서 안내](docs/mixer.md)를 참고한다.
+
+후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
 
 화면 없는 문서 검증·비교·병합은 [프로젝트 도구](docs/project-tools.md)를 참고한다.
 

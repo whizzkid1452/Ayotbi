@@ -14,6 +14,7 @@ namespace ayotbi::desktop {
 
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
+struct MixerValues { double gainDb = 0, pan = 0; bool muted = false, solo = false; };
 
 class DesktopController {
 public:
@@ -38,7 +39,10 @@ public:
     void playPause();
     void stop();
     void seek(double seconds);
-    bool execute(project::EditAction);
+    bool execute(project::EditAction, std::optional<project::Id> undoGroup = {});
+    bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
+    bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
+    [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;

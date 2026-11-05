@@ -48,6 +48,7 @@ struct EditRequest {
     Revision baseRevision = 0;
     EditAction action;
     int commandVersion = 1;
+    std::optional<Id> undoGroup = {};
 };
 
 struct EditResult {
@@ -86,6 +87,7 @@ private:
     std::size_t undoLimit_;
     std::size_t requestLimit_;
     std::map<Id, CachedRequest> requests_;
+    std::optional<Id> undoGroup_;
 };
 
 }

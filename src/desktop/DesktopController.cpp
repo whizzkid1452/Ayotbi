@@ -135,19 +135,22 @@ bool DesktopController::inputActive() const { return recorder_->active() || midi
 bool DesktopController::recording() const { return recorder_->recording() || midiRecorder_->recording(); }
 void DesktopController::changed(juce::String status) { status_ = std::move(status); if (onChange) onChange(); }
 
-bool DesktopController::execute(model::EditAction action)
+bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return false; }
     const auto current = snapshot();
     const auto position = positionSeconds();
     const bool wasPlaying = playing();
-    const auto result = session_->execute({ newId(), current.generation, current.revision, std::move(action) });
+    const auto* previousRuntime = &session_->runtime();
+    const auto result = session_->execute({ newId(), current.generation, current.revision, std::move(action), 1, std::move(undoGroup) });
     if (!result.accepted) {
         changed(result.errors.empty() ? juce::String::fromUTF8("편집 실패") : juce::String(result.errors.front().message));
         return false;
     }
-    seek(position);
-    if (wasPlaying && !playing()) runtime().edit().getTransport().play(false);
+    if (&session_->runtime() != previousRuntime) {
+        seek(position);
+        if (wasPlaying && !playing()) { runtime().edit().dispatchPendingUpdatesSynchronously(); runtime().edit().getTransport().play(false); }
+    }
     changed(juce::String::fromUTF8("편집 반영됨"));
     return true;
 }
@@ -306,6 +309,7 @@ void DesktopController::playPause()
     if (inputActive()) { stopInput(); return; }
     if (playing()) { stop(); return; }
     if (!ensureAudioOutput()) return;
+    runtime().edit().dispatchPendingUpdatesSynchronously();
     runtime().edit().getTransport().play(false);
     changed(juce::String::fromUTF8("재생 중"));
 }
@@ -322,6 +326,7 @@ bool DesktopController::ensureAudioOutput()
         if (!manager.getCurrentAudioDevice() || manager.getCurrentAudioDevice()->getActiveOutputChannels().isZero()) {
             changed(juce::String::fromUTF8("오디오 출력 장치를 열 수 없습니다.")); return false;
         }
+        devices.dispatchPendingMidiUpdates();
         devices.dispatchPendingUpdates();
         devicesReady_ = true;
     }

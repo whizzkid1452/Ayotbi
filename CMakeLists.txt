@@ -65,9 +65,12 @@ if(AYOTBI_BUILD_DESKTOP)
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
-        src/desktop/DesktopController.cpp src/desktop/MidiController.cpp src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp src/desktop/AudioInputPanel.cpp
-        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/AudioRecording.cpp
-        src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp src/engine/MidiRecording.cpp)
+        src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
+        src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/MidiController.cpp
+        src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
+        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
+        src/engine/MixerRuntime.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
+        src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0
@@ -124,7 +127,7 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
@@ -132,7 +135,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -208,6 +211,8 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyBuildInfo.cmake")
     set_tests_properties(build-info PROPERTIES TIMEOUT 10)
     if(TARGET Ayotbi)
+        add_test(NAME mixer-workflow COMMAND Ayotbi --mixer-workflow-test)
+        set_tests_properties(mixer-workflow PROPERTIES TIMEOUT 25)
         add_test(NAME midi-workflow COMMAND Ayotbi --midi-workflow-test)
         set_tests_properties(midi-workflow PROPERTIES TIMEOUT 40)
         add_test(NAME audio-recording-workflow COMMAND Ayotbi --recording-workflow-test)

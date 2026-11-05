@@ -63,7 +63,7 @@ function(ayotbi_load_audio_dependencies)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp" patched_source_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp" patched_hosted_hash)
     if(NOT patched_header_hash STREQUAL "f3e596dabae58bc85d0cc3d65270db93b94342c8185575576b0003e2964abf89"
-        OR NOT patched_source_hash STREQUAL "6e4c4c0e016bf8d2dc82ec4d086bd37afbede28497805abc3280c6db543c2035"
+        OR NOT patched_source_hash STREQUAL "b537e3d2e5bcf3ba08101d5181b69d5b66f418ef12924ec44124beda0afbaa51"
         OR NOT patched_hosted_hash STREQUAL "6121a951e114d2ac6b282029ab050b3fe68645f002a10c40ebd631dde67de5c9")
         message(FATAL_ERROR "Tracktion MIDI patch source verification failed")
     endif()

@@ -57,7 +57,7 @@ flowchart LR
 
 ## 고정 엔진 패치
 
-Tracktion v3.2.0의 `DeviceManager::dispatchPendingUpdates`는 초기 MIDI 검색 타이머를 완료하지 않는다. 검색이 늦게 완료되면 모든 입력 컨텍스트를 다시 만들면서 새 오디오 녹음이 즉시 끊길 수 있다. `patches/tracktion-midi-device-flush.patch`는 이를 녹음 전에 명시적으로 완료할 수 있는 `dispatchPendingMidiUpdates` 공개 함수를 추가한다. 기존 함수 동작은 바꾸지 않는다.
+Tracktion v3.2.0의 `DeviceManager::dispatchPendingUpdates`는 초기 MIDI 검색 타이머를 완료하지 않는다. 검색이 늦게 완료되면 모든 입력 컨텍스트를 다시 만들면서 새 오디오 녹음이 즉시 끊길 수 있다. `patches/tracktion-midi-device-flush.patch`는 이를 녹음 전에 명시적으로 완료할 수 있는 `dispatchPendingMidiUpdates` 공개 함수를 추가한다. P16부터 검색이 예약한 기본 MIDI 포트 변경도 함께 소비한다. 기존 오디오 갱신 함수 동작은 바꾸지 않는다. 자세한 최초 재생 회귀는 [믹서의 초기 갱신 기록](mixer.md#초기-장치-갱신-완료)을 참고한다.
 
 앱은 MIDI 기본 출력을 자동으로 켜지 않는 초기 정책을 사용하며, 녹음 입력 구성 전에 MIDI 목록과 오디오 장치 갱신을 완료한다. 입력 할당의 비동기 변경 다음 메시지에서 그래프 갱신을 완료한 뒤 녹음한다. 근거 없는 대기 시간이나 재시도는 사용하지 않는다.
 

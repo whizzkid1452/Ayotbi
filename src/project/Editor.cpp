@@ -59,6 +59,7 @@ std::string fingerprint(const EditRequest& request)
 {
     Json j { { "version", request.commandVersion }, { "baseRevision", request.baseRevision },
              { "generation", request.generation }, { "action", request.action.index() } };
+    if (request.undoGroup) j["undoGroup"] = *request.undoGroup;
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
         j["commands"] = Json::array();
         for (const auto& command : apply->commands) j["commands"].push_back(commandJson(command));
@@ -177,6 +178,8 @@ EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& 
     if (!validRequestId(request.requestId)) return reject("invalid_request_id", "Request ID must contain 1-128 ASCII ID characters");
     if (request.generation != generation_) return reject("wrong_generation", "Request belongs to a different project activation");
     if (request.commandVersion != 1) return reject("unsupported_command_version", "Only command version 1 is supported");
+    if (request.undoGroup && (!validRequestId(*request.undoGroup) || !std::holds_alternative<Apply>(request.action)))
+        return reject("invalid_undo_group", "Undo groups require a valid ID and an Apply action");
     if (const auto* apply = std::get_if<Apply>(&request.action); apply && apply->commands.size() > 4096)
         return reject("too_many_commands", "A transaction may contain at most 4096 commands");
     std::string identity;
@@ -192,6 +195,7 @@ EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& 
     EditResult result;
     auto nextHistory = history_;
     auto nextCursor = cursor_;
+    auto nextUndoGroup = undoGroup_;
     auto target = history_[cursor_];
     if (request.baseRevision != revision_) {
         result = reject("stale_revision", "Request base revision differs from the active revision");
@@ -229,11 +233,14 @@ EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& 
             } else {
                 result.revision = revision_ + 1;
                 if (std::holds_alternative<Apply>(request.action)) {
+                    const bool join = request.undoGroup && request.undoGroup == undoGroup_ && cursor_ > 0 && cursor_ + 1 == history_.size();
                     nextHistory.erase(nextHistory.begin() + static_cast<std::ptrdiff_t>(cursor_ + 1), nextHistory.end());
-                    nextHistory.push_back(std::move(target));
+                    if (join) nextHistory.back() = std::move(target);
+                    else nextHistory.push_back(std::move(target));
                     if (nextHistory.size() > undoLimit_ + 1) nextHistory.erase(nextHistory.begin());
                     nextCursor = nextHistory.size() - 1;
-                }
+                    nextUndoGroup = request.undoGroup;
+                } else nextUndoGroup.reset();
             }
         }
     }
@@ -247,6 +254,7 @@ EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& 
         history_.swap(nextHistory);
         cursor_ = nextCursor;
         revision_ = result.revision;
+        undoGroup_.swap(nextUndoGroup);
     }
     return result;
 }

@@ -39,6 +39,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     auto edit = std::make_unique<te::Edit>(options);
     edit->ensureNumberOfAudioTracks(static_cast<int>(project.tracks.size()));
     edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap[0].bpm);
+    edit->getMasterVolumePlugin()->setPanLaw(te::PanLawLinear);
+    edit->getMasterVolumePlugin()->smoothingRampTimeSeconds = 0.05;
     edit->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(project.masterGainDb));
     edit->state.setProperty("ayotbiProjectId", juce::String(project.id), nullptr);
     edit->state.setProperty("ayotbiGeneration", juce::String(snapshot.generation), nullptr);
@@ -53,8 +55,10 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setName(juce::String(source.name));
         target->state.setProperty("ayotbiId", juce::String(id), nullptr);
         target->setMute(source.muted); target->setSolo(source.solo);
+        target->getVolumePlugin()->setPanLaw(te::PanLawLinear);
+        target->getVolumePlugin()->smoothingRampTimeSeconds = 0.05;
         target->getVolumePlugin()->setVolumeDb(static_cast<float>(source.gainDb));
-        target->getVolumePlugin()->setPan(static_cast<float>(source.pan));
+        target->getVolumePlugin()->panParam->setParameter(static_cast<float>(source.pan), juce::sendNotification);
         int index = 0;
         for (const auto& pluginId : source.pluginChain) {
             const auto& plugin = project.plugins.at(pluginId);
@@ -136,6 +140,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             created->state.setProperty("ayotbiId", juce::String(noteId), nullptr);
         }
     }
+    edit->dispatchPendingUpdatesSynchronously();
     edit->getUndoManager().clearUndoHistory();
     return edit;
 }
@@ -144,7 +149,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 
 TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engine,
     const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry)
-    : edit_(prepareEdit(engine, snapshot, store, registry)), snapshots_(*edit_) {}
+    : source_(snapshot), edit_(prepareEdit(engine, snapshot, store, registry)), snapshots_(*edit_) {}
 
 storage::PluginSnapshotSource& TracktionProjectRuntime::pluginSnapshots() { return snapshots_; }
 tracktion::engine::Edit& TracktionProjectRuntime::edit() { return *edit_; }

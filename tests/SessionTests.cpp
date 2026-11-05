@@ -30,8 +30,28 @@ public:
     explicit Runtime(const project::ProjectSnapshot& snapshot) : source(snapshot) {}
     storage::PluginSnapshotSource& pluginSnapshots() override { return source; }
     void stop() override { stopped = true; }
+    class Update final : public session::PreparedRuntimeUpdate {
+    public:
+        Update(Runtime& owner, project::ProjectSnapshot source) : owner_(owner), target_(std::move(source)) {}
+        const project::ProjectSnapshot& target() const override { return target_; }
+        void commit() noexcept override {
+            owner_.source.state.identity = { target_.project->id, target_.generation, target_.revision };
+            ++owner_.updates; if (owner_.onUpdate) owner_.onUpdate();
+        }
+        Runtime& owner_; project::ProjectSnapshot target_;
+    };
+    storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> prepareUpdate(const project::ProjectSnapshot& target) override {
+        if (!allowUpdate) return std::unique_ptr<session::PreparedRuntimeUpdate> {};
+        if (throwUpdate) throw std::runtime_error("Update preparation failed");
+        if (rejectUpdate) return storage::StoreError { "update_unavailable", "Update unavailable", {} };
+        auto update = std::make_unique<Update>(*this, target);
+        if (wrongUpdate) ++update->target_.revision;
+        return std::unique_ptr<session::PreparedRuntimeUpdate>(std::move(update));
+    }
     Source source;
-    bool stopped = false;
+    bool stopped = false, allowUpdate = false, rejectUpdate = false, wrongUpdate = false, throwUpdate = false;
+    int updates = 0;
+    std::function<void()> onUpdate;
 };
 
 project::Project fixture()
@@ -102,6 +122,40 @@ void testAtomicRuntimeAndHistory()
     require(std::holds_alternative<storage::StoreError>(song.open(other, "activation-b")), "Activation IDs are not reused");
 }
 
+void testPreparedUpdates()
+{
+    int preparations = 0;
+    session::ProjectSession song(fixture(), "live", [&](const project::ProjectSnapshot& source)
+        -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
+        ++preparations; auto runtime = std::make_unique<Runtime>(source); runtime->allowUpdate = true;
+        return std::unique_ptr<session::ProjectRuntime>(std::move(runtime));
+    });
+    auto& runtime = dynamic_cast<Runtime&>(song.runtime());
+    bool modelCommitted = false, reentrantRejected = false;
+    runtime.onUpdate = [&] {
+        modelCommitted = song.editor().snapshot().revision == runtime.source.state.identity.revision;
+        const auto nested = song.execute(edit("nested-update", "live", song.editor().snapshot().revision, project::Apply {}));
+        reentrantRejected = !nested.accepted && nested.errors.front().code == "session_busy";
+    };
+    require(song.execute(edit("live-edit", "live", 0, project::Apply { { project::SetSettings { "Live" } } })).accepted, "Prepared update rejected");
+    require(&runtime == &song.runtime() && preparations == 1 && !runtime.stopped && runtime.updates == 1,
+        "Prepared update rebuilt or stopped the runtime");
+    require(modelCommitted && reentrantRejected, "Update committed before the model or admitted a reentrant edit");
+    require(song.execute(edit("live-undo", "live", 1, project::Undo {})).accepted && runtime.updates == 2, "Undo did not use the prepared update");
+    require(song.execute(edit("live-redo", "live", 2, project::Redo {})).accepted && runtime.updates == 3, "Redo did not use the prepared update");
+    const auto before = song.editor().snapshot();
+    const auto attempt = [&](const char* id, const char* code) {
+        const auto result = song.execute(edit(id, "live", before.revision, project::Apply { { project::SetSettings { "Rejected" } } }));
+        require(!result.accepted && result.errors.front().code == code, "Update failure code differs");
+        require(song.editor().snapshot().project == before.project && song.editor().snapshot().revision == before.revision && runtime.updates == 3,
+            "Rejected update changed the model, runtime or history");
+    };
+    runtime.rejectUpdate = true; attempt("rejected-live", "update_unavailable"); runtime.rejectUpdate = false;
+    runtime.wrongUpdate = true; attempt("wrong-live", "runtime_update_mismatch"); runtime.wrongUpdate = false;
+    runtime.throwUpdate = true; attempt("throw-live", "runtime_update_failed"); runtime.throwUpdate = false;
+    require(song.editor().canUndo() && !song.editor().canRedo() && preparations == 1, "Update failures changed history or fell back to a full engine");
+}
+
 void testReentrantPreparation()
 {
     session::ProjectSession* current = nullptr;
@@ -127,6 +181,7 @@ int main()
     try {
         testAtomicRuntimeAndHistory();
         testReentrantPreparation();
+        testPreparedUpdates();
         std::cout << checks << " session checks passed\n";
         return 0;
     } catch (const std::exception& error) {

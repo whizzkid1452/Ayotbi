@@ -5,6 +5,7 @@
 #include "DesktopWorkflow.h"
 #include "RecordingWorkflow.h"
 #include "MidiWorkflow.h"
+#include "MixerWorkflow.h"
 #include <iostream>
 #endif
 
@@ -53,6 +54,12 @@ public:
     void initialise(const juce::String& commandLine) override
     {
 #if AYOTBI_DESKTOP_TESTING
+        if (commandLine.trim() == "--mixer-workflow-test") {
+            workflow_ = desktop::testing::startMixerWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            });
+            return;
+        }
         if (commandLine.trim() == "--midi-workflow-test") {
             workflow_ = desktop::testing::startMidiWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();

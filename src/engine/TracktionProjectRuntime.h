@@ -2,6 +2,7 @@
 
 #include "TracktionPluginStateSource.h"
 #include "session/ProjectSession.h"
+#include "LevelTap.h"
 
 namespace ayotbi::engine {
 
@@ -13,12 +14,18 @@ public:
         const storage::ProjectStore&, const PluginRegistry&);
     [[nodiscard]] storage::PluginSnapshotSource& pluginSnapshots() override;
     void stop() override;
+    [[nodiscard]] storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> prepareUpdate(const project::ProjectSnapshot&) override;
+    [[nodiscard]] MeterLevel readLevels(const project::Id& trackId);
     // Engine operations and diagnostics only; UI changes go through ProjectSession.
     [[nodiscard]] tracktion::engine::Edit& edit();
 
 private:
+    class MixerUpdate;
+    project::ProjectSnapshot source_;
     std::unique_ptr<tracktion::engine::Edit> edit_;
     TracktionPluginStateSource snapshots_;
+    std::map<project::Id, std::unique_ptr<LevelTap>> meters_;
+    LevelTap masterMeter_;
 };
 
 }

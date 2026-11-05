@@ -1,4 +1,5 @@
 #include "Workspace.h"
+#include "AudioInputPanel.h"
 
 #include <cmath>
 
@@ -9,6 +10,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     setSize(1100, 720);
     setWantsKeyboardFocus(true);
     import_.setButtonText(juce::String::fromUTF8("오디오 가져오기"));
+    addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff29343f));
@@ -26,7 +28,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     demo_.onClick = [this] { controller_.createDemo(); };
     addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
     viewport_.setScrollBarsShown(true, true);
-    viewport_.setScrollOnDragEnabled(false);
+    viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
     for (auto* button : { &split_, &fades_, &erase_ }) {
         addAndMakeVisible(button);
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff29343f));
@@ -69,8 +71,11 @@ Workspace::~Workspace() { stopTimer(); controller_.onChange = {}; viewport_.setV
 
 void Workspace::refresh()
 {
-    import_.setEnabled(!controller_.busy()); open_.setEnabled(!controller_.busy()); save_.setEnabled(!controller_.busy());
-    undo_.setEnabled(controller_.canUndo()); redo_.setEnabled(controller_.canRedo());
+    const bool inputActive = controller_.inputActive();
+    const bool available = !controller_.busy() && !inputActive;
+    import_.setEnabled(available); open_.setEnabled(available); save_.setEnabled(available);
+    undo_.setEnabled(controller_.canUndo() && !inputActive); redo_.setEnabled(controller_.canRedo() && !inputActive);
+    timeline_.setEnabled(!inputActive);
     demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
     status_.setText(controller_.status(), juce::dontSendNotification);
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
@@ -83,6 +88,7 @@ void Workspace::timerCallback()
     const auto time = controller_.positionSeconds();
     position_.setText(juce::String::formatted("%02d:%06.3f", static_cast<int>(time) / 60, std::fmod(time, 60.0)), juce::dontSendNotification);
     play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
+    stop_.setButtonText(controller_.inputActive() ? juce::String::fromUTF8("입력 정지") : juce::String::fromUTF8("처음으로"));
     timeline_.repaint();
 }
 
@@ -108,6 +114,7 @@ void Workspace::resized()
     undo_.setBounds(328, 76, 88, 32); redo_.setBounds(422, 76, 88, 32);
     play_.setBounds(536, 76, 72, 32); stop_.setBounds(614, 76, 88, 32); demo_.setBounds(716, 76, 100, 32);
     position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
+    input_.setBounds(getWidth() - 300, 20, 106, 30);
     viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
     const int inspectorY = getHeight() - 130;
     clipSelector_.setBounds(20, inspectorY - 8, 288, 27); clipInfo_.setBounds(18, inspectorY + 20, 300, 24);
@@ -131,8 +138,8 @@ void Workspace::refreshClipInspector()
     }
     const auto selected = snapshot.project->audioClips.find(timeline_.selectedClip());
     const bool enabled = selected != snapshot.project->audioClips.end();
-    for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(enabled);
-    fadeIn_.setEnabled(enabled); fadeOut_.setEnabled(enabled);
+    for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(enabled && !controller_.inputActive());
+    fadeIn_.setEnabled(enabled && !controller_.inputActive()); fadeOut_.setEnabled(enabled && !controller_.inputActive());
     if (!enabled) {
         clipInfo_.setText(juce::String::fromUTF8("본문: 이동 · 양끝: 트림 · S: 분할"), juce::dontSendNotification);
         shownClip_.reset(); shownId_.clear(); return;

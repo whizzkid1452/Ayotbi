@@ -20,6 +20,7 @@ int main(int argc, char* argv[])
               << "  \"version\": \"" << ayotbi::build::version << "\",\n"
               << "  \"cppStandard\": 20,\n"
               << "  \"juceRevision\": \"" << ayotbi::build::juceRevision << "\",\n"
-              << "  \"tracktionRevision\": \"" << ayotbi::build::tracktionRevision << "\"\n"
+              << "  \"tracktionRevision\": \"" << ayotbi::build::tracktionRevision << "\",\n"
+              << "  \"tracktionPatchSha256\": \"" << ayotbi::build::tracktionPatchSha256 << "\"\n"
               << "}\n";
 }

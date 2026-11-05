@@ -13,13 +13,14 @@
 | P09 | 문서 검증·diff·초기 병합 | #40 | 기존 Draft |
 | P10 | 모델·엔진 세션과 편집·Undo·열기 | [#44](https://github.com/whizzkid1452/Ayotbi/pull/44) | 구현·자동 검사 완료 |
 | P11 | 비동기 오디오 가져오기·파형·타임라인 | [#45](https://github.com/whizzkid1452/Ayotbi/pull/45) | 구현·자동 검사 완료 |
+| P12 | 클립 이동·분할·트림·페이드 | [#46](https://github.com/whizzkid1452/Ayotbi/pull/46) | 구현·자동 검사 완료 |
 
 ## 남은 구현
 
 - [x] P10 모델·엔진 세션과 편집·Undo·열기의 원자적 연결. headless CTest 8개·macOS CTest 13개 통과.
 - [x] P11 오디오 가져오기·타임라인·파형·재생 위치. headless CTest 8개·macOS CTest 14개 통과.
 - [x] P12 클립 이동·분할·트림·페이드. 코어 편집 47개 확인, headless CTest 9개·macOS CTest 15개 통과.
-- [ ] P13 오디오 녹음·입력 모니터링·지연 보정
+- [x] P13 오디오 녹음·입력 모니터링·지연 보정·부분 WAV 복구. 가상 루프백·오류 중단 포함 macOS CTest 16개, headless 9개 통과. 실장치는 별도 보류.
 - [ ] P14 MIDI 입력·녹음·악기 플러그인
 - [ ] P15 피아노롤·노트 편집·퀀타이즈
 - [ ] P16 믹서·미터

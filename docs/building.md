@@ -2,7 +2,7 @@
 
 ## 준비
 
-- CMake 3.25 이상, Ninja, C++20 컴파일러.
+- CMake 3.25 이상, Ninja, Git, C++20 컴파일러.
 - macOS: Apple Silicon, macOS 14 이상을 초기 빌드 대상으로 사용한다. Apple Clang과 macOS SDK가 필요하다. 배포 지원 범위 확정은 실장치 검증 이후다.
 - Windows: x64 Native Tools Command Prompt for VS 2022에서 실행한다. C++ 데스크톱 개발 도구와 Windows SDK가 필요하다.
 - 첫 데스크톱 configure는 공식 GitHub 저장소에서 고정된 의존성 아카이브를 내려받아 SHA-256을 검증한다. 이후 동일 빌드 디렉터리를 재사용할 수 있다.
@@ -13,6 +13,8 @@
 | JUCE | 8.0.6, 위 Tracktion 릴리스의 하위 모듈 | 19edd538429c93d277bf95b55aaa7e3eb545f951 |
 
 의존성 revision과 아카이브 해시는 `cmake/Dependencies.cmake`에서 관리한다. 개발 브랜치의 최신 코드를 자동으로 가져오지 않는다. 현재 앱 시작 검사와 별도 진단 도구에서 장치 연결·플러그인 복원·프로젝트 모델의 렌더 반영을 검증한다. 다른 컴퓨터에서 같은 코드와 검사 결과를 남기는 방법은 [다른 컴퓨터 검증 안내](other-machine-validation.md)를 따른다.
+
+P13의 MIDI 장치 갱신 패치는 CMake가 고정 소스에 적용하고 결과 파일의 해시를 검증한다. 자세한 이유와 제거 조건은 [녹음의 엔진 패치](audio-recording.md#고정-엔진-패치)를 참고한다. 빌드 정보에는 패치 해시도 포함한다.
 
 ## macOS
 
@@ -57,6 +59,8 @@ Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존�
 - `project-storage`: 내용 해시 저장·문서 교체·저장 중단 후 복구를 확인한다.
 - `project-diff`, `project-cli`: 속성 변경·3방향 병합과 실제 명령줄 입출력을 확인한다.
 - `desktop-startup`: JUCE 초기화·작업 공간 생성·종료를 검사한다. 오디오 장치나 마이크를 열지 않는다.
+- `desktop-workflow`: 비동기 가져오기·저장·열기, 클립 편집 이벤트와 Undo를 검사한다.
+- `audio-recording-workflow`: 시스템 장치 없이 가상 입출력으로 녹음·루프백 위치·중단 파일 복구·오류 정지·입력 모니터링을 검사한다.
 - `engine-model-probe`: 합성 WAV로 모델 편집·Undo·플러그인 전체 상태의 저장/재로드 후 렌더를 확인한다. 장치를 열지 않으며 [엔진 채택 기록](engine-adoption.md)에 실험 범위를 기록한다.
 - `plugin-probe`: 테스트 VST3의 상태 복원과 자식 프로세스 실패·시간 초과를 검사한다. macOS 전용 `audio-unit-probe`는 기본 AU의 복원을 검사한다.
 - `audio-probe-startup`: Tracktion 생성·종료와 장치 미개방, 잘못된 명령의 실패 처리를 확인한다. 실제 장치 측정은 [오디오 진단 안내](audio-probe.md)를 따른다.

@@ -3,10 +3,13 @@
 #include "AudioImport.h"
 #include "engine/TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
+#include "engine/AudioRecording.h"
 
 #include <atomic>
 
 namespace ayotbi::desktop {
+
+struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 
 class DesktopController {
 public:
@@ -24,6 +27,7 @@ public:
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
     void importFile(const juce::File&);
+    void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
     void save();
     void createDemo();
@@ -32,6 +36,12 @@ public:
     void seek(double seconds);
     bool execute(project::EditAction);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
+    [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
+    [[nodiscard]] bool inputActive() const;
+    [[nodiscard]] bool recording() const;
+    void addAudioTrack();
+    void startInput(engine::AudioDeviceConfiguration, project::Id target, bool record, bool monitor);
+    void stopInput();
     std::function<void()> onChange;
 
 private:
@@ -39,15 +49,23 @@ private:
     static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
     void changed(juce::String status);
     void addImported(const std::vector<ImportedAudio>&);
+    void startAudioImport(const juce::File&, bool recover);
+    void startPermittedInput(const engine::AudioDeviceConfiguration&, const project::Id&, bool record, bool monitor);
+    void finishInput(engine::AudioRecordingResult);
+    juce::String closeInputDevice();
     [[nodiscard]] engine::TracktionProjectRuntime& runtime() const;
 
     juce::File folder_;
     std::shared_ptr<storage::ProjectStore> store_;
+    engine::RecordingDiagnostics diagnostics_;
     std::unique_ptr<tracktion::engine::Engine> engine_;
+    std::unique_ptr<engine::AudioRecording> recorder_;
     engine::PluginRegistry plugins_;
     std::unique_ptr<session::ProjectSession> session_;
     std::optional<storage::SavedProjectSnapshot> saved_;
     std::optional<std::string> documentHash_;
+    std::optional<project::ProjectSnapshot> recordingSource_;
+    juce::File recordingFolder_;
     bool busy_ = false;
     bool devicesReady_ = false;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");

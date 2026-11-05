@@ -1,0 +1,247 @@
+#include "RecordingWorkflow.h"
+#include "desktop/AudioImport.h"
+#include "engine/AudioRecording.h"
+
+#include <chrono>
+#include <thread>
+#include <cmath>
+#include <cstring>
+
+namespace ayotbi::desktop::testing {
+namespace {
+namespace te = tracktion::engine;
+
+void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+template <typename T> T stored(storage::StoreResult<T> result)
+{
+    if (const auto* error = std::get_if<storage::StoreError>(&result)) throw std::runtime_error(error->message);
+    return std::get<T>(std::move(result));
+}
+
+class Behaviour final : public te::EngineBehaviour {
+public:
+    bool autoInitialiseDeviceManager() override { return false; }
+    bool shouldOpenAudioInputByDefault() override { return false; }
+    bool addSystemAudioIODeviceTypes() override { return false; }
+};
+class Properties final : public te::PropertyStorage {
+public:
+    explicit Properties(juce::File folder) : PropertyStorage("AyotbiRecordingTest"), folder_(std::move(folder)) {}
+    juce::File getAppCacheFolder() override { return folder_; }
+    juce::File getAppPrefsFolder() override { return folder_; }
+private:
+    juce::File folder_;
+};
+
+class RecordingWorkflow final : public juce::Timer {
+public:
+    explicit RecordingWorkflow(std::function<void(bool, juce::String)> completion) : completion_(std::move(completion))
+    {
+        try { prepare(); startTimerHz(50); }
+        catch (const std::exception& error) { juce::MessageManager::callAsync([this, message = juce::String::fromUTF8(error.what())] { completion_(false, message); }); }
+    }
+    ~RecordingWorkflow() override
+    {
+        stopTimer();
+        if (recorder_) { recorder_->onFinished = {}; recorder_->detach(); }
+        stopping_.store(true); if (audio_.joinable()) audio_.join();
+        recorder_.reset(); runtime_.reset(); engine_.reset();
+        folder_.deleteRecursively();
+    }
+
+private:
+    void prepare()
+    {
+        require(folder_.createDirectory().wasOk(), "Cannot create recording fixture");
+        engine_ = std::make_unique<te::Engine>(std::make_unique<Properties>(folder_.getChildFile("engine")), nullptr, std::make_unique<Behaviour>());
+        engine_->getPropertyStorage().setProperty(te::SettingID::hasEnabledMidiDefaultDevs, true);
+        auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
+        te::HostedAudioDeviceInterface::Parameters parameters;
+        parameters.sampleRate = 48000; parameters.blockSize = 256; parameters.inputChannels = 2; parameters.outputChannels = 2;
+        parameters.inputLatencyNumSamples = 128; parameters.outputLatencyNumSamples = 256;
+        hosted.initialise(parameters); hosted.prepareToPlay(48000, 256);
+        require(engine_->getDeviceManager().deviceManager.getCurrentAudioDeviceType() == "Hosted Device", "Test opened a physical audio driver");
+
+        const auto source = folder_.getChildFile("reference.wav");
+        juce::WavAudioFormat wav;
+        auto output = source.createOutputStream(); require(output != nullptr, "Cannot create pulse source");
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(output.release(), 48000, 2, 24, {}, 0));
+        require(writer != nullptr, "Cannot create pulse writer");
+        juce::AudioBuffer<float> pulse(2, 96000); pulse.clear();
+        for (int channel = 0; channel < 2; ++channel) for (int sample = 24000; sample < 24008; ++sample) pulse.setSample(channel, sample, 0.5f);
+        require(writer->writeFromAudioSampleBuffer(pulse, 0, pulse.getNumSamples()), "Cannot write pulse"); writer.reset();
+        storage::ProjectStore store(folder_.getChildFile("song").getFullPathName().toStdString());
+        const auto hash = stored(store.importContent(storage::ContentKind::audio, source.getFullPathName().toStdString()));
+        project::Project project; project.id = "recording-test"; project.name = "Recording";
+        project::Track reference; reference.name = "Reference";
+        project::Track destination; destination.name = "Recorded";
+        project.tracks.emplace("reference", reference); project.tracks.emplace("recorded", destination);
+        project.trackOrder = { "reference", "recorded" };
+        project::Route referenceRoute; referenceRoute.sourceTrackId = "reference";
+        project::Route recordRoute; recordRoute.sourceTrackId = "recorded";
+        project.routes.emplace("reference-out", referenceRoute); project.routes.emplace("recorded-out", recordRoute);
+        project.assets.emplace(hash, project::AudioAsset { 48000, 2, { 96000 } });
+        project::AudioClip pulseClip; pulseClip.trackId = "reference"; pulseClip.assetHash = hash; pulseClip.sourceLength.value = 96000;
+        project.audioClips.emplace("pulse", pulseClip);
+        model_ = project;
+        project::Editor editor(project, "recording-generation");
+        runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, editor.snapshot(), store, engine::PluginRegistry {});
+        recorder_ = std::make_unique<engine::AudioRecording>(*engine_, diagnostics_);
+        recorder_->onFinished = [this](engine::AudioRecordingResult result) { result_ = std::move(result); };
+
+        engine::AudioDeviceConfiguration configuration;
+        configuration.type = "Hosted Device"; configuration.input = "Hosted"; configuration.output = "Hosted"; configuration.channels = 2;
+        // The software cable feeds the previous output block back into input.
+        // Device input/output latency is automatic; compensate only this extra block.
+        configuration.manualAdjustmentMs = 256.0 / 48000 * 1000;
+        configuration_ = configuration;
+        require(engine::validateAudioDeviceConfiguration(configuration).wasOk(), "Valid recording setup was rejected");
+        auto invalid = configuration; invalid.input = {};
+        require(engine::validateAudioDeviceConfiguration(invalid).failed(), "Missing input was accepted");
+        invalid = configuration; invalid.manualAdjustmentMs = 501;
+        require(engine::validateAudioDeviceConfiguration(invalid).failed(), "Out-of-range loopback adjustment was accepted");
+        require(recorder_->start(runtime_->edit(), "missing", folder_.getChildFile("takes"), configuration, true, false).failed(), "Missing record track was accepted");
+
+        audio_ = std::thread([&hosted, this] {
+            juce::AudioBuffer<float> block(2, 256), feedback(2, 256); feedback.clear();
+            juce::MidiBuffer midi;
+            auto next = std::chrono::steady_clock::now();
+            while (!stopping_.load()) {
+                for (int channel = 0; channel < 2; ++channel) block.copyFrom(channel, 0, feedback, channel, 0, 256);
+                if (monitorInput_.load()) for (int channel = 0; channel < 2; ++channel) juce::FloatVectorOperations::fill(block.getWritePointer(channel), 0.125f, 256);
+                hosted.processBlock(block, midi);
+                outputPeak_.store(std::max(outputPeak_.load(), block.getMagnitude(0, block.getNumSamples())));
+                for (int channel = 0; channel < 2; ++channel) feedback.copyFrom(channel, 0, block, channel, 0, 256);
+                blocks_.fetch_add(1);
+                next += std::chrono::microseconds(5333); std::this_thread::sleep_until(next);
+            }
+        });
+        const auto started = recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("takes"), configuration, true, false);
+        if (started.failed()) throw std::runtime_error(started.getErrorMessage().toStdString());
+    }
+
+    void timerCallback() override
+    {
+        try {
+            require(juce::Time::getMillisecondCounter() - started_ < 20000, "Recording workflow exceeded 20 seconds");
+            if (phase_ == 1) {
+                if (!faultInjected_ && blocks_.load() - phaseStartBlock_ >= 100) {
+                    faultInjected_ = true; juce::Logger::writeToLog("*** ERROR: Audio recording can't keep up!");
+                }
+                if (!result_) return;
+                require(result_->fault == engine::RecordingFault::writeBacklog && result_->takes.size() == 1
+                    && result_->takes.front().file.existsAsFile(), "Queue failure did not stop and retain the partial take");
+                recorder_->detach(); result_.reset(); phase_ = 2; phaseStartBlock_ = blocks_.load();
+                monitorInput_.store(true); outputPeak_.store(0);
+                runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
+                require(recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("monitor"), configuration_, false, true).wasOk(), "Monitor start failed");
+                return;
+            }
+            if (phase_ == 2) {
+                if (!monitorStopped_ && blocks_.load() - phaseStartBlock_ >= 40) {
+                    require(outputPeak_.load() > 0.05f, "Live input monitoring did not reach the engine output");
+                    monitorStopped_ = true; recorder_->stop();
+                }
+                if (!result_) return;
+                require(result_->takes.empty(), "Monitoring created an unrequested recording");
+                recorder_->detach(); stopping_.store(true); if (audio_.joinable()) audio_.join();
+                stopTimer(); result_.reset();
+                completion_(true, "Hosted recording, software loopback alignment, model publication/Undo, partial WAV recovery, automatic fault stop and live monitoring passed");
+                return;
+            }
+            if (!stopRequested_ && blocks_.load() >= 480) { stopRequested_ = true; recorder_->stop(); }
+            if (!result_) return;
+            if (result_->fault != engine::RecordingFault::none || result_->takes.size() != 1)
+                throw std::runtime_error("Hosted recording failed: fault=" + std::to_string(static_cast<int>(result_->fault))
+                    + " takes=" + std::to_string(result_->takes.size()) + " warning=" + result_->warning.toStdString());
+            const auto take = result_->takes.front();
+            recorder_->detach();
+            require(!recorder_->active(), "Input did not detach");
+            juce::AudioFormatManager formats; formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(take.file));
+            require(reader && reader->lengthInSamples > 24000 && std::abs(reader->sampleRate - 48000) < 0.01, "Recorded WAV is incomplete");
+            juce::AudioBuffer<float> recorded(2, static_cast<int>(reader->lengthInSamples));
+            require(reader->read(&recorded, 0, recorded.getNumSamples(), 0, true, true), "Cannot decode recorded take");
+            int peak = 0;
+            for (int sample = 1; sample < recorded.getNumSamples(); ++sample)
+                if (std::abs(recorded.getSample(0, sample)) > std::abs(recorded.getSample(0, peak))) peak = sample;
+            require(recorded.getMagnitude(0, recorded.getNumSamples()) > 0.1f, "Software loopback recorded silence");
+            const auto timelineSample = static_cast<long long>(std::llround((take.startSeconds - take.offsetSeconds) * 48000)) + peak;
+            require(std::abs(timelineSample - 24000) <= 1, ("Loopback alignment differs: expected 24000, observed " + std::to_string(timelineSample)).c_str());
+            verifyPublication(take);
+            verifyRecovery(take.file, formats);
+            juce::Logger::writeToLog("*** ERROR: Audio recording can't keep up!");
+            require(diagnostics_.fault() == engine::RecordingFault::writeBacklog, "Engine queue overflow was not translated");
+            diagnostics_.clear(); juce::Logger::writeToLog("*** ERROR: Audio recording failed to write to disk!");
+            require(diagnostics_.fault() == engine::RecordingFault::diskWrite, "Engine disk error was not translated");
+            result_.reset(); phase_ = 1; phaseStartBlock_ = blocks_.load();
+            runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
+            require(recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("fault-takes"), configuration_, true, false).wasOk(), "Fault-path recording start failed");
+        } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
+    }
+
+    void verifyRecovery(const juce::File& file, juce::AudioFormatManager& formats)
+    {
+        juce::MemoryBlock bytes; require(file.loadFileAsData(bytes), "Cannot read recovery fixture");
+        auto* data = static_cast<unsigned char*>(bytes.getData());
+        std::size_t position = 12;
+        while (position + 8 <= bytes.getSize()) {
+            const auto size = juce::ByteOrder::littleEndianInt(data + position + 4);
+            if (std::memcmp(data + position, "data", 4) == 0) { std::memset(data + position + 4, 0, 4); break; }
+            position += 8 + size + (size % 2);
+        }
+        require(position + 8 < bytes.getSize(), "Recovery fixture has no data chunk");
+        const auto partial = folder_.getChildFile("interrupted.wav");
+        require(partial.replaceWithData(bytes.getData(), bytes.getSize() - 1), "Cannot create partial final frame");
+        juce::MemoryBlock original; require(partial.loadFileAsData(original), "Cannot read partial fixture");
+        storage::ProjectStore store(folder_.getChildFile("recovered").getFullPathName().toStdString());
+        const auto recovered = stored(recoverAudioRecording(partial, folder_.getChildFile("scratch"), store));
+        require(recovered.asset.length.value == static_cast<juce::int64>((original.getSize() - position - 8) / 6)
+            && recovered.asset.channels == 2, "Recovery did not retain exactly the complete PCM frames");
+        juce::MemoryBlock preserved; require(partial.loadFileAsData(preserved) && preserved == original, "Recovery modified the original interrupted file");
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(store.contentPath(storage::ContentKind::audio, recovered.hash).string())));
+        require(reader && reader->lengthInSamples == recovered.asset.length.value, "Recovered asset header is invalid");
+        const auto unsupported = folder_.getChildFile("invalid.wav"); unsupported.replaceWithText("not a wave");
+        require(std::holds_alternative<storage::StoreError>(recoverAudioRecording(unsupported, folder_.getChildFile("scratch"), store)), "Invalid recovery data was accepted");
+    }
+
+    void verifyPublication(const engine::RecordedAudioTake& take)
+    {
+        project::Editor editor(model_, "publication");
+        storage::ProjectStore store(folder_.getChildFile("song").getFullPathName().toStdString());
+        const auto commands = stored(importRecordingTakes({ take }, editor.snapshot(), folder_.getChildFile("scratch"), store));
+        require(editor.execute({ "publish", "publication", 0, commands }).accepted, "Completed take did not enter the model");
+        require(editor.snapshot().project->audioClips.size() == 2 && editor.snapshot().project->assets.size() == 2, "Completed take did not register a clip and asset together");
+        require(editor.execute({ "undo", "publication", 1, project::Undo {} }).accepted && *editor.snapshot().project == model_, "One Undo did not restore the project before recording");
+        auto invalid = take; invalid.trackId = "absent";
+        require(std::holds_alternative<storage::StoreError>(importRecordingTakes({ invalid }, editor.snapshot(), folder_.getChildFile("scratch"), store)), "Missing recording target was accepted");
+        invalid = take; invalid.lengthSeconds = std::numeric_limits<double>::infinity();
+        require(std::holds_alternative<storage::StoreError>(importRecordingTakes({ invalid }, editor.snapshot(), folder_.getChildFile("scratch"), store)), "Invalid recording duration was accepted");
+    }
+
+    std::function<void(bool, juce::String)> completion_;
+    juce::File folder_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-recording-" + juce::Uuid().toString());
+    engine::RecordingDiagnostics diagnostics_;
+    std::unique_ptr<te::Engine> engine_;
+    std::unique_ptr<engine::TracktionProjectRuntime> runtime_;
+    std::unique_ptr<engine::AudioRecording> recorder_;
+    project::Project model_;
+    engine::AudioDeviceConfiguration configuration_;
+    std::optional<engine::AudioRecordingResult> result_;
+    std::thread audio_;
+    std::atomic_bool stopping_ { false };
+    std::atomic<int> blocks_ { 0 };
+    std::atomic_bool monitorInput_ { false };
+    std::atomic<float> outputPeak_ { 0 };
+    bool stopRequested_ = false;
+    int phase_ = 0, phaseStartBlock_ = 0;
+    bool faultInjected_ = false, monitorStopped_ = false;
+    juce::uint32 started_ = juce::Time::getMillisecondCounter();
+};
+}
+
+std::unique_ptr<juce::Timer> startRecordingWorkflow(std::function<void(bool, juce::String)> completion)
+{
+    return std::make_unique<RecordingWorkflow>(std::move(completion));
+}
+}

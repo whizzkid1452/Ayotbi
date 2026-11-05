@@ -3,6 +3,8 @@
 #include "storage/ProjectStore.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
+namespace ayotbi::engine { struct RecordedAudioTake; }
+
 namespace ayotbi::desktop {
 
 struct ImportedAudio {
@@ -16,5 +18,15 @@ struct ImportedAudio {
 [[nodiscard]] storage::StoreResult<ImportedAudio> importAudio(
     const juce::File& source, const juce::File& scratchFolder,
     storage::ProjectStore&, const std::function<bool()>& cancelled = {});
+
+// Repairs only the PCM24 RIFF WAV shape written by the recorder. The original
+// interrupted file is never modified; incomplete final frames are excluded.
+[[nodiscard]] storage::StoreResult<ImportedAudio> recoverAudioRecording(
+    const juce::File& source, const juce::File& scratchFolder,
+    storage::ProjectStore&, const std::function<bool()>& cancelled = {});
+
+[[nodiscard]] storage::StoreResult<project::Apply> importRecordingTakes(
+    const std::vector<engine::RecordedAudioTake>&, const project::ProjectSnapshot&,
+    const juce::File& scratchFolder, storage::ProjectStore&, const std::function<bool()>& cancelled = {});
 
 }

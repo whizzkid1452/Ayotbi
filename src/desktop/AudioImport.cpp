@@ -1,6 +1,9 @@
 #include "AudioImport.h"
+#include "engine/AudioRecording.h"
+#include "project/AudioClipEdit.h"
 
 #include <cmath>
+#include <array>
 
 namespace ayotbi::desktop {
 
@@ -54,6 +57,102 @@ storage::StoreResult<ImportedAudio> importAudio(const juce::File& source,
     return ImportedAudio { std::get<std::string>(imported),
         { static_cast<int>(reader->sampleRate), static_cast<int>(reader->numChannels), { reader->lengthInSamples } },
         source.getFileNameWithoutExtension().toStdString() };
+}
+
+storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engine::RecordedAudioTake>& takes,
+    const project::ProjectSnapshot& source, const juce::File& scratch, storage::ProjectStore& store,
+    const std::function<bool()>& cancelled)
+{
+    project::Apply commands;
+    std::set<std::string> added;
+    if (takes.empty()) return storage::StoreError { "empty_recording", "등록할 녹음 파일이 없습니다.", {} };
+    for (const auto& take : takes) {
+        const auto track = source.project->tracks.find(take.trackId);
+        if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio
+            || !std::isfinite(take.offsetSeconds) || !std::isfinite(take.lengthSeconds)
+            || take.offsetSeconds < 0 || take.lengthSeconds <= 0 || take.offsetSeconds + take.lengthSeconds > 86400)
+            return storage::StoreError { "recording_range", "녹음 대상·시간 범위가 유효하지 않습니다.", {} };
+        auto imported = importAudio(take.file, scratch, store, cancelled);
+        if (const auto* error = std::get_if<storage::StoreError>(&imported)) return *error;
+        const auto audio = std::get<ImportedAudio>(imported);
+        const auto position = project::ticksAtSeconds(*source.project, take.startSeconds);
+        const auto offset = static_cast<std::int64_t>(std::llround(take.offsetSeconds * audio.asset.sampleRateHz));
+        const auto length = static_cast<std::int64_t>(std::llround(take.lengthSeconds * audio.asset.sampleRateHz));
+        if (!position || offset >= audio.asset.length.value || length <= 0 || length > audio.asset.length.value - offset + 1)
+            return storage::StoreError { "recording_range", "녹음 범위와 완료된 파일의 길이가 일치하지 않습니다.", {} };
+        if (!source.project->assets.contains(audio.hash) && added.insert(audio.hash).second)
+            commands.commands.push_back(project::Put<project::AudioAsset> { audio.hash, audio.asset });
+        project::AudioClip clip;
+        clip.trackId = take.trackId; clip.assetHash = audio.hash; clip.position = *position;
+        clip.sourceOffset.value = offset;
+        // Duration-to-sample rounding can differ by one frame at the file end.
+        clip.sourceLength.value = std::min(length, audio.asset.length.value - offset);
+        commands.commands.push_back(project::Put<project::AudioClip> { juce::Uuid().toString().toStdString(), clip });
+    }
+    return commands;
+}
+
+storage::StoreResult<ImportedAudio> recoverAudioRecording(const juce::File& source,
+    const juce::File& scratch, storage::ProjectStore& store, const std::function<bool()>& cancelled)
+{
+    const auto failure = [](const char* message) -> storage::StoreResult<ImportedAudio> {
+        return storage::StoreError { "recording_recovery", message, {} };
+    };
+    auto input = source.createInputStream();
+    if (!input || input->readInt() != 0x46464952) return failure("복구 가능한 RIFF WAV 파일이 아닙니다. 원본 파일을 보존했습니다.");
+    (void)input->readInt();
+    if (input->readInt() != 0x45564157) return failure("WAV 서명이 유효하지 않습니다.");
+    int channels = 0, rate = 0, frameBytes = 0;
+    juce::int64 dataStart = 0;
+    while (!input->isExhausted() && input->getPosition() < 1024 * 1024) {
+        const auto chunk = input->readInt();
+        const auto length = static_cast<juce::uint32>(input->readInt());
+        const auto next = input->getPosition() + length + (length % 2);
+        if (chunk == 0x20746d66) {
+            if (length < 16 || length > 4096 || input->readShort() != 1) return failure("PCM WAV 녹음만 자동 복구할 수 있습니다.");
+            channels = static_cast<unsigned short>(input->readShort()); rate = input->readInt();
+            (void)input->readInt(); frameBytes = static_cast<unsigned short>(input->readShort());
+            if (input->readShort() != 24) return failure("24비트 녹음만 자동 복구할 수 있습니다.");
+        } else if (chunk == 0x61746164) {
+            dataStart = input->getPosition(); break;
+        }
+        if (next > input->getTotalLength() || !input->setPosition(next)) return failure("녹음 WAV 헤더가 중단되었습니다.");
+    }
+    if (dataStart <= 0 || channels < 1 || channels > 2 || rate < 8000 || rate > 384000 || frameBytes != channels * 3)
+        return failure("녹음 채널·샘플레이트·데이터 범위가 유효하지 않습니다.");
+    const auto available = input->getTotalLength() - dataStart;
+    // Our recorder writes metadata before PCM and no footer. A crash can leave
+    // a stale nonzero data size, so retain every complete frame actually on disk.
+    const auto frames = available / frameBytes;
+    if (frames <= 0 || frames > static_cast<juce::int64>(rate) * 86400) return failure("복구할 완전한 오디오 프레임이 없습니다.");
+    if (const auto directory = scratch.createDirectory(); directory.failed()) return failure("복구 작업 폴더를 만들 수 없습니다.");
+    juce::TemporaryFile repaired(scratch.getChildFile(juce::Uuid().toString() + ".wav"));
+    auto output = repaired.getFile().createOutputStream();
+    if (!output) return failure("복구 WAV를 만들 수 없습니다.");
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(output.release(), rate, static_cast<unsigned>(channels), 24, {}, 0));
+    if (!writer) return failure("복구 WAV 쓰기를 시작할 수 없습니다.");
+    std::array<unsigned char, 8192 * 6> raw {};
+    juce::AudioBuffer<float> buffer(channels, 8192);
+    input->setPosition(dataStart);
+    for (juce::int64 frame = 0; frame < frames; frame += 8192) {
+        if (cancelled && cancelled()) return storage::StoreError { "cancelled", "녹음 복구를 취소했습니다.", {} };
+        const int count = static_cast<int>(std::min<juce::int64>(8192, frames - frame));
+        if (input->read(raw.data(), count * frameBytes) != count * frameBytes) return failure("녹음 원본 읽기가 중단되었습니다.");
+        for (int sample = 0; sample < count; ++sample)
+            for (int channel = 0; channel < channels; ++channel) {
+                const auto offset = static_cast<std::size_t>((sample * channels + channel) * 3);
+                const int value = raw[offset] | (raw[offset + 1] << 8) | (raw[offset + 2] << 16);
+                const int signedValue = (value & 0x800000) ? value - 0x1000000 : value;
+                buffer.setSample(channel, sample, static_cast<float>(signedValue) / 8388608.0f);
+            }
+        if (!writer->writeFromAudioSampleBuffer(buffer, 0, count)) return failure("복구 WAV를 쓰지 못했습니다. 디스크 공간을 확인하세요.");
+    }
+    if (!writer->flush()) return failure("복구 WAV를 완료하지 못했습니다.");
+    writer.reset();
+    auto imported = importAudio(repaired.getFile(), scratch, store, cancelled);
+    if (auto* audio = std::get_if<ImportedAudio>(&imported)) audio->name = "복구한 부분 녹음";
+    return imported;
 }
 
 }

@@ -61,14 +61,16 @@ if(AYOTBI_BUILD_DESKTOP)
         COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.desktop"
         VERSION "${PROJECT_VERSION}"
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
-        src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
-        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp)
+        src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp src/desktop/AudioInputPanel.cpp
+        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/AudioRecording.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
-        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0 TRACKTION_LOG_ENABLED=1)
     target_link_libraries(Ayotbi PRIVATE
         ayotbi_session tracktion::tracktion_engine juce::juce_audio_utils
         juce::juce_recommended_config_flags
@@ -119,7 +121,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -138,9 +140,12 @@ if(AYOTBI_BUILD_DESKTOP)
             message(FATAL_ERROR "ASIO SDK must contain common/iasiodrv.h")
         endif()
         target_include_directories(AyotbiAudioProbe PRIVATE "${AYOTBI_ASIO_SDK_PATH}/common")
+        target_include_directories(Ayotbi PRIVATE "${AYOTBI_ASIO_SDK_PATH}/common")
         target_compile_definitions(AyotbiAudioProbe PRIVATE JUCE_ASIO=1)
+        target_compile_definitions(Ayotbi PRIVATE JUCE_ASIO=1)
     else()
         target_compile_definitions(AyotbiAudioProbe PRIVATE JUCE_ASIO=0)
+        target_compile_definitions(Ayotbi PRIVATE JUCE_ASIO=0)
     endif()
 endif()
 
@@ -184,9 +189,12 @@ if(BUILD_TESTING)
             "-DEXPECTED_VERSION=${PROJECT_VERSION}"
             "-DEXPECTED_JUCE_REVISION=${AYOTBI_JUCE_REVISION}"
             "-DEXPECTED_TRACKTION_REVISION=${AYOTBI_TRACKTION_REVISION}"
+            "-DEXPECTED_TRACKTION_PATCH_SHA256=${AYOTBI_TRACKTION_PATCH_SHA256}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyBuildInfo.cmake")
     set_tests_properties(build-info PROPERTIES TIMEOUT 10)
     if(TARGET Ayotbi)
+        add_test(NAME audio-recording-workflow COMMAND Ayotbi --recording-workflow-test)
+        set_tests_properties(audio-recording-workflow PROPERTIES TIMEOUT 30)
         add_test(NAME desktop-workflow COMMAND Ayotbi --workflow-test)
         set_tests_properties(desktop-workflow PROPERTIES TIMEOUT 30)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)

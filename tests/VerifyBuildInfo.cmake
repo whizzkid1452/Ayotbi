@@ -3,13 +3,14 @@ if(NOT status EQUAL 0)
     message(FATAL_ERROR "Build information command failed: ${status}: ${error}")
 endif()
 
-foreach(field IN ITEMS application version cppStandard juceRevision tracktionRevision)
+foreach(field IN ITEMS application version cppStandard juceRevision tracktionRevision tracktionPatchSha256)
     string(JSON "${field}" GET "${output}" "${field}")
 endforeach()
 if(NOT application STREQUAL "Ayotbi" OR NOT version STREQUAL EXPECTED_VERSION OR NOT cppStandard EQUAL 20)
     message(FATAL_ERROR "Unexpected build information: ${output}")
 endif()
-if(NOT juceRevision STREQUAL EXPECTED_JUCE_REVISION OR NOT tracktionRevision STREQUAL EXPECTED_TRACKTION_REVISION)
+if(NOT juceRevision STREQUAL EXPECTED_JUCE_REVISION OR NOT tracktionRevision STREQUAL EXPECTED_TRACKTION_REVISION
+    OR NOT tracktionPatchSha256 STREQUAL EXPECTED_TRACKTION_PATCH_SHA256)
     message(FATAL_ERROR "Dependency revisions do not match the configured build: ${output}")
 endif()
 

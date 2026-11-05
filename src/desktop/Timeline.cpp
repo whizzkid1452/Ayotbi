@@ -113,7 +113,10 @@ void Timeline::paint(juce::Graphics& g)
         g.setColour(text); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         g.drawFittedText(juce::String(track.name), 25, y + 23, headerWidth - 40, 22, juce::Justification::centredLeft, 1);
         g.setFont(juce::FontOptions(11.0f)); g.setColour(juce::Colour(0xff8797a9));
-        g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + (track.kind == project::TrackKind::midi ? "  /  MIDI" : "  /  AUDIO"), 25, y + 53, 170, 20, juce::Justification::centredLeft);
+        juce::String kind = "AUDIO";
+        if (track.kind == project::TrackKind::midi) kind = "MIDI";
+        if (track.kind == project::TrackKind::bus) kind = "BUS";
+        g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + "  /  " + kind, 25, y + 53, 170, 20, juce::Justification::centredLeft);
         for (const auto& [id, clip] : project.midiClips) {
             (void)id;
             if (clip.trackId != trackId) continue;

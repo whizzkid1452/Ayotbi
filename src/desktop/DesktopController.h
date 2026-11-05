@@ -4,6 +4,7 @@
 #include "engine/TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
 #include "project/MidiEdit.h"
+#include "project/RoutingEdit.h"
 #include "engine/AudioRecording.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
@@ -42,6 +43,7 @@ public:
     bool execute(project::EditAction, std::optional<project::Id> undoGroup = {});
     bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
+    bool editRouting(const project::RoutingEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;

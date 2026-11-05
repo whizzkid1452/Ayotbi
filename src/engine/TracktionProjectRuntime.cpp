@@ -26,12 +26,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
     checkGain(project.masterGainDb);
     for (const auto& [id, track] : project.tracks) {
-        (void)id; require(track.kind != model::TrackKind::bus, "Bus runtime support belongs to the routing stage"); checkGain(track.gainDb);
-    }
-    for (const auto& [id, route] : project.routes) {
-        (void)id;
-        require(route.kind == model::RouteKind::output && !route.destinationTrackId && route.gainDb == 0.0,
-                "Audio routes must go directly to master at unity gain");
+        (void)id; checkGain(track.gainDb);
     }
     auto state = te::createEmptyEdit(engine);
     te::Edit::Options options { engine, state, te::ProjectItemID::fromProperty(state, te::IDs::projectID) };
@@ -54,7 +49,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         tracks.emplace(id, target);
         target->setName(juce::String(source.name));
         target->state.setProperty("ayotbiId", juce::String(id), nullptr);
-        target->setMute(source.muted); target->setSolo(source.solo);
+        target->getVolumePlugin()->state.setProperty("ayotbiMixerFader", true, nullptr);
         target->getVolumePlugin()->setPanLaw(te::PanLawLinear);
         target->getVolumePlugin()->smoothingRampTimeSeconds = 0.05;
         target->getVolumePlugin()->setVolumeDb(static_cast<float>(source.gainDb));
@@ -140,6 +135,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             created->state.setProperty("ayotbiId", juce::String(noteId), nullptr);
         }
     }
+    configureRouting(*edit, project);
     edit->dispatchPendingUpdatesSynchronously();
     edit->getUndoManager().clearUndoHistory();
     return edit;
@@ -149,7 +145,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 
 TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engine,
     const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry)
-    : source_(snapshot), edit_(prepareEdit(engine, snapshot, store, registry)), snapshots_(*edit_) {}
+    : source_(snapshot), audibility_(project::routingAudibility(*snapshot.project)),
+      edit_(prepareEdit(engine, snapshot, store, registry)), snapshots_(*edit_) {}
 
 storage::PluginSnapshotSource& TracktionProjectRuntime::pluginSnapshots() { return snapshots_; }
 tracktion::engine::Edit& TracktionProjectRuntime::edit() { return *edit_; }

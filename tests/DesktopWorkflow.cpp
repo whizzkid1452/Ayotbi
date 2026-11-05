@@ -45,6 +45,7 @@ private:
                     verifyGestures();
                     verifyMidiGestures();
                     verifyMixerControls();
+                    verifyRoutingControls();
                     const auto audio = controller_.audioFile(current.project->assets.begin()->first);
                     storage::ProjectStore other(folder_.getChildFile("cancelled").getFullPathName().toStdString());
                     const auto cancelled = importAudio(audio, folder_.getChildFile("scratch"), other, [] { return true; });
@@ -103,6 +104,26 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyRoutingControls()
+    {
+        const auto original = controller_.snapshot(); const auto source = original.project->trackOrder.front();
+        require(controller_.editRouting(project::CreateBus { "controller-bus", "controller-bus-out", "Bus" }, original), "Controller bus creation failed");
+        const auto created = controller_.snapshot();
+        require(created.project->tracks.size() == 3 && !controller_.audioDeviceOpen(), "Routing edit opened a device or did not create bus");
+        require(!controller_.editRouting(project::RemoveTrack { "controller-bus" }, original), "Stale routing operation accepted");
+        require(controller_.snapshot().project == created.project, "Stale routing changed the project");
+        project::Id output;
+        for (const auto& [id, route] : created.project->routes) if (route.sourceTrackId == source && route.kind == project::RouteKind::output) output = id;
+        auto route = created.project->routes.at(output); route.destinationTrackId = "controller-bus"; route.gainDb = -6;
+        require(controller_.editRouting(project::SetRoute { output, route }, created), "Controller output edit failed");
+        require(!controller_.editRouting(project::SetRoute { "controller-bus-out", { "controller-bus", "controller-bus" } }, controller_.snapshot()), "Controller accepted a cycle");
+        require(controller_.status().contains(juce::String::fromUTF8("순환")), "Cycle feedback is missing");
+        require(controller_.editRouting(project::RemoveTrack { "controller-bus" }, controller_.snapshot()), "Controller bus deletion failed");
+        require(!controller_.snapshot().project->routes.at(output).destinationTrackId && controller_.snapshot().project->routes.at(output).gainDb == -6, "Bus deletion lost route identity/gain");
+        require(controller_.execute(project::Undo {}) && controller_.snapshot().project->routes.at(output).destinationTrackId == "controller-bus", "Controller delete Undo did not reconnect output");
+        require(controller_.execute(project::Undo {}) && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project, "Routing controller Undo did not restore initial state");
     }
 
     void verifyMixerControls()

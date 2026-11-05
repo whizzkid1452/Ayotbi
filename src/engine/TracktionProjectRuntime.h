@@ -3,6 +3,7 @@
 #include "TracktionPluginStateSource.h"
 #include "session/ProjectSession.h"
 #include "LevelTap.h"
+#include "RoutingRuntime.h"
 
 namespace ayotbi::engine {
 
@@ -22,6 +23,7 @@ public:
 private:
     class MixerUpdate;
     project::ProjectSnapshot source_;
+    project::RoutingAudibility audibility_;
     std::unique_ptr<tracktion::engine::Edit> edit_;
     TracktionPluginStateSource snapshots_;
     std::map<project::Id, std::unique_ptr<LevelTap>> meters_;

@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -66,10 +66,10 @@ if(AYOTBI_BUILD_DESKTOP)
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
         src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
-        src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/MidiController.cpp
+        src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
-        src/engine/MixerRuntime.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
+        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
         src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -127,7 +127,7 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/LevelTap.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
@@ -135,7 +135,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -164,6 +164,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-routing-edit-tests tests/RoutingEditTests.cpp)
+    target_link_libraries(ayotbi-routing-edit-tests PRIVATE ayotbi_project)
+    add_test(NAME routing-edit COMMAND ayotbi-routing-edit-tests)
+    set_tests_properties(routing-edit PROPERTIES TIMEOUT 10)
     add_executable(ayotbi-midi-edit-tests tests/MidiEditTests.cpp)
     target_link_libraries(ayotbi-midi-edit-tests PRIVATE ayotbi_project)
     add_test(NAME midi-edit COMMAND ayotbi-midi-edit-tests)
@@ -211,6 +215,8 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyBuildInfo.cmake")
     set_tests_properties(build-info PROPERTIES TIMEOUT 10)
     if(TARGET Ayotbi)
+        add_test(NAME routing-workflow COMMAND Ayotbi --routing-workflow-test)
+        set_tests_properties(routing-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME mixer-workflow COMMAND Ayotbi --mixer-workflow-test)
         set_tests_properties(mixer-workflow PROPERTIES TIMEOUT 25)
         add_test(NAME midi-workflow COMMAND Ayotbi --midi-workflow-test)

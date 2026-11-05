@@ -161,7 +161,7 @@ private:
                     output(0.5, 0.5); setTrack(0, 0.003); ++phase_; break;
                 case 4:
                     output(0.49925, 0.50075);
-                    require(std::abs(te::getAudioTracks(*edit_)[0]->getVolumePlugin()->getPan() - 0.003f) < 0.000001f, "Engine pan dead zone changed the stored pan value");
+                    require(std::abs(engine::mixerFader(*te::getAudioTracks(*edit_)[0])->getPan() - 0.003f) < 0.000001f, "Engine pan dead zone changed the stored pan value");
                     setTrack(0, -1); ++phase_; break;
                 case 5:
                     output(0.75, 0.25); verifyRamp(0.49925, 0.75); apply(project::Undo {}); ++phase_; break;
@@ -210,7 +210,7 @@ private:
         require(saved.project == *source.project, "Saved mixer values differ from the authoritative model");
         stored(session_->open(saved.project, "mixer-reopened"));
         require(preparations_ == 2 && std::abs(runtime().edit().getMasterVolumePlugin()->getVolumeDb() - 6) < 0.001f
-            && te::getAudioTracks(runtime().edit())[0]->getVolumePlugin()->getPan() == -1, "Reopened mixer state differs");
+            && engine::mixerFader(*te::getAudioTracks(runtime().edit())[0])->getPan() == -1, "Reopened mixer state differs");
         const auto stopped = runtime().readLevels({}); require(!stopped.overloaded && stopped.decibels[0] <= -99, "New runtime inherited stale meters/clipping");
     }
     std::function<void(bool, juce::String)> completion_;

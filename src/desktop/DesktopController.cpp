@@ -148,11 +148,12 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
         changed(result.errors.empty() ? juce::String::fromUTF8("편집 실패") : juce::String(result.errors.front().message));
         return false;
     }
-    if (&session_->runtime() != previousRuntime) {
+    const bool replaced = &session_->runtime() != previousRuntime;
+    if (replaced) {
         seek(position);
-        if (wasPlaying && !playing()) { runtime().edit().dispatchPendingUpdatesSynchronously(); runtime().edit().getTransport().play(false); }
     }
     changed(juce::String::fromUTF8("편집 반영됨"));
+    if (replaced && wasPlaying && !playing()) { playbackRequest_.reset(); playPause(); }
     return true;
 }
 

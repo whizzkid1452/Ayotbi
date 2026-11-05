@@ -1,5 +1,6 @@
 #include "DesktopWorkflow.h"
 #include "desktop/DesktopController.h"
+#include "desktop/Timeline.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -40,6 +41,7 @@ private:
                     require(std::abs(controller_.positionSeconds() - 3.25) < 0.001, "Seek position did not reach the engine");
                     require(controller_.execute(project::Undo {}) && controller_.snapshot().project->tracks.empty(), "Import Undo is not atomic");
                     require(controller_.execute(project::Redo {}) && controller_.snapshot().project->tracks.size() == 2, "Import Redo lost tracks");
+                    verifyGestures();
                     const auto audio = controller_.audioFile(current.project->assets.begin()->first);
                     storage::ProjectStore other(folder_.getChildFile("cancelled").getFullPathName().toStdString());
                     const auto cancelled = importAudio(audio, folder_.getChildFile("scratch"), other, [] { return true; });
@@ -98,6 +100,61 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyGestures()
+    {
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 450);
+        const auto original = controller_.snapshot();
+        const auto clip = std::find_if(original.project->audioClips.begin(), original.project->audioClips.end(), [&](const auto& pair) {
+            return pair.second.trackId == original.project->trackOrder.front();
+        });
+        require(clip != original.project->audioClips.end(), "Gesture test requires the first track clip");
+        const auto clipId = clip->first;
+        const auto rate = original.project->assets.at(clip->second.assetHash).sampleRateHz;
+        const auto event = [&](float x, float y) {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, y },
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                juce::Time::getCurrentTime(), { x, y }, juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto undo = [&] {
+            require(controller_.execute(project::Undo {}), "Gesture Undo failed");
+            require(*controller_.snapshot().project == *original.project, "One Undo did not restore the whole gesture");
+            timeline.refresh(1100, 450);
+        };
+        timeline.mouseDown(event(350, 100));
+        const auto revision = controller_.snapshot().revision;
+        for (int step = 1; step <= 10; ++step) timeline.mouseDrag(event(350.0f + static_cast<float>(step) * 9, 100));
+        require(controller_.snapshot().revision == revision, "Drag preview mutated the project or Undo history");
+        timeline.mouseUp(event(440, 100));
+        require(controller_.snapshot().revision == revision + 1, "One drag must commit one revision");
+        require(controller_.snapshot().project->audioClips.at(clipId).position.value == 1920, "Move drag did not reach the expected tick");
+        undo();
+        timeline.mouseDown(event(223, 100)); timeline.mouseDrag(event(313, 100)); timeline.mouseUp(event(313, 100));
+        require(controller_.snapshot().project->audioClips.at(clipId).sourceOffset.value == rate, "Left trim did not use source sample units");
+        undo();
+        timeline.mouseDown(event(757, 100)); timeline.mouseDrag(event(667, 100)); timeline.mouseUp(event(667, 100));
+        require(controller_.snapshot().project->audioClips.at(clipId).sourceLength.value == static_cast<std::int64_t>(rate) * 5, "Right trim did not retain the source range");
+        undo();
+        timeline.mouseDown(event(350, 100)); timeline.mouseDrag(event(350, 216)); timeline.mouseUp(event(350, 216));
+        require(controller_.snapshot().project->audioClips.at(clipId).trackId == original.project->trackOrder[1], "Vertical drag did not change audio tracks");
+        undo();
+        timeline.mouseDown(event(350, 100)); timeline.mouseUp(event(350, 100)); controller_.seek(2);
+        timeline.splitSelected();
+        require(controller_.snapshot().project->audioClips.size() == 3, "Selected clip split did not create the right clip");
+        undo();
+        timeline.deleteSelected();
+        require(controller_.snapshot().project->audioClips.size() == 1, "Selected clip deletion did not reach the model");
+        undo();
+        timeline.mouseDown(event(350, 100)); timeline.mouseDrag(event(440, 100));
+        const auto before = controller_.snapshot();
+        auto changedTrack = before.project->tracks.begin()->second; changedTrack.name = "Concurrent edit";
+        require(controller_.execute(project::Apply { { project::Put<project::Track> { before.project->tracks.begin()->first, changedTrack, project::PutMode::replace } } }), "Concurrent gesture edit failed");
+        timeline.mouseUp(event(440, 100));
+        require(controller_.snapshot().revision == before.revision + 1, "Stale drag committed over a newer edit");
+        require(controller_.snapshot().project->audioClips.at(clipId) == clip->second, "Stale drag changed the clip");
+        undo();
     }
 
     struct Fixture {

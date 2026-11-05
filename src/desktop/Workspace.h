@@ -21,6 +21,8 @@ private:
     void refresh();
     void chooseAudio();
     void chooseProject();
+    void refreshClipInspector();
+    void applyFades();
     DesktopController controller_;
     Timeline timeline_;
     juce::Viewport viewport_;
@@ -28,6 +30,14 @@ private:
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     juce::Slider zoom_;
     juce::Label status_, position_;
+    juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_;
+    juce::ComboBox clipSelector_;
+    std::vector<project::Id> clipOptions_;
+    juce::TextEditor fadeIn_, fadeOut_;
+    juce::TextButton split_ { juce::String::fromUTF8("재생 위치에서 분할") },
+        fades_ { juce::String::fromUTF8("페이드 적용") }, erase_ { juce::String::fromUTF8("클립 삭제") };
+    std::optional<project::AudioClip> shownClip_;
+    project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 

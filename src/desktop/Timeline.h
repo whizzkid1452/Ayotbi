@@ -13,16 +13,36 @@ public:
     void setZoom(double pixelsPerSecond);
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    bool keyPressed(const juce::KeyPress&) override;
+    void splitSelected();
+    void deleteSelected();
+    void selectClip(project::Id);
+    [[nodiscard]] const project::Id& selectedClip() const { return selected_; }
+    std::function<void()> onSelection;
     [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { repaint(); }
     juce::AudioThumbnail& thumbnail(const std::string& hash);
+    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::AudioClip&) const;
+    enum class DragMode { move, trimLeft, trimRight };
+    struct Gesture {
+        project::ProjectSnapshot source;
+        project::Id clipId;
+        project::AudioClip original;
+        project::AudioClip preview;
+        DragMode mode;
+        float originX;
+    };
     DesktopController& controller_;
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 32 };
     std::map<std::string, std::unique_ptr<juce::AudioThumbnail>> thumbnails_;
     project::Id generation_;
+    project::Id selected_;
+    std::optional<Gesture> gesture_;
     double pixelsPerSecond_ = 90;
     static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 40;

@@ -2,6 +2,7 @@
 
 #include "AudioImport.h"
 #include "engine/TracktionProjectRuntime.h"
+#include "project/AudioClipEdit.h"
 
 #include <atomic>
 
@@ -30,6 +31,7 @@ public:
     void stop();
     void seek(double seconds);
     bool execute(project::EditAction);
+    bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     std::function<void()> onChange;
 
 private:

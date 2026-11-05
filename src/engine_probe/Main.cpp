@@ -151,6 +151,15 @@ private:
             undoDifference = std::max(undoDifference, std::abs(static_cast<double>(baseline.getSample(c, i) - restored.getSample(c, i))));
         require(undoDifference < 0.00001, "Core undo did not restore the original rendered samples");
 
+        auto fadedClip = projectSession.editor().snapshot().project->audioClips.at("clip");
+        fadedClip.fadeIn.value = 22050; fadedClip.fadeOut.value = 22050;
+        apply("clip-fades", model::Apply { { model::Put<model::AudioClip> { "clip", fadedClip, model::PutMode::replace } } });
+        const auto faded = render(currentEdit(), scratch.getChildFile("fades.wav"));
+        const auto fadeInRatio = faded.getRMSLevel(0, 24000, 2400) / baseline.getRMSLevel(0, 24000, 2400);
+        const auto fadeOutRatio = faded.getRMSLevel(0, 69600, 2400) / baseline.getRMSLevel(0, 69600, 2400);
+        require(fadeInRatio < 0.4 && fadeOutRatio < 0.4, "Clip fades did not reach engine output");
+        apply("undo-fades", model::Undo {});
+
         auto& manager = engine->getPluginManager();
         juce::OwnedArray<juce::PluginDescription> descriptions;
         for (auto* format : manager.pluginFormatManager.getFormats()) if (format->getName() == "VST3") format->findAllTypesForFile(descriptions, pluginPath);
@@ -196,6 +205,7 @@ private:
         report->setProperty("snapshotPreservedHistory", true);
         report->setProperty("sourceKind", "syntheticWav"); report->setProperty("sourceSampleRateHz", 44100);
         report->setProperty("sampleRateHz", 48000); report->setProperty("renderSamples", 96000);
+        report->setProperty("fadeInRmsRatio", fadeInRatio); report->setProperty("fadeOutRmsRatio", fadeOutRatio);
         std::cout << juce::JSON::toString(juce::var(report.get())).toStdString() << '\n';
     }
 };

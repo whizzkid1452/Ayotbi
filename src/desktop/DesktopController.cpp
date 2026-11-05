@@ -128,6 +128,19 @@ bool DesktopController::execute(model::EditAction action)
     return true;
 }
 
+bool DesktopController::editClip(const model::AudioClipEdit& edit, const model::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision) {
+        changed(juce::String::fromUTF8("편집 중 프로젝트가 바뀌었습니다. 다시 시도해주세요.")); return false;
+    }
+    auto planned = model::planAudioClipEdit(*current.project, edit);
+    if (const auto* errors = std::get_if<model::ValidationIssues>(&planned)) {
+        changed(errors->empty() ? juce::String::fromUTF8("클립 편집 실패") : juce::String(errors->front().message)); return false;
+    }
+    return execute(std::get<model::Apply>(std::move(planned)));
+}
+
 void DesktopController::addImported(const std::vector<ImportedAudio>& audio)
 {
     auto order = snapshot().project->trackOrder;

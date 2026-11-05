@@ -18,6 +18,8 @@ ctest --preset macos-debug
 
 파일 저장 순서와 복구 조건은 [프로젝트 저장과 복구](docs/project-storage.md)를 참고한다.
 
+같은 편집 시점의 플러그인 상태 수집·저장은 [플러그인 스냅샷](docs/plugin-snapshots.md)을 참고한다. 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
+
 화면 없는 문서 검증·비교·병합은 [프로젝트 도구](docs/project-tools.md)를 참고한다.
 
 Tracktion 장치 연결과 처리 시간 측정은 [오디오 진단 도구](docs/audio-probe.md)로 수행한다. 입력 장치를 명시하지 않으면 마이크를 열지 않는다.

@@ -24,7 +24,7 @@ else()
 endif()
 
 ayotbi_load_hash_dependency()
-add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp)
+add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp)
 target_include_directories(ayotbi_storage PUBLIC src)
 target_link_libraries(ayotbi_storage PUBLIC ayotbi_project PRIVATE nlohmann_json::nlohmann_json picosha2)
 if(MSVC)
@@ -100,7 +100,7 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
@@ -131,6 +131,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-snapshot-tests tests/SnapshotTests.cpp)
+    target_link_libraries(ayotbi-snapshot-tests PRIVATE ayotbi_storage)
+    add_test(NAME project-snapshot COMMAND ayotbi-snapshot-tests)
+    set_tests_properties(project-snapshot PROPERTIES TIMEOUT 20)
     add_executable(ayotbi-diff-tests tests/ProjectDiffTests.cpp)
     target_link_libraries(ayotbi-diff-tests PRIVATE ayotbi_project)
     add_test(NAME project-diff COMMAND ayotbi-diff-tests)

@@ -106,6 +106,29 @@ StoreResult<std::string> ProjectStore::importContent(ContentKind kind, const fs:
     } catch (const std::exception& error) { return ioError(error); }
 }
 
+StoreResult<std::string> ProjectStore::importPluginState(std::span<const char> bytes)
+{
+    if (bytes.size() > 64 * 1024 * 1024)
+        return StoreError { "plugin_state_too_large", "Plugin state exceeds 64 MiB", {} };
+    try {
+        prepare();
+        FileLock lock(root_ / ".local" / "write.lock");
+        const auto hash = picosha2::hash256_hex_string(bytes.begin(), bytes.end());
+        const auto destination = contentPath(ContentKind::pluginState, hash);
+        rejectSymlink(destination);
+        if (fs::exists(destination)) {
+            if (hashFile(destination) != hash)
+                return StoreError { "content_hash_mismatch", "Existing content does not match its name", {} };
+        } else {
+            StagedFile staged(root_ / ".local" / "staging");
+            staged.append(bytes);
+            staged.finish();
+            replaceFile(staged.path(), destination);
+        }
+        return hash;
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
 StoreResult<project::Project> ProjectStore::validateDocument(const std::string& text) const
 {
     auto parsed = project::readProjectJson(text);

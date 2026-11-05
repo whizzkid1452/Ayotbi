@@ -1,9 +1,11 @@
 #include "project/Editor.h"
 #include "storage/ProjectStore.h"
+#include "engine/TracktionPluginStateSource.h"
 #include <ayotbi/BuildInfo.h>
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <cmath>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -62,6 +64,7 @@ std::unique_ptr<te::Edit> executionEdit(te::Engine& engine, const model::Project
     edit->ensureNumberOfAudioTracks(static_cast<int>(project.tracks.size()));
     edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap[0].bpm);
     edit->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(project.masterGainDb));
+    edit->state.setProperty("ayotbiProjectId", juce::String(project.id), nullptr);
     edit->state.setProperty("ayotbiGeneration", juce::String(snapshot.generation), nullptr);
     edit->state.setProperty("ayotbiRevision", static_cast<juce::int64>(snapshot.revision), nullptr);
     std::map<model::Id, te::AudioTrack*> tracks;
@@ -254,17 +257,22 @@ private:
         const auto wet = render(*effected, scratch.getChildFile("plugin.wav"));
         const auto pluginRatio = wet.getMagnitude(30000, 24000) / baselinePeak;
         require(std::abs(pluginRatio - 0.25) < 0.002, "Core plugin parameter did not reach Tracktion render");
-        auto* external = te::getAudioTracks(*effected)[0]->pluginList.findFirstPluginOfType<te::ExternalPlugin>();
-        require(external && external->getAudioPluginInstance(), "Cannot collect plugin state");
-        juce::MemoryBlock state; external->getAudioPluginInstance()->getStateInformation(state);
-        const auto stateFile = scratch.getChildFile("state.bin");
-        require(stateFile.replaceWithData(state.getData(), state.getSize()), "Cannot complete plugin state file");
-        plugin.stateHash = stored(store.importContent(storage::ContentKind::pluginState, stateFile.getFullPathName().toStdString()));
-        plugin.parameters[parameterId] = 0.75; // Deliberately stale cache tests full-state precedence.
-        apply("snapshot-plugin", model::Apply { { model::Put<model::Plugin> { "gain-fx", plugin, model::PutMode::replace } } });
-        const auto saved = stored(store.save(editor.snapshot(), std::nullopt));
-        const auto loaded = stored(store.load()); effected.reset();
+        const auto beforeSave = editor.snapshot();
+        const auto undoBeforeSave = editor.canUndo();
+        const auto redoBeforeSave = editor.canRedo();
+        ayotbi::engine::TracktionPluginStateSource stateSource(*effected);
+        const auto captured = stored(storage::captureProjectSnapshot(editor, stateSource));
+        const auto saved = stored(std::async(std::launch::async, [&store, captured, beforeSave] {
+            return storage::saveProjectSnapshot(captured, beforeSave, store, std::nullopt);
+        }).get());
+        auto loaded = stored(store.load()); effected.reset();
         require(loaded.documentHash == saved.documentHash, "Saved model hash changed on load");
+        require(saved.matches(editor.snapshot()) && editor.snapshot().project == beforeSave.project
+            && editor.snapshot().revision == beforeSave.revision && editor.canUndo() == undoBeforeSave
+            && editor.canRedo() == redoBeforeSave, "Saving plugin snapshots changed the editor or Undo");
+        require(loaded.project.plugins.at("gain-fx").stateHash.has_value(), "Snapshot did not persist complete plugin state");
+        // Reopening an older document may contain a stale cache; the full state wins.
+        loaded.project.plugins.at("gain-fx").parameters[parameterId] = 0.75;
         model::Editor reopened(loaded.project, "activation-b");
         auto reloaded = executionEdit(*engine, reopened.snapshot(), store, registry);
         const auto reloadedAudio = render(*reloaded, scratch.getChildFile("reloaded.wav")); reloaded.reset();
@@ -276,6 +284,7 @@ private:
         report->setProperty("baselinePeak", baselinePeak); report->setProperty("gainRatio", ratio);
         report->setProperty("undoMaximumSampleDifference", undoDifference); report->setProperty("pluginRatio", pluginRatio);
         report->setProperty("reloadedPluginRatio", reloadedRatio); report->setProperty("savedRevision", static_cast<juce::int64>(editor.snapshot().revision));
+        report->setProperty("snapshotPreservedHistory", true);
         report->setProperty("sourceKind", "syntheticWav"); report->setProperty("sampleRateHz", 48000); report->setProperty("renderSamples", 96000);
         std::cout << juce::JSON::toString(juce::var(report.get())).toStdString() << '\n';
     }

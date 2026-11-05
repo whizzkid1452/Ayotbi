@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <variant>
 
@@ -30,6 +31,7 @@ class ProjectStore {
 public:
     explicit ProjectStore(std::filesystem::path root);
     [[nodiscard]] StoreResult<std::string> importContent(ContentKind, const std::filesystem::path& source);
+    [[nodiscard]] StoreResult<std::string> importPluginState(std::span<const char> bytes);
     [[nodiscard]] StoreResult<StoredProject> load();
     [[nodiscard]] StoreResult<SaveResult> save(const project::ProjectSnapshot&,
         std::optional<std::string> expectedDocumentHash,

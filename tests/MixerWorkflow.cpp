@@ -1,5 +1,6 @@
 #include "MixerWorkflow.h"
 #include "engine/TracktionProjectRuntime.h"
+#include "engine/DeviceUpdates.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -44,11 +45,6 @@ private:
         require(folder_.createDirectory().wasOk(), "Cannot create mixer test folder");
         engine_ = std::make_unique<te::Engine>(std::make_unique<Properties>(folder_.getChildFile("engine")), nullptr, std::make_unique<Behaviour>());
         engine_->getPropertyStorage().setProperty(te::SettingID::hasEnabledMidiDefaultDevs, true);
-        auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
-        te::HostedAudioDeviceInterface::Parameters parameters;
-        parameters.sampleRate = 48000; parameters.blockSize = 256; parameters.inputChannels = 0; parameters.outputChannels = 2;
-        hosted.initialise(parameters); hosted.prepareToPlay(48000, 256);
-        require(engine_->getDeviceManager().deviceManager.getCurrentAudioDeviceType() == "Hosted Device", "Mixer test opened a physical driver");
         const auto file = folder_.getChildFile("dc.wav"); juce::WavAudioFormat wav;
         std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(file.createOutputStream().release(), 48000, 2, 24, {}, 0));
         require(writer != nullptr, "Cannot create DC fixture writer");
@@ -69,11 +65,17 @@ private:
             ++preparations_;
             return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, store_, engine::PluginRegistry {}));
         });
+        auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
+        te::HostedAudioDeviceInterface::Parameters parameters;
+        parameters.sampleRate = 48000; parameters.blockSize = 256; parameters.inputChannels = 0; parameters.outputChannels = 2;
+        hosted.initialise(parameters); hosted.prepareToPlay(48000, 256);
+        require(engine_->getDeviceManager().deviceManager.getCurrentAudioDeviceType() == "Hosted Device", "Mixer test opened a physical driver");
         edit_ = &runtime().edit();
-        auto& devices = engine_->getDeviceManager(); devices.dispatchPendingMidiUpdates(); devices.dispatchPendingUpdates();
+        engine_->getDeviceManager().deviceManager.sendChangeMessage();
+        engine::flushDeviceUpdates(*engine_);
         (void)runtime().readLevels("a"); (void)runtime().readLevels("b");
         edit_->dispatchPendingUpdatesSynchronously();
-        edit_->getTransport().play(false); (void)runtime().readLevels({});
+
         audio_ = std::thread([this, &hosted] {
             juce::AudioBuffer<float> audio(2, 256); juce::MidiBuffer midi; auto next = std::chrono::steady_clock::now();
             while (!stopping_.load()) {
@@ -85,6 +87,11 @@ private:
                 }
                 next += std::chrono::microseconds(5333); std::this_thread::sleep_until(next);
             }
+        });
+        edit_->getTransport().ensureContextAllocated();
+        juce::MessageManager::callAsync([this] {
+            engine::flushDeviceUpdates(*engine_); edit_->dispatchPendingUpdatesSynchronously();
+            edit_->getTransport().looping = false; edit_->getTransport().play(false); (void)runtime().readLevels({});
         });
     }
     void apply(project::EditAction action, std::optional<project::Id> group = {})

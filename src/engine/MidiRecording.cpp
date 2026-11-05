@@ -1,4 +1,5 @@
 #include "MidiRecording.h"
+#include "DeviceUpdates.h"
 
 #include <cmath>
 
@@ -67,7 +68,7 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     const auto track = source.project->tracks.find(trackId);
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi)
         return juce::Result::fail(juce::String::fromUTF8("MIDI 트랙을 선택해주세요."));
-    auto& devices = engine_.getDeviceManager(); devices.dispatchPendingMidiUpdates(); devices.dispatchPendingUpdates();
+    auto& devices = engine_.getDeviceManager(); flushDeviceUpdates(engine_);
     auto input = devices.findMidiInputDeviceForID(inputId);
     if (!input) return juce::Result::fail(juce::String::fromUTF8("MIDI 입력 장치를 찾지 못했습니다."));
     te::AudioTrack* target = nullptr;
@@ -81,7 +82,7 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     input_->setChannelToUse(1); input_->setOverridingNoteVelocities(false); input_->setMinimumLengthMs(0);
     input_->setManualAdjustmentMs(0); input_->quantisation.setProportion(0);
     input_->mergeRecordings = false; input_->replaceExistingClips = false; input_->recordToNoteAutomation = false;
-    devices.dispatchPendingMidiUpdates(); devices.dispatchPendingUpdates();
+    flushDeviceUpdates(engine_);
     auto& transport = edit.getTransport(); transport.looping = false; edit.setCountInMode(te::Edit::CountIn::none);
     transport.ensureContextAllocated();
     bool assigned = false;

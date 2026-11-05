@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "engine/DeviceUpdates.h"
 
 #include <cmath>
 
@@ -306,12 +307,31 @@ void DesktopController::open(const juce::File& folder)
 
 void DesktopController::playPause()
 {
+    if (playbackRequest_) { stop(); return; }
     if (inputActive()) { stopInput(); return; }
     if (playing()) { stop(); return; }
     if (!ensureAudioOutput()) return;
-    runtime().edit().dispatchPendingUpdatesSynchronously();
-    runtime().edit().getTransport().play(false);
-    changed(juce::String::fromUTF8("재생 중"));
+    const auto source = snapshot();
+    const auto request = newId(); playbackRequest_ = request;
+    runtime().edit().getTransport().ensureContextAllocated();
+    changed(juce::String::fromUTF8("재생 준비 중…"));
+    // Context construction posts input-instance/graph updates. Complete those
+    // messages before starting, using the same ordering as the recording paths.
+    post(completion_, [request, source](DesktopController& self) {
+        if (self.playbackRequest_ != request) return;
+        self.playbackRequest_.reset();
+        if (self.busy_ || self.inputActive()) { self.changed(self.status_); return; }
+        const auto current = self.snapshot();
+        if (current.generation != source.generation || current.revision != source.revision) {
+            self.changed(juce::String::fromUTF8("준비 중 편집이 바뀌었습니다. 재생을 다시 눌러주세요.")); return;
+        }
+        engine::flushDeviceUpdates(*self.engine_);
+        self.runtime().edit().dispatchPendingUpdatesSynchronously();
+        auto& transport = self.runtime().edit().getTransport();
+        transport.looping = false; transport.play(false);
+        self.changed(transport.isPlaying() ? juce::String::fromUTF8("재생 중")
+            : juce::String::fromUTF8("재생을 시작하지 못했습니다. 출력 장치 상태를 확인해주세요."));
+    });
 }
 
 bool DesktopController::ensureAudioOutput()
@@ -326,14 +346,13 @@ bool DesktopController::ensureAudioOutput()
         if (!manager.getCurrentAudioDevice() || manager.getCurrentAudioDevice()->getActiveOutputChannels().isZero()) {
             changed(juce::String::fromUTF8("오디오 출력 장치를 열 수 없습니다.")); return false;
         }
-        devices.dispatchPendingMidiUpdates();
-        devices.dispatchPendingUpdates();
+        engine::flushDeviceUpdates(*engine_);
         devicesReady_ = true;
     }
     return true;
 }
 
-void DesktopController::stop() { if (inputActive()) { stopInput(); return; } runtime().stop(); changed(juce::String::fromUTF8("정지됨")); }
+void DesktopController::stop() { playbackRequest_.reset(); if (inputActive()) { stopInput(); return; } runtime().stop(); changed(juce::String::fromUTF8("정지됨")); }
 void DesktopController::seek(double seconds)
 {
     if (!inputActive() && std::isfinite(seconds)) runtime().edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(juce::jlimit(0.0, 86400.0, seconds)));

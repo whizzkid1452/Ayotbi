@@ -1,4 +1,5 @@
 #include "AudioRecording.h"
+#include "DeviceUpdates.h"
 
 #include <cmath>
 
@@ -62,8 +63,7 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
     auto& devices = engine_.getDeviceManager();
-    devices.dispatchPendingMidiUpdates();
-    devices.dispatchPendingUpdates();
+    flushDeviceUpdates(engine_);
     auto* device = devices.deviceManager.getCurrentAudioDevice();
     if (!device || device->getActiveInputChannels().isZero())
         return juce::Result::fail(juce::String::fromUTF8("활성 오디오 입력이 없습니다."));

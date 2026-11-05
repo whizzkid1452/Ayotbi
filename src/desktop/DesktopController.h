@@ -23,7 +23,7 @@ public:
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
-    [[nodiscard]] bool busy() const { return busy_; }
+    [[nodiscard]] bool busy() const { return busy_ || playbackRequest_.has_value(); }
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] bool playing() const;
     [[nodiscard]] bool audioDeviceOpen() const;
@@ -95,6 +95,7 @@ private:
     std::vector<engine::MidiBackup> midiBackups_;
     bool busy_ = false;
     bool devicesReady_ = false;
+    std::optional<project::Id> playbackRequest_;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");
     std::shared_ptr<Completion> completion_;
     std::shared_ptr<std::atomic_bool> cancelled_ = std::make_shared<std::atomic_bool>(false);

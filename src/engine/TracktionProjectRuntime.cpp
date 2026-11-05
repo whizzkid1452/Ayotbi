@@ -72,14 +72,14 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             external->state.setProperty("ayotbiId", juce::String(pluginId), nullptr);
             if (plugin.stateHash) {
                 const auto file = juce::File(store.contentPath(storage::ContentKind::pluginState, *plugin.stateHash).string());
-                juce::MemoryBlock state;
-                require(file.getSize() <= 64 * 1024 * 1024 && file.loadFileAsData(state), "Cannot read plugin state");
-                processor->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                juce::MemoryBlock pluginState;
+                require(file.getSize() <= 64 * 1024 * 1024 && file.loadFileAsData(pluginState), "Cannot read plugin state");
+                processor->setStateInformation(pluginState.getData(), static_cast<int>(pluginState.getSize()));
             } else {
-                for (const auto& [id, setting] : plugin.parameters) {
+                for (const auto& [parameterId, setting] : plugin.parameters) {
                     juce::HostedAudioProcessorParameter* found = nullptr;
                     for (int p = 0; p < processor->getParameters().size(); ++p)
-                        if (processor->getHostedParameter(p)->getParameterID().toStdString() == id) found = processor->getHostedParameter(p);
+                        if (processor->getHostedParameter(p)->getParameterID().toStdString() == parameterId) found = processor->getHostedParameter(p);
                     require(found != nullptr, "Plugin parameter is unavailable");
                     found->setValueNotifyingHost(static_cast<float>(setting));
                 }
@@ -101,7 +101,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         auto stream = file.createInputStream();
         require(stream != nullptr, "Cannot open audio asset");
         std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(stream.release(), true));
-        require(reader && reader->sampleRate == asset.sampleRateHz
+        require(reader && std::abs(reader->sampleRate - asset.sampleRateHz) < 0.001
             && reader->numChannels == static_cast<unsigned>(asset.channels)
             && reader->lengthInSamples == asset.length.value, "Audio asset metadata does not match the project");
         auto target = tracks.at(clip.trackId)->insertWaveClip(juce::String(id), file, position, false);

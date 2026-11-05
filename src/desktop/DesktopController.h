@@ -1,0 +1,57 @@
+#pragma once
+
+#include "AudioImport.h"
+#include "engine/TracktionProjectRuntime.h"
+
+#include <atomic>
+
+namespace ayotbi::desktop {
+
+class DesktopController {
+public:
+    explicit DesktopController(juce::File workspaceFolder);
+    ~DesktopController();
+    [[nodiscard]] project::ProjectSnapshot snapshot() const;
+    [[nodiscard]] juce::File audioFile(const std::string& hash) const;
+    [[nodiscard]] const juce::File& folder() const { return folder_; }
+    [[nodiscard]] bool busy() const { return busy_; }
+    [[nodiscard]] bool dirty() const;
+    [[nodiscard]] bool playing() const;
+    [[nodiscard]] bool audioDeviceOpen() const;
+    [[nodiscard]] double positionSeconds() const;
+    [[nodiscard]] const juce::String& status() const { return status_; }
+    [[nodiscard]] bool canUndo() const;
+    [[nodiscard]] bool canRedo() const;
+    void importFile(const juce::File&);
+    void open(const juce::File& projectFolder);
+    void save();
+    void createDemo();
+    void playPause();
+    void stop();
+    void seek(double seconds);
+    bool execute(project::EditAction);
+    std::function<void()> onChange;
+
+private:
+    struct Completion { DesktopController* owner; };
+    static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
+    void changed(juce::String status);
+    void addImported(const std::vector<ImportedAudio>&);
+    [[nodiscard]] engine::TracktionProjectRuntime& runtime() const;
+
+    juce::File folder_;
+    std::shared_ptr<storage::ProjectStore> store_;
+    std::unique_ptr<tracktion::engine::Engine> engine_;
+    engine::PluginRegistry plugins_;
+    std::unique_ptr<session::ProjectSession> session_;
+    std::optional<storage::SavedProjectSnapshot> saved_;
+    std::optional<std::string> documentHash_;
+    bool busy_ = false;
+    bool devicesReady_ = false;
+    juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");
+    std::shared_ptr<Completion> completion_;
+    std::shared_ptr<std::atomic_bool> cancelled_ = std::make_shared<std::atomic_bool>(false);
+    juce::ThreadPool io_ { 1 };
+};
+
+}

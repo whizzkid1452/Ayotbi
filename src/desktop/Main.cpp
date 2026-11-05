@@ -1,38 +1,45 @@
 #include <ayotbi/BuildInfo.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Workspace.h"
+#if AYOTBI_DESKTOP_TESTING
+#include "DesktopWorkflow.h"
+#include <iostream>
+#endif
 
 namespace ayotbi {
 
-class Workspace final : public juce::Component {
-public:
-    Workspace() { setSize(1100, 720); }
-
-    void paint(juce::Graphics& graphics) override
-    {
-        graphics.fillAll(juce::Colour(0xff14171c));
-        graphics.setColour(juce::Colour(0xffeef2f6));
-        graphics.setFont(juce::FontOptions(36.0f));
-        graphics.drawText("Ayotbi", getLocalBounds().reduced(36).removeFromTop(60),
-                          juce::Justification::centredLeft);
-    }
-};
-
 class MainWindow final : public juce::DocumentWindow {
 public:
-    MainWindow()
+    MainWindow(juce::File folder, bool demo)
         : DocumentWindow("Ayotbi", juce::Colour(0xff14171c), allButtons)
     {
         setUsingNativeTitleBar(true);
-        setContentOwned(new Workspace(), true);
+        workspace_ = new desktop::Workspace(std::move(folder), demo);
+        setContentOwned(workspace_, true);
         setResizable(true, true);
+        setResizeLimits(1100, 620, 3840, 2160);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
     }
 
     void closeButtonPressed() override
     {
-        juce::JUCEApplication::getInstance()->systemRequestedQuit();
+        if (workspace_->canClose()) { juce::JUCEApplication::getInstance()->quit(); return; }
+        if (closing_) return;
+        closing_ = true;
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
+            .withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(juce::String::fromUTF8("프로젝트 닫기"))
+            .withMessage(juce::String::fromUTF8("저장하지 않은 편집이나 진행 중인 작업이 있습니다."))
+            .withButton(juce::String::fromUTF8("저장하지 않고 닫기")).withButton(juce::String::fromUTF8("돌아가기")),
+            [safe = juce::Component::SafePointer(this)](int button) {
+                if (!safe) return;
+                safe->closing_ = false;
+                if (button == 1) juce::JUCEApplication::getInstance()->quit();
+            });
     }
+private:
+    desktop::Workspace* workspace_ = nullptr;
+    bool closing_ = false;
 };
 
 class Application final : public juce::JUCEApplication {
@@ -43,23 +50,51 @@ public:
 
     void initialise(const juce::String& commandLine) override
     {
+#if AYOTBI_DESKTOP_TESTING
+        if (commandLine.trim() == "--workflow-test") {
+            workflow_ = desktop::testing::startWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n';
+                setApplicationReturnValue(passed ? 0 : 1);
+                quit();
+            });
+            return;
+        }
+#endif
         if (commandLine.trim() == "--smoke-test") {
             // Exercise JUCE startup and the component lifecycle without opening audio devices.
-            Workspace workspace;
-            if (workspace.getWidth() != 1100 || workspace.getHeight() != 720)
-                setApplicationReturnValue(1);
+            const auto scratch = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-startup-" + juce::Uuid().toString());
+            {
+                desktop::Workspace workspace(scratch);
+                if (workspace.getWidth() != 1100 || workspace.getHeight() != 720)
+                    setApplicationReturnValue(1);
+            }
+            scratch.deleteRecursively();
             quit();
             return;
         }
 
-        mainWindow = std::make_unique<MainWindow>();
+        auto arguments = juce::StringArray::fromTokens(commandLine, true);
+        for (auto& argument : arguments) argument = argument.unquoted();
+        auto folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Ayotbi/Projects").getChildFile(juce::Uuid().toString());
+        const auto workspaceIndex = arguments.indexOf("--workspace");
+        if (workspaceIndex >= 0 && workspaceIndex + 1 < arguments.size()) folder = juce::File(arguments[workspaceIndex + 1]);
+        mainWindow = std::make_unique<MainWindow>(folder, arguments.contains("--demo"));
     }
 
-    void shutdown() override { mainWindow.reset(); }
-    void systemRequestedQuit() override { quit(); }
+    void shutdown() override {
+#if AYOTBI_DESKTOP_TESTING
+        workflow_.reset();
+#endif
+        mainWindow.reset();
+    }
+    void systemRequestedQuit() override { if (mainWindow) mainWindow->closeButtonPressed(); else quit(); }
 
 private:
     std::unique_ptr<MainWindow> mainWindow;
+#if AYOTBI_DESKTOP_TESTING
+    std::unique_ptr<juce::Timer> workflow_;
+#endif
 };
 
 }

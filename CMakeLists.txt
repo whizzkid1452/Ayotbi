@@ -6,6 +6,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
 
 option(AYOTBI_BUILD_DESKTOP "Build the JUCE desktop application" ON)
 
@@ -59,11 +62,15 @@ if(AYOTBI_BUILD_DESKTOP)
         BUNDLE_ID "com.ayotbi.desktop"
         VERSION "${PROJECT_VERSION}"
     )
-    target_sources(Ayotbi PRIVATE src/desktop/Main.cpp)
+    target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
+        src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
+        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
     target_link_libraries(Ayotbi PRIVATE
-        juce::juce_gui_basics
+        ayotbi_session tracktion::tracktion_engine juce::juce_audio_utils
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
     )
@@ -112,6 +119,9 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp)
+        target_include_directories(Ayotbi PRIVATE tests)
+        target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
             COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-gain"
             PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atgn
@@ -173,6 +183,8 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyBuildInfo.cmake")
     set_tests_properties(build-info PROPERTIES TIMEOUT 10)
     if(TARGET Ayotbi)
+        add_test(NAME desktop-workflow COMMAND Ayotbi --workflow-test)
+        set_tests_properties(desktop-workflow PROPERTIES TIMEOUT 30)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
         get_target_property(AYOTBI_TEST_GAIN_BUNDLE AyotbiTestGain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)

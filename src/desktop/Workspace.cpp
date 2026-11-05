@@ -1,0 +1,125 @@
+#include "Workspace.h"
+
+#include <cmath>
+
+namespace ayotbi::desktop {
+
+Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_)
+{
+    setSize(1100, 720);
+    setWantsKeyboardFocus(true);
+    import_.setButtonText(juce::String::fromUTF8("오디오 가져오기"));
+    for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
+        addAndMakeVisible(button);
+        button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff29343f));
+        button->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffdce4ec));
+    }
+    import_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff257b72));
+    play_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff257b72));
+    import_.onClick = [this] { chooseAudio(); };
+    open_.onClick = [this] { chooseProject(); };
+    save_.onClick = [this] { controller_.save(); };
+    play_.onClick = [this] { controller_.playPause(); };
+    stop_.onClick = [this] { controller_.stop(); controller_.seek(0); };
+    undo_.onClick = [this] { controller_.execute(project::Undo {}); };
+    redo_.onClick = [this] { controller_.execute(project::Redo {}); };
+    demo_.onClick = [this] { controller_.createDemo(); };
+    addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
+    viewport_.setScrollBarsShown(true, true);
+    addAndMakeVisible(zoom_); zoom_.setRange(24, 240, 1); zoom_.setValue(90);
+    zoom_.setSliderStyle(juce::Slider::LinearHorizontal); zoom_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    zoom_.setTitle(juce::String::fromUTF8("타임라인 확대")); zoom_.onValueChange = [this] { timeline_.setZoom(zoom_.getValue()); refresh(); };
+    addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xff9baabd));
+    addAndMakeVisible(position_); position_.setFont(juce::Font(juce::FontOptions(20.0f)));
+    position_.setColour(juce::Label::textColourId, juce::Colour(0xffe9eff4));
+    controller_.onChange = [this] { refresh(); };
+    refresh(); startTimerHz(30);
+    if (controller_.folder().getChildFile("project.json").existsAsFile()) controller_.open(controller_.folder());
+    else if (demo) controller_.createDemo();
+}
+
+Workspace::~Workspace() { stopTimer(); controller_.onChange = {}; viewport_.setViewedComponent(nullptr, false); }
+
+void Workspace::refresh()
+{
+    import_.setEnabled(!controller_.busy()); open_.setEnabled(!controller_.busy()); save_.setEnabled(!controller_.busy());
+    undo_.setEnabled(controller_.canUndo()); redo_.setEnabled(controller_.canRedo());
+    demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
+    status_.setText(controller_.status(), juce::dontSendNotification);
+    timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    repaint();
+}
+
+void Workspace::timerCallback()
+{
+    const auto time = controller_.positionSeconds();
+    position_.setText(juce::String::formatted("%02d:%06.3f", static_cast<int>(time) / 60, std::fmod(time, 60.0)), juce::dontSendNotification);
+    play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
+    timeline_.repaint();
+}
+
+void Workspace::paint(juce::Graphics& g)
+{
+    g.fillAll(juce::Colour(0xff141920));
+    g.setColour(juce::Colour(0xff1c232c)); g.fillRect(0, 0, getWidth(), 128);
+    g.setColour(juce::Colour(0xff5dd6c5)); g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
+    g.drawText("ayotbi", 24, 16, 116, 36, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xffe9eff4)); g.setFont(juce::FontOptions(16.0f));
+    g.drawText(juce::String(controller_.snapshot().project->name) + (controller_.dirty() ? juce::String::fromUTF8("  •") : ""), 158, 17, 370, 34, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xff8797a9)); g.setFont(juce::FontOptions(11.0f));
+    g.drawText(juce::String(controller_.snapshot().project->tempoMap.front().bpm, 1) + " BPM   /   4:4   /   "
+        + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz", 548, 20, 270, 28, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("축소"), getWidth() - 212, 78, 35, 28, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("확대"), getWidth() - 49, 78, 35, 28, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("프로젝트 폴더: ") + controller_.folder().getFullPathName(), 24, getHeight() - 58, getWidth() - 48, 20, juce::Justification::centredLeft);
+}
+
+void Workspace::resized()
+{
+    open_.setBounds(24, 76, 64, 32); save_.setBounds(94, 76, 64, 32); import_.setBounds(172, 76, 132, 32);
+    undo_.setBounds(328, 76, 88, 32); redo_.setBounds(422, 76, 88, 32);
+    play_.setBounds(536, 76, 72, 32); stop_.setBounds(614, 76, 88, 32); demo_.setBounds(716, 76, 100, 32);
+    position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
+    viewport_.setBounds(0, 128, getWidth(), getHeight() - 198);
+    status_.setBounds(20, getHeight() - 34, getWidth() - 40, 24);
+    timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+}
+
+void Workspace::chooseAudio()
+{
+    chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("오디오 파일 가져오기"), juce::File {}, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+            if (safe && chooser.getResult().existsAsFile()) safe->controller_.importFile(chooser.getResult());
+        });
+}
+
+void Workspace::chooseProject()
+{
+    chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("project.json 열기"), controller_.folder(), "project.json");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+            if (safe && chooser.getResult().existsAsFile()) safe->controller_.open(chooser.getResult().getParentDirectory());
+        });
+}
+
+bool Workspace::keyPressed(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::spaceKey) { controller_.playPause(); return true; }
+    if (key.getModifiers().isCommandDown()) {
+        if (key.getKeyCode() == 'S') { controller_.save(); return true; }
+        if (key.getKeyCode() == 'Z') {
+            if (key.getModifiers().isShiftDown()) controller_.execute(project::Redo {}); else controller_.execute(project::Undo {});
+            return true;
+        }
+    }
+    return false;
+}
+
+void Workspace::filesDropped(const juce::StringArray& files, int, int)
+{
+    if (files.size() == 1) controller_.importFile(juce::File(files[0]));
+    else juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, juce::String::fromUTF8("오디오 가져오기"), juce::String::fromUTF8("파일을 하나씩 가져와주세요."));
+}
+
+}

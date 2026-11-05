@@ -76,11 +76,11 @@ void createSource(const juce::File& path)
     juce::WavAudioFormat wav;
     auto output = path.createOutputStream();
     require(output != nullptr, "Cannot create synthetic source WAV");
-    std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(output.release(), 48000, 2, 24, {}, 0));
+    std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(output.release(), 44100, 2, 24, {}, 0));
     require(writer != nullptr, "Cannot create WAV writer");
-    juce::AudioBuffer<float> audio(2, 48000);
-    for (int sample = 0; sample < 48000; ++sample) {
-        const float value = 0.25f * std::sin(2.0f * juce::MathConstants<float>::pi * 440.0f * sample / 48000.0f);
+    juce::AudioBuffer<float> audio(2, 44100);
+    for (int sample = 0; sample < 44100; ++sample) {
+        const float value = 0.25f * std::sin(2.0f * juce::MathConstants<float>::pi * 440.0f * sample / 44100.0f);
         for (int channel = 0; channel < 2; ++channel) audio.setSample(channel, sample, value);
     }
     require(writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()), "Cannot finish source WAV");
@@ -134,8 +134,8 @@ private:
         };
         apply("register-source", model::Apply { { model::Put<model::Track> { "audio", model::Track { "보컬" } },
             model::SetTrackOrder { { "audio" } }, model::Put<model::Route> { "out", model::Route { "audio" } },
-            model::Put<model::AudioAsset> { hash, model::AudioAsset { 48000, 2, { 48000 } } },
-            model::Put<model::AudioClip> { "clip", model::AudioClip { "audio", hash, { 960 }, { 0 }, { 48000 } } } } });
+            model::Put<model::AudioAsset> { hash, model::AudioAsset { 44100, 2, { 44100 } } },
+            model::Put<model::AudioClip> { "clip", model::AudioClip { "audio", hash, { 960 }, { 0 }, { 44100 } } } } });
         auto baseline = render(currentEdit(), scratch.getChildFile("baseline.wav"));
         const auto baselinePeak = baseline.getMagnitude(30000, 24000);
         require(baselinePeak > 0.1 && baseline.getMagnitude(0, 20000) < 0.00001, "Tick position did not produce initial silence and expected audio");
@@ -194,7 +194,8 @@ private:
         report->setProperty("undoMaximumSampleDifference", undoDifference); report->setProperty("pluginRatio", pluginRatio);
         report->setProperty("reloadedPluginRatio", reloadedRatio); report->setProperty("savedRevision", static_cast<juce::int64>(beforeSave.revision));
         report->setProperty("snapshotPreservedHistory", true);
-        report->setProperty("sourceKind", "syntheticWav"); report->setProperty("sampleRateHz", 48000); report->setProperty("renderSamples", 96000);
+        report->setProperty("sourceKind", "syntheticWav"); report->setProperty("sourceSampleRateHz", 44100);
+        report->setProperty("sampleRateHz", 48000); report->setProperty("renderSamples", 96000);
         std::cout << juce::JSON::toString(juce::var(report.get())).toStdString() << '\n';
     }
 };

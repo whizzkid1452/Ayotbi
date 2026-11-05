@@ -1,0 +1,129 @@
+#include "Timeline.h"
+
+namespace ayotbi::desktop {
+namespace {
+const juce::Colour background { 0xff141920 }, grid { 0xff29323d }, text { 0xffdce4ec };
+const juce::Colour colours[] { juce::Colour(0xff5dd6c5), juce::Colour(0xffa99aff), juce::Colour(0xffe8b879), juce::Colour(0xff7ba9ed) };
+}
+
+Timeline::Timeline(DesktopController& controller) : controller_(controller)
+{
+    formats_.registerBasicFormats();
+    setMouseCursor(juce::MouseCursor::CrosshairCursor);
+    setAccessible(true);
+    setTitle(juce::String::fromUTF8("오디오 타임라인"));
+    setDescription(juce::String::fromUTF8("클릭한 위치로 재생 위치를 이동합니다."));
+}
+
+Timeline::~Timeline()
+{
+    for (auto& [hash, thumbnail] : thumbnails_) { (void)hash; thumbnail->removeChangeListener(this); }
+}
+
+void Timeline::refresh(int minimumWidth, int minimumHeight)
+{
+    const auto snapshot = controller_.snapshot();
+    if (generation_ != snapshot.generation) {
+        for (auto& [hash, thumbnail] : thumbnails_) { (void)hash; thumbnail->removeChangeListener(this); }
+        thumbnails_.clear();
+        generation_ = snapshot.generation;
+    }
+    const auto& project = *snapshot.project;
+    double duration = 16;
+    for (const auto& [id, clip] : project.audioClips) {
+        (void)id;
+        const auto& asset = project.assets.at(clip.assetHash);
+        duration = std::max(duration, static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60 / project.tempoMap.front().bpm
+            + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz + 4);
+    }
+    setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * pixelsPerSecond_)),
+        std::max(minimumHeight, rulerHeight + static_cast<int>(project.trackOrder.size()) * trackHeight));
+    repaint();
+}
+
+void Timeline::setZoom(double pixelsPerSecond) { pixelsPerSecond_ = juce::jlimit(24.0, 240.0, pixelsPerSecond); }
+
+juce::AudioThumbnail& Timeline::thumbnail(const std::string& hash)
+{
+    auto& thumbnail = thumbnails_[hash];
+    if (!thumbnail) {
+        thumbnail = std::make_unique<juce::AudioThumbnail>(512, formats_, cache_);
+        thumbnail->addChangeListener(this);
+        thumbnail->setSource(new juce::FileInputSource(controller_.audioFile(hash)));
+    }
+    return *thumbnail;
+}
+
+void Timeline::paint(juce::Graphics& g)
+{
+    g.fillAll(background);
+    const auto& project = *controller_.snapshot().project;
+    const auto visible = g.getClipBounds();
+    g.setColour(juce::Colour(0xff1c232c));
+    g.fillRect(0, 0, headerWidth, getHeight());
+    g.fillRect(0, 0, getWidth(), rulerHeight);
+    g.setFont(juce::FontOptions(12.0f));
+    g.setColour(juce::Colour(0xff94a2b3));
+    g.drawText(juce::String::fromUTF8("트랙 / 원본 샘플레이트"), 20, 0, headerWidth - 28, rulerHeight, juce::Justification::centredLeft);
+    const double secondsPerBar = 240.0 / project.tempoMap.front().bpm;
+    const int firstBar = std::max(0, static_cast<int>((visible.getX() - headerWidth) / pixelsPerSecond_ / secondsPerBar));
+    const int lastBar = static_cast<int>((visible.getRight() - headerWidth) / pixelsPerSecond_ / secondsPerBar) + 1;
+    for (int bar = firstBar; bar <= lastBar; ++bar) {
+        const int x = headerWidth + static_cast<int>(bar * secondsPerBar * pixelsPerSecond_);
+        g.setColour(grid); g.drawVerticalLine(x, 0, static_cast<float>(getHeight()));
+        g.setColour(juce::Colour(0xff9baabd));
+        g.drawText(juce::String(bar + 1), x + 8, 0, 80, rulerHeight, juce::Justification::centredLeft);
+    }
+    for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
+        const int y = rulerHeight + static_cast<int>(index) * trackHeight;
+        if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;
+        const auto& trackId = project.trackOrder[index];
+        const auto& track = project.tracks.at(trackId);
+        const auto colour = colours[index % std::size(colours)];
+        g.setColour(grid); g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));
+        g.setColour(colour); g.fillRoundedRectangle(12.0f, static_cast<float>(y + 22), 3.0f, 56.0f, 1.5f);
+        g.setColour(text); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+        g.drawFittedText(juce::String(track.name), 25, y + 23, headerWidth - 40, 22, juce::Justification::centredLeft, 1);
+        g.setFont(juce::FontOptions(11.0f)); g.setColour(juce::Colour(0xff8797a9));
+        g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + "  /  AUDIO", 25, y + 53, 170, 20, juce::Justification::centredLeft);
+        for (const auto& [id, clip] : project.audioClips) {
+            (void)id;
+            if (clip.trackId != trackId) continue;
+            const auto& asset = project.assets.at(clip.assetHash);
+            const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60 / project.tempoMap.front().bpm;
+            const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
+            const juce::Rectangle<int> bounds(headerWidth + static_cast<int>(start * pixelsPerSecond_), y + 12,
+                std::max(2, static_cast<int>(length * pixelsPerSecond_)), trackHeight - 24);
+            if (!bounds.intersects(visible)) continue;
+            g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
+            g.setColour(colour.withAlpha(0.65f)); g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 5, 1);
+            g.setColour(colour); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.drawText(juce::String(track.name), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
+            auto wave = bounds.reduced(3).withTrimmedTop(24);
+            const auto drawn = wave.getIntersection(visible);
+            if (!drawn.isEmpty()) {
+                const double offset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
+                const double from = offset + length * (drawn.getX() - wave.getX()) / wave.getWidth();
+                const double to = offset + length * (drawn.getRight() - wave.getX()) / wave.getWidth();
+                thumbnail(clip.assetHash).drawChannels(g, drawn, from, to, 1.0f);
+            }
+        }
+    }
+    if (project.trackOrder.empty()) {
+        auto area = getLocalBounds().withTrimmedLeft(headerWidth).withTrimmedTop(rulerHeight).reduced(40);
+        g.setColour(text); g.setFont(juce::FontOptions(22.0f));
+        g.drawText(juce::String::fromUTF8("첫 오디오 트랙을 만들어보세요"), area.removeFromTop(60), juce::Justification::centred);
+        g.setColour(juce::Colour(0xff8797a9)); g.setFont(juce::FontOptions(14.0f));
+        g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
+    }
+    const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * pixelsPerSecond_);
+    g.setColour(juce::Colour(0xfff2c66d)); g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
+    g.fillEllipse(static_cast<float>(playhead - 4), 8, 8, 8);
+}
+
+void Timeline::mouseDown(const juce::MouseEvent& event)
+{
+    if (event.x >= headerWidth) { controller_.seek((event.x - headerWidth) / pixelsPerSecond_); repaint(); }
+}
+
+}

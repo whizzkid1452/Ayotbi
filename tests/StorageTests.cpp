@@ -218,10 +218,24 @@ void testProcessTermination()
 }
 #endif
 }
+void testCancelledContent()
+{
+    TempDirectory temp;
+    const auto source = temp.path / "source.wav";
+    write(source, std::string(256 * 1024, 'a'));
+    ProjectStore store(temp.path / "song");
+    int blocks = 0;
+    expectError(store.importContent(ContentKind::audio, source, [&] { return ++blocks >= 2; }), "cancelled");
+    require(fs::is_empty(temp.path / "song/assets"), "Cancelled import must not publish partial content");
+    require(fs::is_empty(temp.path / "song/.local/staging"), "Cancelled import must clean its staged file");
+    const auto hash = success(store.importContent(ContentKind::audio, source));
+    require(read(store.contentPath(ContentKind::audio, hash)) == read(source), "Retry after cancellation must preserve all source bytes");
+}
+
 int main()
 {
     try {
-        testContentAndSave(); testInterruptedSaves(); testRecoveryValidationAndLock();
+        testContentAndSave(); testInterruptedSaves(); testRecoveryValidationAndLock(); testCancelledContent();
 #ifndef _WIN32
         testWriteFailure(); testProcessTermination();
 #endif

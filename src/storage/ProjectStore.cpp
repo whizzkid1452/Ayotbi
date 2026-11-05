@@ -25,11 +25,13 @@ std::string hashText(std::string_view text)
 {
     return picosha2::hash256_hex_string(text.begin(), text.end());
 }
-std::string hashStream(std::istream& stream, StagedFile* destination = nullptr)
+std::string hashStream(std::istream& stream, StagedFile* destination = nullptr,
+    const std::function<bool()>& cancelled = {})
 {
     picosha2::hash256_one_by_one hasher;
     std::array<char, 64 * 1024> buffer;
     while (stream) {
+        if (cancelled && cancelled()) throw std::runtime_error("Content import cancelled");
         stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto count = static_cast<std::size_t>(stream.gcount());
         hasher.process(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(count));
@@ -39,12 +41,12 @@ std::string hashStream(std::istream& stream, StagedFile* destination = nullptr)
     hasher.finish();
     return picosha2::get_hash_hex_string(hasher);
 }
-std::string hashFile(const fs::path& path)
+std::string hashFile(const fs::path& path, const std::function<bool()>& cancelled = {})
 {
     requireRegularFile(path);
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw std::runtime_error("Cannot open content");
-    return hashStream(stream);
+    return hashStream(stream, nullptr, cancelled);
 }
 void storeSnapshot(const fs::path& local, const std::string& text)
 {
@@ -82,7 +84,8 @@ fs::path ProjectStore::contentPath(ContentKind kind, const std::string& hash) co
     throw std::invalid_argument("Unknown content kind");
 }
 
-StoreResult<std::string> ProjectStore::importContent(ContentKind kind, const fs::path& source)
+StoreResult<std::string> ProjectStore::importContent(ContentKind kind, const fs::path& source,
+    const std::function<bool()>& cancelled)
 {
     try {
         if (kind != ContentKind::audio && kind != ContentKind::pluginState)
@@ -93,17 +96,20 @@ StoreResult<std::string> ProjectStore::importContent(ContentKind kind, const fs:
         std::ifstream input(source, std::ios::binary);
         if (!input) return StoreError { "invalid_source", "Cannot open source", {} };
         StagedFile staged(root_ / ".local" / "staging");
-        const auto hash = hashStream(input, &staged);
+        const auto hash = hashStream(input, &staged, cancelled);
         staged.finish();
         const auto destination = contentPath(kind, hash);
         rejectSymlink(destination);
         if (fs::exists(destination)) {
-            if (hashFile(destination) != hash) return StoreError { "content_hash_mismatch", "Existing content does not match its name", {} };
+            if (hashFile(destination, cancelled) != hash) return StoreError { "content_hash_mismatch", "Existing content does not match its name", {} };
         } else {
             replaceFile(staged.path(), destination);
         }
         return hash;
-    } catch (const std::exception& error) { return ioError(error); }
+    } catch (const std::exception& error) {
+        if (cancelled && cancelled()) return StoreError { "cancelled", "Content import cancelled", {} };
+        return ioError(error);
+    }
 }
 
 StoreResult<std::string> ProjectStore::importPluginState(std::span<const char> bytes)

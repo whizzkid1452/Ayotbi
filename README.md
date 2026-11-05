@@ -2,7 +2,7 @@
 
 C++20·JUCE 기반 데스크톱 DAW와 Git 협업 프로젝트.
 
-현재 네이티브 앱 골격, 장치·플러그인 진단, 프로젝트 모델·편집 API·저장·복구, 헤드리스 검증·초기 병합을 구현했다. 실제 작업 화면과 녹음·협업 연결은 [개발 계획](docs/development-plan.md)에 따라 후속 구현한다.
+현재 오디오 가져오기·파형·타임라인·재생 위치 화면, 장치·플러그인 진단, 프로젝트 모델·편집 API·저장·복구, 헤드리스 검증·초기 병합을 구현했다. 녹음·MIDI·믹싱·협업 연결은 [개발 계획](docs/development-plan.md)에 따라 후속 구현한다.
 
 ```sh
 cmake --preset macos-debug
@@ -11,6 +11,8 @@ ctest --preset macos-debug
 ```
 
 플랫폼별 준비·실행 경로와 검증 한계는 [빌드 안내](docs/building.md)를 참고한다.
+
+데스크톱 사용 방법과 데모 실행은 [오디오 타임라인](docs/audio-timeline.md)을 참고한다.
 
 곡의 데이터 구조·단위·정규화 규칙은 [프로젝트 형식](docs/project-format.md)에 정리한다.
 

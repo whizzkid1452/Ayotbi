@@ -16,13 +16,14 @@ public:
     void deleteSelected();
     void selectAll();
     void paint(juce::Graphics&) override;
+    void paintRuler(juce::Graphics&, juce::Rectangle<int>, int horizontalOffset) const;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override;
     std::function<void()> onSelection;
-    static constexpr int keyWidth = 64, rulerHeight = 28, rowHeight = 16;
+    static constexpr int keyWidth = 64, rulerHeight = 0, rowHeight = 16;
 private:
     struct Gesture {
         project::ProjectSnapshot source;

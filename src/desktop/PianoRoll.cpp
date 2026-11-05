@@ -99,16 +99,21 @@ void PianoRoll::paint(juce::Graphics& g)
         g.setColour(juce::Colour(0xff5dd6c5).withAlpha(0.35f + 0.65f * note.velocity / 127)); g.fillRoundedRectangle(area, 2);
         g.setColour(selected ? juce::Colour(0xfff1ca78) : juce::Colour(0xff77a49f)); g.drawRoundedRectangle(area, 2, selected ? 2.0f : 1.0f);
     }
-    g.setColour(juce::Colour(0xff1c232c)); g.fillRect(0, 0, getWidth(), rulerHeight);
-    g.setColour(juce::Colour(0xffb9c6d6));
+}
+void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int horizontalOffset) const
+{
+    juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(area);
+    g.setColour(juce::Colour(0xff26313e)); g.fillRect(area);
+    g.setColour(juce::Colour(0xffb9c6d6)); g.setFont(juce::FontOptions(11.0f));
     const double labelStep = std::max(1.0, std::ceil(40 / pixelsPerQuarter_));
     const double labelPixels = labelStep * pixelsPerQuarter_;
-    const auto firstLabel = std::max(0.0, std::floor((visible.getX() - keyWidth) / labelPixels));
-    const int count = static_cast<int>(std::ceil(visible.getWidth() / labelPixels)) + 2;
+    const auto firstLabel = std::max(0.0, std::floor((horizontalOffset - keyWidth) / labelPixels));
+    const int count = static_cast<int>(std::ceil(area.getWidth() / labelPixels)) + 2;
     for (int index = 0; index < count; ++index) {
         const auto label = firstLabel + index;
-        const int x = keyWidth + static_cast<int>(label * labelPixels);
-        g.drawText(juce::String(label * labelStep + 1, 0), x + 4, 0, 60, rulerHeight, juce::Justification::centredLeft);
+        const int x = keyWidth + static_cast<int>(label * labelPixels) - horizontalOffset + area.getX();
+        g.drawVerticalLine(x, static_cast<float>(area.getY()), static_cast<float>(area.getBottom()));
+        g.drawText(juce::String(label * labelStep + 1, 0), x + 4, area.getY(), 60, area.getHeight(), juce::Justification::centredLeft);
     }
 }
 void PianoRoll::mouseDown(const juce::MouseEvent& event)

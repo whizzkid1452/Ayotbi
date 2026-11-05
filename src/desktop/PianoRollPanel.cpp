@@ -4,6 +4,12 @@
 
 namespace ayotbi::desktop {
 namespace {
+class NoteViewport final : public juce::Viewport {
+public:
+    std::function<void()> onScroll;
+    void visibleAreaChanged(const juce::Rectangle<int>&) override { if (onScroll) onScroll(); }
+};
+
 class PianoRollPanel final : public juce::Component, private juce::Timer {
 public:
     PianoRollPanel(DesktopController& controller, project::Id clip) : controller_(controller), roll_(controller)
@@ -11,6 +17,7 @@ public:
         setSize(1000, 650); roll_.setClip(std::move(clip));
         addAndMakeVisible(viewport_); viewport_.setViewedComponent(&roll_, false); viewport_.setScrollBarsShown(true, true);
         viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
+        viewport_.onScroll = [this] { repaint(0, 146, 1000, 28); };
         for (auto* combo : { &target_, &clips_, &grid_ }) addAndMakeVisible(combo);
         target_.setTitle(juce::String::fromUTF8("새 클립의 MIDI 트랙")); clips_.setTitle(juce::String::fromUTF8("편집할 MIDI 클립"));
         clips_.onChange = [this] {
@@ -50,13 +57,14 @@ public:
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("피아노롤 · 노트 편집"), 24, 12, 420, 36, juce::Justification::centredLeft);
         g.setColour(juce::Colour(0xff98a9ba)); g.setFont(juce::FontOptions(12.0f));
         g.drawText(juce::String::fromUTF8("빈 곳 두 번 클릭: 생성 · 본문: 이동 · 오른쪽 끝: 길이 · Shift: 여러 노트 선택"), 24, 112, 900, 25, juce::Justification::centredLeft);
+        roll_.paintRuler(g, { 0, 146, 1000, 28 }, viewport_.getViewPositionX());
     }
     void resized() override
     {
         undo_.setBounds(600, 16, 112, 30); redo_.setBounds(724, 16, 112, 30); play_.setBounds(848, 16, 128, 30);
         target_.setBounds(24, 64, 210, 30); track_.setBounds(246, 64, 96, 30); newClip_.setBounds(354, 64, 150, 30);
         clips_.setBounds(516, 64, 460, 30);
-        viewport_.setBounds(0, 146, 1000, 352);
+        viewport_.setBounds(0, 174, 1000, 324);
         const int xs[] { 24, 168, 312, 432 }, widths[] { 130, 130, 106, 106 };
         for (int index = 0; index < 4; ++index) { labels_[index].setBounds(xs[index], 508, widths[index], 22); fields_[index].setBounds(xs[index], 534, widths[index], 30); }
         add_.setBounds(558, 534, 126, 30); apply_.setBounds(696, 534, 126, 30);
@@ -160,7 +168,7 @@ private:
     }
     DesktopController& controller_;
     PianoRoll roll_;
-    juce::Viewport viewport_;
+    NoteViewport viewport_;
     juce::ComboBox target_, clips_, grid_;
     juce::TextEditor fields_[4]; juce::Label labels_[4], shared_, status_;
     juce::TextButton track_ { juce::String::fromUTF8("트랙 추가") }, newClip_ { juce::String::fromUTF8("현재 위치에 4마디") },

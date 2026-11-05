@@ -1,10 +1,10 @@
 # Ayotbi 작업 인수인계 - Dot이 실행 중인 Mac
 
-기준일: 2026년 11월 4일. 사용자가 직접 다른 Mac 서버로 이동해 작업을 이어가기 위한 전달 문서다. 이 파일에는 대화에서 합의한 내용, 구현 현황, 검증 근거와 다음 작업을 정리했다. 전체 대화 원문은 아니며, 이 문서를 만들었다는 사실만으로 Dot이 읽었다고 표시하지 않는다.
+기준일: 2026년 11월 5일. 사용자가 직접 다른 Mac 서버로 이동해 작업을 이어가기 위한 전달 문서다. 네이티브 검증 이력은 11월 4일 기준이며 새 출시 순서와 웹 문서 분리를 반영했다. 전체 대화 원문은 아니며, 이 문서를 만들었다는 사실만으로 Dot이 읽었다고 표시하지 않는다.
 
 ## 1. 전달받은 뒤 할 일
 
-Ayotbi의 구현·검증·Draft PR 작업을 이어간다. 먼저 아래 기준 코드로 현재 Mac에서 검사가 재현되는지 확인한다. 결과를 기록한 다음, P04 엔진 채택 검증의 남은 항목과 P08 플러그인 스냅샷 일관성 구현을 진행한다.
+전체 로드맵 → 웹 MVP → 웹 PR 계획 → 네이티브 계획 → 협업 기록 순서로 읽는다. 첫 외부 출시는 웹 오디오 피드백이다. 웹 작업은 W01부터 시작하고, 별도 네이티브 작업을 맡으면 아래 기준 코드로 검사를 재현한 뒤 P04 엔진 채택 검증과 P08 스냅샷 일관성을 이어간다. 네이티브 검증 완료를 웹 착수의 조건으로 두지 않는다.
 
 사용자는 이 PC에서 직접 진행하기로 했다. 기존 작업 Mac에서 이 서버로 SSH 연결을 만들거나 접속 정보를 다시 받을 필요는 없다.
 
@@ -14,31 +14,35 @@ Ayotbi의 구현·검증·Draft PR 작업을 이어간다. 먼저 아래 기준 
 | --- | --- |
 | 비공개 저장소 | [whizzkid1452/Ayotbi](https://github.com/whizzkid1452/Ayotbi) |
 | 제품 개발 계획 | [development-plan.md](https://github.com/whizzkid1452/Ayotbi/blob/feature/implementation-plan/docs/development-plan.md) |
-| 전체 36개 PR 구현 계획 | [implementation-plan.md](https://github.com/whizzkid1452/Ayotbi/blob/feature/implementation-plan/docs/implementation-plan.md) |
+| 웹 MVP 제품 요구사항 | [web-feedback-mvp.md](web-feedback-mvp.md) |
+| 웹 PR 계획 W01-W10 | [web-feedback-pr-plan.md](web-feedback-pr-plan.md) |
+| 네이티브 36개 PR 구현 계획 | [implementation-plan.md](https://github.com/whizzkid1452/Ayotbi/blob/feature/implementation-plan/docs/implementation-plan.md) |
 | 대화 요약·결정 기록 | [coordination.md](https://github.com/whizzkid1452/Ayotbi/blob/feature/implementation-plan/docs/coordination.md) |
 | OS별 실행 명령·로그 양식 | [other-machine-validation.md](https://github.com/whizzkid1452/Ayotbi/blob/feature/engine-validation/docs/other-machine-validation.md) |
 | 엔진 채택 근거·남은 조건 | [engine-adoption.md](https://github.com/whizzkid1452/Ayotbi/blob/feature/engine-validation/docs/engine-adoption.md) |
 
-계획 문서는 `feature/implementation-plan`, 구현 코드는 `feature/engine-validation`에 있다. 다른 Mac의 절대 경로를 재사용하지 말고 이 PC에 새 작업 폴더를 만든다.
+계획 문서는 `feature/implementation-plan`, 기존 네이티브 통합 코드는 `feature/engine-validation`에 있다. 웹 W01-W10은 아직 계획이며 구현 브랜치가 생성되었다고 가정하지 않는다. 작업 전 원격·PR·현재 변경을 다시 확인한다. 다른 Mac의 절대 경로를 재사용하지 말고 이 PC에 새 작업 폴더를 만든다.
 
 ## 2. 사용자와 합의한 방향
 
 - C++20·JUCE로 macOS Apple Silicon·Windows x64용 데스크톱 DAW를 만든다.
-- 첫 출시 목표는 두 사용자가 서로 다른 컴퓨터에서 녹음·편집하고, Git 브랜치로 작업을 나눈 뒤 음악 변경과 WAV를 비교하며 PR로 협업하는 것이다.
+- 출시 순서는 웹 피드백 → 유료 리뷰 파일럿 → Git 협업 DAW → AI → 라이브 → 공개 SDK다. 서로 다른 컴퓨터에서 녹음·편집·Git·음악 diff·PR로 협업하는 시나리오는 후속 DAW 알파 목표로 유지한다.
 - Tracktion Engine을 먼저 검증한다. 자체 프로젝트 모델 연결·성능·배포 조건을 확인한 뒤 채택한다. 현재 채택 검증은 끝나지 않았다.
 - 곡의 저장 대상 데이터는 자체 프로젝트 모델이 소유한다. 모델은 메모리에 있고 저장 계층이 파일로 기록한다. Tracktion의 실행 상태는 모델에서 만들며 제품의 저장 원본으로 삼지 않는다.
-- 협업 화면은 JUCE 데스크톱을 우선한다. 비공개 제품, 초대형 단일 서비스로 시작한다. AI 기능·웹 리뷰·공개 가입·결제는 후속 범위다.
+- 웹은 Next.js App Router·TypeScript, Go API, PostgreSQL, S3 호환 저장소와 별도 미디어 작업 프로세스로 만든다. 웹 계정·권한·댓글·리뷰를 이후 DAW가 재사용한다.
+- 초대 가입으로 시작하되 명시적으로 게시한 프로필·작품은 비로그인으로 열람·재생·댓글 조회할 수 있다. 회원은 공개 댓글을 작성하고 신고할 수 있다. 공개 댓글·내부 댓글·보드 권한은 분리한다.
+- 새 업로드는 불변 버전을 만들고 이전 댓글·공개 선택을 자동 변경하지 않는다. 영상·결제·Git 동기화·AI·공개 가입·실시간 공동 편집은 웹 MVP 후속이다.
 - 실제 구현·검증과 Draft PR 등록은 요청받았다. PR 병합, 라이선스 구매·계약 수락, 제품 배포는 승인받은 것으로 해석하지 않는다.
 - 결정이 필요한 내용은 Dot이 읽을 수 있도록 기록한다. 선택지·추천안·영향·미확인 근거를 함께 남긴다.
 - 작업을 마치면 대기한다. Mac을 잠자기 상태로 전환하라는 요청은 아니다.
 
 ## 3. 현재 PR과 코드 관계
 
-아래 PR은 작성 시점에 모두 Draft다. 이 작업에서 main이나 GitHub PR을 병합하지 않았다. `P01` 같은 번호는 계획 식별자이며 GitHub PR 번호와 다르다.
+아래 PR은 문서 갱신 시 확인한 시점에 모두 Draft다. 이 작업에서 main이나 GitHub PR을 병합하지 않았다. `P01`과 `W01` 같은 번호는 계획 식별자이며 GitHub PR 번호와 다르다. 네이티브 시험 결과는 기존 실행 이력으로 보존하며 이 문서 갱신에서 재실행하지 않았다.
 
 | 계획 / PR | head 브랜치 | base 브랜치 | 구현 범위 |
 | --- | --- | --- | --- |
-| 계획 [#34](https://github.com/whizzkid1452/Ayotbi/pull/34) | feature/implementation-plan | main | 구현 계획·협업 기록·이 전달 문서 |
+| 계획 [#34](https://github.com/whizzkid1452/Ayotbi/pull/34) | feature/implementation-plan | main | 전체 로드맵·웹 MVP·웹 PR·네이티브 계획·협업 기록·인수인계 |
 | P01 [#35](https://github.com/whizzkid1452/Ayotbi/pull/35) | feature/native-foundation | main | C++20·CMake·JUCE 앱과 고정 의존성 |
 | P02 [#36](https://github.com/whizzkid1452/Ayotbi/pull/36) | feature/audio-device-probe | feature/native-foundation | 장치 선택·출력·입력 모니터링 진단 도구 |
 | P05 [#37](https://github.com/whizzkid1452/Ayotbi/pull/37) | feature/project-model | feature/native-foundation | 프로젝트 모델·무결성 검사·정규화 JSON |
@@ -52,7 +56,9 @@ Ayotbi의 구현·검증·Draft PR 작업을 이어간다. 먼저 아래 기준 
 
 전체 계획은 완료되지 않았다. P08과 P10-P36은 미착수이며 P04도 일부 실험만 통과했다. P09의 초기 병합 도구를 P24-P26의 전체 음악 병합 기능으로 취급하지 않는다.
 
-## 4. 이 Mac에서 시작하는 방법
+## 4. 이 Mac에서 네이티브 기준을 재현하는 방법
+
+이 절은 네이티브 검증용이다. 웹은 최신 계획 문서를 확인한 뒤 W01의 개발 환경과 검사를 별도로 구성한다.
 
 먼저 `sw_vers`, `uname -m`, `cmake --version`, `ninja --version`, `c++ --version`으로 환경을 확인한다. 현재 macOS 데스크톱 preset은 Apple Silicon·macOS 14 이상을 대상으로 한다. Intel Mac이거나 데스크톱 실행 환경이 없으면 headless 검사부터 진행하고, 데스크톱 빌드 조건은 별도로 정한다.
 
@@ -100,6 +106,15 @@ git switch -c feature/mac-server-validation
 현재 CTest는 오디오 장치를 열지 않는다. 장치 목록 조회 이후 실제 입력·모니터링은 `docs/audio-probe.md`에 따라 명시적으로 실행한다. 현재 Audio Probe는 파일 녹음 도구가 아니며, Engine Probe의 합성 WAV 등록은 마이크 녹음 완료 시험을 대신하지 않는다.
 
 ## 6. 이어서 진행할 순서
+
+웹 트랙:
+
+1. **W01 기반:** 웹·Go·DB·객체 저장소의 로컬 실행과 API 계약 검사를 구성한다. 기능이 이미 구현된 것으로 가정하지 않는다.
+2. **W02/W03:** 초대·프로젝트·권한과 소개·가이드·SEO를 각각 진행한다.
+3. **W04-W09:** [웹 PR 계획](web-feedback-pr-plan.md)의 선행 관계에 따라 업로드·재생·내부 댓글·보드·공개 작품·공개 댓글을 구현하고 각 PR에서 검증한다.
+4. **W10 베타 준비:** 전체 흐름·권한·공개 취소·복구·실제 청취와 운영 절차를 확인한다. 베타 준비와 배포·실사용 결과를 구분한다.
+
+네이티브 트랙:
 
 1. **환경과 기준 검사 확인:** 이 Mac의 OS·CPU·도구와 빌드 결과를 기록한다. 실패하면 첫 오류를 재현하고 원인을 수정한 작은 Draft PR부터 만든다.
 2. **P04 검증 보완:** 사용 가능한 오디오 인터페이스·루프백 구성을 확인한다. 실제 녹음 완료 파일 등록, 녹음 지연 측정·보정, 기준 트랙·플러그인 부하의 30분 시험은 구현과 실측이 더 필요하다. 단순 장시간 빈 트랙 실행으로 완료 처리하지 않는다.

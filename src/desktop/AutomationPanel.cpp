@@ -22,7 +22,7 @@ public:
         targets_.setTitle(text("오토메이션 대상")); lanes_.setTitle(text("편집할 오토메이션 레인")); points_.setTitle(text("선택할 오토메이션 포인트"));
         targets_.onChange = [this] { selectTarget(); }; lanes_.onChange = [this] { selectLane(); };
         points_.onChange = [this] { const int index = points_.getSelectedId() - 1; if (index >= 0 && index < static_cast<int>(pointIds_.size())) curve_.selectPoint(pointIds_[static_cast<std::size_t>(index)]); };
-        for (auto* button : { &create_, &eraseLane_, &add_, &apply_, &erase_, &replace_, &clear_, &start_, &finish_, &cancel_, &undo_, &redo_, &play_ }) addAndMakeVisible(button);
+        for (auto* button : { &create_, &eraseLane_, &add_, &apply_, &erase_, &replace_, &clear_, &start_, &finish_, &cancel_, &undo_, &redo_, &play_, &rewind_ }) addAndMakeVisible(button);
         create_.onClick = [this] { const auto address = target(); if (address) { const auto id = newId(); if (controller_.editAutomation(project::CreateAutomationLane { id, *address }, controller_.snapshot())) preferredLane_ = id; refresh(); } };
         eraseLane_.onClick = [this] { const auto id = laneId(); if (!id.empty()) controller_.editAutomation(project::EraseAutomationLane { id }, observed_); refresh(); };
         add_.onClick = [this] { submitPoint(true); }; apply_.onClick = [this] { submitPoint(false); };
@@ -30,6 +30,7 @@ public:
         replace_.onClick = [this] { replaceRange(false); }; clear_.onClick = [this] { replaceRange(true); };
         undo_.onClick = [this] { controller_.execute(project::Undo {}); refresh(); }; redo_.onClick = [this] { controller_.execute(project::Redo {}); refresh(); };
         play_.onClick = [this] { controller_.playPause(); updateAvailability(); };
+        rewind_.onClick = [this] { controller_.seek(0); updateAvailability(); };
         start_.onClick = [this] { if (const auto address = target()) controller_.startAutomationRecording(*address, recordValue_.getValue()); updateAvailability(); };
         finish_.onClick = [this] { controller_.finishAutomationRecording(); refresh(); };
         cancel_.onClick = [this] { controller_.cancelAutomationRecording(); refresh(); };
@@ -73,6 +74,7 @@ public:
         labels_[2].setBounds(24, 520, 166, 22); fields_[2].setBounds(24, 544, 166, 28);
         labels_[3].setBounds(206, 520, 166, 22); fields_[3].setBounds(206, 544, 166, 28);
         replace_.setBounds(398, 544, 180, 28); clear_.setBounds(592, 544, 180, 28);
+        rewind_.setBounds(786, 544, 190, 28);
         recordValue_.setBounds(24, 610, 440, 32); start_.setBounds(484, 610, 144, 32); finish_.setBounds(642, 610, 144, 32); cancel_.setBounds(800, 610, 176, 32);
         status_.setBounds(20, 648, 956, 26);
     }
@@ -123,6 +125,7 @@ private:
         else if (address->target == project::AutomationTarget::trackPan) { recordValue_.setRange(-1, 1, 0.001); value = observed_.project->tracks.at(address->targetId).pan; }
         else { recordValue_.setRange(0, 1, 0.001); value = observed_.project->plugins.at(address->targetId).parameters.at(address->parameterId); }
         recordValue_.setValue(value, juce::dontSendNotification);
+        if (curve_.selectedPoint().empty()) fields_[1].setText(juce::String(value, 6), false);
     }
     void selectTarget()
     {
@@ -181,6 +184,7 @@ private:
         replace_.setEnabled(available && hasLane); clear_.setEnabled(available && hasLane); undo_.setEnabled(available && controller_.canUndo()); redo_.setEnabled(available && controller_.canRedo());
         recordValue_.setEnabled((available && target().has_value()) || controller_.automationWriting());
         start_.setEnabled(available && target().has_value() && controller_.playing()); finish_.setEnabled(controller_.automationRecording()); cancel_.setEnabled(controller_.automationRecording());
+        rewind_.setEnabled(available);
         play_.setButtonText(controller_.playing() ? text("정지") : text("재생"));
         position_.setText(juce::String(controller_.positionSeconds(), 3) + text("초"), juce::dontSendNotification);
         status_.setText(validationError_.isEmpty() ? controller_.status() : validationError_, juce::dontSendNotification);
@@ -203,7 +207,7 @@ private:
     juce::TextEditor fields_[4]; juce::Label labels_[4], status_, position_; juce::Slider recordValue_; juce::String validationError_;
     juce::TextButton create_ { text("선택 대상 레인 만들기") }, eraseLane_ { text("레인 삭제") }, add_ { text("포인트 추가") }, apply_ { text("선택 포인트 적용") }, erase_ { text("선택 포인트 삭제") },
         replace_ { text("범위 값을 고정") }, clear_ { text("범위 지우기") }, start_ { text("기록 시작") }, finish_ { text("기록 완료") }, cancel_ { text("기록 취소") },
-        undo_ { text("실행 취소") }, redo_ { text("다시 실행") }, play_ { text("재생") };
+        undo_ { text("실행 취소") }, redo_ { text("다시 실행") }, play_ { text("재생") }, rewind_ { text("처음으로") };
 };
 class AutomationWindow final : public juce::DialogWindow {
 public:

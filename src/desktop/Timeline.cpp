@@ -14,7 +14,7 @@ Timeline::Timeline(DesktopController& controller) : controller_(controller)
     setMouseCursor(juce::MouseCursor::CrosshairCursor);
     setWantsKeyboardFocus(true);
     setAccessible(true);
-    setTitle(juce::String::fromUTF8("오디오 타임라인"));
+    setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
     setDescription(juce::String::fromUTF8("클릭한 위치로 재생 위치를 이동합니다."));
 }
 
@@ -40,6 +40,10 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         const auto& asset = project.assets.at(clip.assetHash);
         duration = std::max(duration, project::secondsAtTicks(project, clip.position)
             + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz + 4);
+    }
+    for (const auto& [id, clip] : project.midiClips) {
+        (void)id;
+        duration = std::max(duration, project::secondsAtTicks(project, { clip.position.value + clip.length.value }) + 4);
     }
     setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * pixelsPerSecond_)),
         std::max(minimumHeight, rulerHeight + static_cast<int>(project.trackOrder.size()) * trackHeight));
@@ -109,7 +113,30 @@ void Timeline::paint(juce::Graphics& g)
         g.setColour(text); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         g.drawFittedText(juce::String(track.name), 25, y + 23, headerWidth - 40, 22, juce::Justification::centredLeft, 1);
         g.setFont(juce::FontOptions(11.0f)); g.setColour(juce::Colour(0xff8797a9));
-        g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + "  /  AUDIO", 25, y + 53, 170, 20, juce::Justification::centredLeft);
+        g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + (track.kind == project::TrackKind::midi ? "  /  MIDI" : "  /  AUDIO"), 25, y + 53, 170, 20, juce::Justification::centredLeft);
+        for (const auto& [id, clip] : project.midiClips) {
+            (void)id;
+            if (clip.trackId != trackId) continue;
+            const double start = project::secondsAtTicks(project, clip.position);
+            const double end = project::secondsAtTicks(project, { clip.position.value + clip.length.value });
+            const juce::Rectangle<int> bounds { headerWidth + static_cast<int>(start * pixelsPerSecond_), y + 12,
+                std::max(2, static_cast<int>((end - start) * pixelsPerSecond_)), trackHeight - 24 };
+            if (!bounds.intersects(visible)) continue;
+            juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(bounds);
+            g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
+            g.setColour(colour); g.drawRoundedRectangle(bounds.toFloat().reduced(1), 5, 1);
+            g.drawText(juce::String::fromUTF8("MIDI · ") + juce::String(static_cast<int>(project.patterns.at(clip.patternId).notes.size())) + juce::String::fromUTF8(" 노트"), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
+            for (const auto& [noteId, note] : project.patterns.at(clip.patternId).notes) {
+                (void)noteId;
+                const auto begin = std::max(note.position.value, clip.sourceOffset.value);
+                const auto finish = std::min(note.position.value + note.length.value, clip.sourceOffset.value + clip.length.value);
+                if (begin >= finish) continue;
+                const auto left = project::secondsAtTicks(project, { clip.position.value + begin - clip.sourceOffset.value });
+                const auto right = project::secondsAtTicks(project, { clip.position.value + finish - clip.sourceOffset.value });
+                g.fillRect(headerWidth + static_cast<int>(left * pixelsPerSecond_), bounds.getBottom() - 8 - note.pitch * 34 / 127,
+                    std::max(2, static_cast<int>((right - left) * pixelsPerSecond_)), 3);
+            }
+        }
         for (const auto& [id, stored] : project.audioClips) {
             const auto& clip = gesture_ && gesture_->clipId == id ? gesture_->preview : stored;
             if (clip.trackId != trackId) continue;

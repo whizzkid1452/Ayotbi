@@ -26,7 +26,7 @@ ctest --preset macos-debug
 
 파일 저장 순서와 복구 조건은 [프로젝트 저장과 복구](docs/project-storage.md)를 참고한다.
 
-같은 편집 시점의 플러그인 상태 수집·저장은 [플러그인 스냅샷](docs/plugin-snapshots.md)을 참고한다. 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
+같은 편집 시점의 플러그인 상태 수집·저장은 [플러그인 스냅샷](docs/plugin-snapshots.md)을 참고한다. 미디 입력·기본 악기·녹음은 [미디 녹음 안내](docs/midi-recording.md)를 참고한다. 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
 
 화면 없는 문서 검증·비교·병합은 [프로젝트 도구](docs/project-tools.md)를 참고한다.
 

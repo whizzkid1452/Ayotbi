@@ -1,0 +1,160 @@
+#include "MidiInputPanel.h"
+
+namespace ayotbi::desktop {
+namespace {
+class MidiInputPanel final : public juce::Component, private juce::Timer, private juce::MidiKeyboardState::Listener {
+public:
+    explicit MidiInputPanel(DesktopController& controller)
+        : controller_(controller), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
+    {
+        setSize(720, 530);
+        controller_.prepareKeyboard(); keys_.addListener(this);
+        for (auto* combo : { &input_, &target_, &instrument_ }) addAndMakeVisible(combo);
+        input_.setTitle(juce::String::fromUTF8("MIDI 입력 장치")); target_.setTitle(juce::String::fromUTF8("MIDI 녹음 트랙"));
+        instrument_.setTitle(juce::String::fromUTF8("연결할 악기"));
+        for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &export_ }) addAndMakeVisible(button);
+        newTrack_.onClick = [this] { controller_.addMidiTrack(); updateTracks(true); };
+        connect_.onClick = [this] {
+            const auto index = instrument_.getSelectedItemIndex();
+            if (index >= 0 && index < static_cast<int>(instruments_.size())) controller_.connectInstrument(targetId(), instruments_[static_cast<std::size_t>(index)]);
+        };
+        sine_.onClick = [this] { controller_.scanInstrument(plugins::bundledSine(), targetId()); };
+        scan_.onClick = [this] {
+            chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("VST3 악기 선택"), juce::File {}, "*.vst3");
+            chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectDirectories,
+                [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+                    if (safe && chooser.getResult().exists()) safe->controller_.scanInstrument(chooser.getResult());
+                });
+        };
+        record_.onClick = [this] { start(true); }; listen_.onClick = [this] { start(false); };
+        stop_.onClick = [this] { releaseKeys(); controller_.stopInput(); };
+        export_.onClick = [this] {
+            chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("보존 중인 MIDI 원본 내보내기"), controller_.folder());
+            chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+                    if (safe && chooser.getResult().isDirectory()) safe->controller_.exportMidiBackups(chooser.getResult());
+                });
+        };
+        addAndMakeVisible(keyboard_); keyboard_.setAvailableRange(48, 84); keyboard_.setLowestVisibleKey(48);
+        keyboard_.setKeyWidth(24); keyboard_.setOctaveForMiddleC(4);
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
+        record_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff9c4053));
+        updateTracks(false); timerCallback(); startTimerHz(5);
+    }
+    ~MidiInputPanel() override { stopTimer(); releaseKeys(); keys_.removeListener(this); }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(0xff1c232c)); g.setColour(juce::Colour(0xffe2eaf3));
+        g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("미디 입력과 악기 녹음"), 24, 14, 650, 36, juce::Justification::centredLeft);
+        g.setFont(juce::FontOptions(13.0f));
+        const juce::String labels[] { juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("MIDI 트랙"), juce::String::fromUTF8("검사된 악기") };
+        for (int index = 0; index < 3; ++index) g.drawText(labels[index], 24, 68 + index * 44, 110, 30, juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xff92a2b4));
+        g.drawFittedText(juce::String::fromUTF8("화면 건반은 Ayotbi Keyboard를 선택하세요. 마이크 권한은 필요하지 않습니다.\n노트 위치·길이·벨로시티 저장 · CC·페달·피치벤드는 원본 MIDI 파일로만 보존"), 24, 244, 672, 42, juce::Justification::centredLeft, 2);
+    }
+    void resized() override
+    {
+        input_.setBounds(144, 68, 552, 30); target_.setBounds(144, 112, 432, 30); newTrack_.setBounds(588, 112, 108, 30);
+        instrument_.setBounds(144, 156, 432, 30); connect_.setBounds(588, 156, 108, 30);
+        sine_.setBounds(144, 200, 216, 30); scan_.setBounds(372, 200, 204, 30);
+        record_.setBounds(24, 300, 214, 36); listen_.setBounds(252, 300, 214, 36); stop_.setBounds(480, 300, 216, 36);
+        keyboard_.setBounds(24, 354, 672, 96);
+        export_.setBounds(24, 470, 174, 32); status_.setBounds(212, 458, 484, 64);
+    }
+private:
+    project::Id targetId() const
+    {
+        const auto index = target_.getSelectedItemIndex();
+        return index >= 0 && index < static_cast<int>(targets_.size()) ? targets_[static_cast<std::size_t>(index)] : project::Id {};
+    }
+    void start(bool record)
+    {
+        const auto index = input_.getSelectedItemIndex();
+        if (index >= 0 && index < static_cast<int>(devices_.size())) controller_.startMidiInput(devices_[static_cast<std::size_t>(index)].id, targetId(), record);
+    }
+    void handleNoteOn(juce::MidiKeyboardState*, int, int pitch, float velocity) override { controller_.sendKeyboardNote(pitch, velocity, true); }
+    void handleNoteOff(juce::MidiKeyboardState*, int, int pitch, float) override { controller_.sendKeyboardNote(pitch, 0, false); }
+    void releaseKeys()
+    {
+        for (int pitch = 0; pitch < 128; ++pitch) if (keys_.isNoteOn(1, pitch)) controller_.sendKeyboardNote(pitch, 0, false);
+        keys_.reset();
+    }
+    void updateTracks(bool last)
+    {
+        const auto source = controller_.snapshot();
+        if (!last && source.generation == generation_ && source.revision == revision_) return;
+        const auto previous = targetId(); target_.clear(juce::dontSendNotification); targets_.clear();
+        for (const auto& id : source.project->trackOrder) {
+            const auto& track = source.project->tracks.at(id);
+            if (track.kind != project::TrackKind::midi) continue;
+            targets_.push_back(id); target_.addItem(juce::String(track.name) + (track.pluginChain.empty() ? juce::String::fromUTF8(" · 악기 없음") : juce::String::fromUTF8(" · 악기 연결됨")), static_cast<int>(targets_.size()));
+            if (id == previous) target_.setSelectedId(static_cast<int>(targets_.size()), juce::dontSendNotification);
+        }
+        if (last || target_.getSelectedId() == 0) target_.setSelectedId(targets_.empty() ? 0 : (last ? static_cast<int>(targets_.size()) : 1), juce::dontSendNotification);
+        generation_ = source.generation; revision_ = source.revision;
+    }
+    void timerCallback() override
+    {
+        updateTracks(false);
+        auto devices = controller_.midiDeviceChoices();
+        const auto selectedInput = input_.getSelectedItemIndex() >= 0 && input_.getSelectedItemIndex() < static_cast<int>(devices_.size())
+            ? devices_[static_cast<std::size_t>(input_.getSelectedItemIndex())].id : juce::String {};
+        if (devices != devices_) {
+            input_.clear(juce::dontSendNotification); devices_ = std::move(devices);
+            for (std::size_t index = 0; index < devices_.size(); ++index) {
+                input_.addItem(devices_[index].name, static_cast<int>(index + 1));
+                if (devices_[index].id == selectedInput || (selectedInput.isEmpty() && devices_[index].name == "Ayotbi Keyboard")) input_.setSelectedId(static_cast<int>(index + 1), juce::dontSendNotification);
+            }
+        }
+        const auto selectedInstrument = instrument_.getSelectedItemIndex() >= 0 && instrument_.getSelectedItemIndex() < static_cast<int>(instruments_.size())
+            ? instruments_[static_cast<std::size_t>(instrument_.getSelectedItemIndex())] : std::string {};
+        const auto descriptions = controller_.instruments();
+        std::vector<std::string> identities;
+        for (const auto& description : descriptions) identities.push_back(plugins::pluginIdentity(description));
+        if (identities != instruments_) {
+            instrument_.clear(juce::dontSendNotification); instruments_ = std::move(identities);
+            for (std::size_t index = 0; index < descriptions.size(); ++index) {
+                instrument_.addItem(descriptions[index].name, static_cast<int>(index + 1));
+                if (instruments_[index] == selectedInstrument) instrument_.setSelectedId(static_cast<int>(index + 1), juce::dontSendNotification);
+            }
+            if (!instruments_.empty() && instrument_.getSelectedId() == 0) instrument_.setSelectedId(1, juce::dontSendNotification);
+        }
+        const bool available = !controller_.busy() && !controller_.inputActive();
+        for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_ }) button->setEnabled(available);
+        for (auto* combo : { &input_, &target_, &instrument_ }) combo->setEnabled(available);
+        stop_.setEnabled(controller_.inputActive()); export_.setEnabled(available && controller_.hasPendingMidiBackup());
+        keyboard_.setEnabled(controller_.midiInputActive());
+        if (!controller_.midiInputActive()) releaseKeys();
+        status_.setText(controller_.status(), juce::dontSendNotification);
+    }
+    DesktopController& controller_;
+    juce::ComboBox input_, target_, instrument_;
+    juce::MidiKeyboardState keys_;
+    juce::MidiKeyboardComponent keyboard_;
+    juce::TextButton newTrack_ { juce::String::fromUTF8("트랙 추가") }, connect_ { juce::String::fromUTF8("악기 연결") },
+        scan_ { juce::String::fromUTF8("VST3 검사") }, sine_ { juce::String::fromUTF8("기본 사인파 악기 연결") },
+        record_ { juce::String::fromUTF8("MIDI 녹음 시작") }, listen_ { juce::String::fromUTF8("MIDI 입력 듣기") }, stop_ { juce::String::fromUTF8("입력·녹음 정지") },
+        export_ { juce::String::fromUTF8("보존 원본 내보내기") };
+    juce::Label status_;
+    std::vector<MidiDeviceChoice> devices_;
+    std::vector<project::Id> targets_;
+    std::vector<std::string> instruments_;
+    project::Id generation_;
+    project::Revision revision_ = std::numeric_limits<project::Revision>::max();
+    std::unique_ptr<juce::FileChooser> chooser_;
+};
+
+class MidiInputWindow final : public juce::DialogWindow {
+public:
+    explicit MidiInputWindow(DesktopController& controller)
+        : DialogWindow(juce::String::fromUTF8("미디 입력과 악기 녹음"), juce::Colour(0xff1c232c), true)
+    {
+        setUsingNativeTitleBar(true); setContentOwned(new MidiInputPanel(controller), true);
+        centreWithSize(getWidth(), getHeight()); setVisible(true);
+    }
+    void closeButtonPressed() override { setVisible(false); }
+};
+}
+
+std::unique_ptr<juce::DialogWindow> createMidiInputWindow(DesktopController& controller) { return std::make_unique<MidiInputWindow>(controller); }
+}

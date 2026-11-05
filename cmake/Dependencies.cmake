@@ -4,8 +4,28 @@ include_guard(GLOBAL)
 set(AYOTBI_TRACKTION_REVISION "0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6")
 set(AYOTBI_JUCE_REVISION "19edd538429c93d277bf95b55aaa7e3eb545f951")
 set(AYOTBI_TRACKTION_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-midi-device-flush.patch")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AYOTBI_TRACKTION_PATCH}")
-file(SHA256 "${AYOTBI_TRACKTION_PATCH}" AYOTBI_TRACKTION_PATCH_SHA256)
+set(AYOTBI_TRACKTION_MIDI_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-hosted-midi-offset.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AYOTBI_TRACKTION_PATCH}" "${AYOTBI_TRACKTION_MIDI_PATCH}")
+file(SHA256 "${AYOTBI_TRACKTION_PATCH}" tracktion_flush_patch_hash)
+file(SHA256 "${AYOTBI_TRACKTION_MIDI_PATCH}" tracktion_midi_patch_hash)
+string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}")
+
+function(ayotbi_apply_tracktion_patch source patch)
+    get_filename_component(source_parent "${source}" DIRECTORY)
+    # Stop git at FetchContent's parent so ignored dependency files are patched.
+    set(patch_command "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${source_parent}" "${GIT_EXECUTABLE}" apply)
+    execute_process(COMMAND ${patch_command} --reverse --check "${patch}"
+        WORKING_DIRECTORY "${source}" RESULT_VARIABLE patch_applied OUTPUT_QUIET ERROR_QUIET)
+    if(NOT patch_applied EQUAL 0)
+        execute_process(COMMAND ${patch_command} --check "${patch}"
+            WORKING_DIRECTORY "${source}" RESULT_VARIABLE patch_clean OUTPUT_QUIET ERROR_QUIET)
+        if(NOT patch_clean EQUAL 0)
+            message(FATAL_ERROR "Pinned Tracktion sources do not match ${patch}")
+        endif()
+        execute_process(COMMAND ${patch_command} "${patch}"
+            WORKING_DIRECTORY "${source}" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+endfunction()
 
 function(ayotbi_load_json_dependency)
     include(FetchContent)
@@ -37,26 +57,15 @@ function(ayotbi_load_audio_dependencies)
     )
     FetchContent_MakeAvailable(tracktion_engine)
     find_package(Git REQUIRED)
-    get_filename_component(tracktion_source_parent "${tracktion_engine_SOURCE_DIR}" DIRECTORY)
-    # FetchContent lives inside the app repository; prevent git from treating
-    # ignored dependency paths as out-of-scope and silently skipping the patch.
-    set(patch_command "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${tracktion_source_parent}" "${GIT_EXECUTABLE}" apply)
-    execute_process(COMMAND ${patch_command} --reverse --check "${AYOTBI_TRACKTION_PATCH}"
-        WORKING_DIRECTORY "${tracktion_engine_SOURCE_DIR}" RESULT_VARIABLE patch_applied OUTPUT_QUIET ERROR_QUIET)
-    if(NOT patch_applied EQUAL 0)
-        execute_process(COMMAND ${patch_command} --check "${AYOTBI_TRACKTION_PATCH}"
-            WORKING_DIRECTORY "${tracktion_engine_SOURCE_DIR}" RESULT_VARIABLE patch_clean OUTPUT_QUIET ERROR_QUIET)
-        if(NOT patch_clean EQUAL 0)
-            message(FATAL_ERROR "Pinned Tracktion sources do not match the MIDI device flush patch")
-        endif()
-        execute_process(COMMAND ${patch_command} "${AYOTBI_TRACKTION_PATCH}"
-            WORKING_DIRECTORY "${tracktion_engine_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
-    endif()
+    ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_PATCH}")
+    ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_MIDI_PATCH}")
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.h" patched_header_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp" patched_source_hash)
+    file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp" patched_hosted_hash)
     if(NOT patched_header_hash STREQUAL "f3e596dabae58bc85d0cc3d65270db93b94342c8185575576b0003e2964abf89"
-        OR NOT patched_source_hash STREQUAL "6e4c4c0e016bf8d2dc82ec4d086bd37afbede28497805abc3280c6db543c2035")
-        message(FATAL_ERROR "Tracktion MIDI flush patch source verification failed")
+        OR NOT patched_source_hash STREQUAL "6e4c4c0e016bf8d2dc82ec4d086bd37afbede28497805abc3280c6db543c2035"
+        OR NOT patched_hosted_hash STREQUAL "6121a951e114d2ac6b282029ab050b3fe68645f002a10c40ebd631dde67de5c9")
+        message(FATAL_ERROR "Tracktion MIDI patch source verification failed")
     endif()
 endfunction()
 

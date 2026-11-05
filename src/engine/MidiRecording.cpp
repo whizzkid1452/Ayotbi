@@ -1,0 +1,173 @@
+#include "MidiRecording.h"
+
+#include <cmath>
+
+namespace ayotbi::engine {
+namespace te = tracktion::engine;
+namespace {
+std::string newId() { return juce::Uuid().toString().toStdString(); }
+
+MidiBackup backup(te::MidiClip& clip)
+{
+    auto sequence = clip.getSequence().exportToPlaybackMidiSequence(clip, te::MidiList::TimeBase::beatsRaw, false);
+    const auto start = clip.edit.tempoSequence.toBeats(clip.getPosition().getStart()).inBeats();
+    for (int index = 0; index < sequence.getNumEvents(); ++index) {
+        auto& message = sequence.getEventPointer(index)->message;
+        message.setTimeStamp(std::max(0.0, (message.getTimeStamp() - start) * 960));
+    }
+    juce::MidiFile file; file.setTicksPerQuarterNote(960); file.addTrack(sequence);
+    juce::MemoryOutputStream output;
+    if (!file.writeTo(output, 0)) throw std::runtime_error("Cannot encode the MIDI recording backup");
+    const auto* bytes = static_cast<const char*>(output.getData());
+    return { newId(), { bytes, bytes + output.getDataSize() } };
+}
+
+void appendNotes(MidiRecordingResult& result, te::MidiClip& clip, const project::Project& project, const project::Id& trackId)
+{
+    result.backups.push_back(backup(clip));
+    const auto& sequence = clip.getSequence();
+    if (sequence.getNumControllerEvents() != 0 || sequence.getNumSysExEvents() != 0) {
+        result.error = storage::StoreError { "midi_events_unsupported", "현재 모델은 MIDI 노트만 저장합니다. CC·피치벤드·SysEx를 포함한 원본은 MIDI 백업으로 보존합니다.", {} };
+        return;
+    }
+    if (sequence.getNumNotes() > 100000) {
+        result.error = storage::StoreError { "midi_take_too_large", "한 테이크의 노트 100,000개 제한을 넘었습니다. MIDI 백업을 확인하세요.", {} }; return;
+    }
+    const auto position = project::ticksAtSeconds(project, clip.getPosition().getStart().inSeconds());
+    const auto end = project::ticksAtSeconds(project, clip.getPosition().getEnd().inSeconds());
+    if (!position || !end || end->value <= position->value) {
+        result.error = storage::StoreError { "midi_range", "MIDI 녹음 위치가 유효하지 않습니다.", {} }; return;
+    }
+    project::Pattern pattern; pattern.length.value = end->value - position->value;
+    for (const auto* note : sequence.getNotes()) {
+        const auto begin = project::ticksAtSeconds(project, note->getEditStartTime(clip).inSeconds());
+        const auto finish = project::ticksAtSeconds(project, note->getEditEndTime(clip).inSeconds());
+        if (!begin || !finish || note->getVelocity() < 1 || note->getVelocity() > 127) {
+            result.error = storage::StoreError { "midi_note", "녹음된 노트 정보가 유효하지 않습니다.", {} }; return;
+        }
+        const auto left = std::max(position->value, begin->value);
+        const auto right = std::min(end->value, finish->value);
+        if (left >= right) continue;
+        pattern.notes.emplace(newId(), project::Note { { left - position->value }, { right - left }, note->getNoteNumber(), note->getVelocity() });
+    }
+    if (pattern.notes.empty()) return;
+    const auto patternId = newId();
+    result.commands.commands.push_back(project::Put<project::Pattern> { patternId, pattern });
+    result.commands.commands.push_back(project::Put<project::MidiClip> { newId(), { trackId, patternId, *position, {}, pattern.length } });
+}
+}
+
+MidiRecording::MidiRecording(te::Engine& engine) : engine_(engine) {}
+MidiRecording::~MidiRecording() { onFinished = {}; detach(); }
+
+juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot& source,
+    const juce::String& inputId, const project::Id& trackId, bool record)
+{
+    if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 MIDI 입력 중입니다."));
+    const auto track = source.project->tracks.find(trackId);
+    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi)
+        return juce::Result::fail(juce::String::fromUTF8("MIDI 트랙을 선택해주세요."));
+    auto& devices = engine_.getDeviceManager(); devices.dispatchPendingMidiUpdates(); devices.dispatchPendingUpdates();
+    auto input = devices.findMidiInputDeviceForID(inputId);
+    if (!input) return juce::Result::fail(juce::String::fromUTF8("MIDI 입력 장치를 찾지 못했습니다."));
+    te::AudioTrack* target = nullptr;
+    for (auto* candidate : te::getAudioTracks(edit))
+        if (candidate->state.getProperty("ayotbiId").toString().toStdString() == trackId) target = candidate;
+    if (!target) return juce::Result::fail(juce::String::fromUTF8("MIDI 실행 트랙을 찾지 못했습니다."));
+    edit_ = &edit; source_ = source; target_ = trackId; targetItem_ = target->itemID;
+    input_ = input; record_ = record; captureStarted_ = false; stopRequested_ = false; pending_.reset();
+    for (auto& device : devices.getMidiInDevices()) device->setMonitorMode(te::InputDevice::MonitorMode::off);
+    input_->setEnabled(true); input_->setMonitorMode(te::InputDevice::MonitorMode::on);
+    input_->setChannelToUse(1); input_->setOverridingNoteVelocities(false); input_->setMinimumLengthMs(0);
+    input_->setManualAdjustmentMs(0); input_->quantisation.setProportion(0);
+    input_->mergeRecordings = false; input_->replaceExistingClips = false; input_->recordToNoteAutomation = false;
+    devices.dispatchPendingMidiUpdates(); devices.dispatchPendingUpdates();
+    auto& transport = edit.getTransport(); transport.looping = false; edit.setCountInMode(te::Edit::CountIn::none);
+    transport.ensureContextAllocated();
+    bool assigned = false;
+    for (auto* instance : edit.getAllInputDevices()) {
+        if (!instance->getInputDevice().isMidi()) continue;
+        for (auto* other : te::getAudioTracks(edit)) instance->setRecordingEnabled(other->itemID, false);
+        if (instance->getInputDevice().getDeviceID() != inputId) continue;
+        const auto route = instance->setTarget(targetItem_, true, &edit.getUndoManager(), 0);
+        if (!route.has_value()) { const auto message = route.error(); detach(); return juce::Result::fail(message); }
+        instance->setRecordingEnabled(targetItem_, record); assigned = true;
+    }
+    if (!assigned) { detach(); return juce::Result::fail(juce::String::fromUTF8("MIDI 입력을 트랙에 연결하지 못했습니다.")); }
+    startedMs_ = juce::Time::getMillisecondCounterHiRes();
+    start_ = std::make_shared<PendingStart>();
+    juce::MessageManager::callAsync([weak = juce::WeakReference(this), request = start_] {
+        if (!weak || !weak->edit_ || weak->start_ != request) return;
+        weak->start_.reset(); weak->edit_->dispatchPendingUpdatesSynchronously();
+        auto& ready = weak->edit_->getTransport(); ready.addListener(weak.get());
+        if (weak->record_) ready.record(false); else ready.play(false);
+        weak->startTimerHz(10);
+    });
+    return juce::Result::ok();
+}
+
+void MidiRecording::panic()
+{
+    if (!edit_) return;
+    for (auto* track : te::getAudioTracks(*edit_))
+        for (auto* plugin : track->pluginList.getPlugins()) { plugin->midiPanic(); plugin->reset(); }
+}
+
+void MidiRecording::stop()
+{
+    if (!edit_) return;
+    stopRequested_ = true;
+    if (start_) { start_.reset(); pending_ = MidiRecordingResult {}; startTimerHz(10); }
+    edit_->getTransport().stop(false, false); panic();
+    if (!record_) pending_ = MidiRecordingResult {};
+}
+
+void MidiRecording::detach()
+{
+    stopTimer(); start_.reset();
+    if (edit_) {
+        edit_->getTransport().stop(false, false); edit_->getTransport().removeListener(this); panic();
+        for (auto& clip : captured_) clip->removeFromParent();
+    }
+    captured_.clear(); pending_.reset(); edit_ = nullptr; record_ = false;
+    if (input_) { input_->setMonitorMode(te::InputDevice::MonitorMode::off); input_->setEnabled(false); input_.reset(); }
+}
+
+void MidiRecording::recordingAboutToStart(te::InputDeviceInstance& input, te::EditItemID target)
+{
+    if (input_ && target == targetItem_ && input.getInputDevice().getDeviceID() == input_->getDeviceID()) captureStarted_ = true;
+}
+
+void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
+{
+    if (!edit_ || !input_ || !captureStarted_ || target != targetItem_ || input.getInputDevice().getDeviceID() != input_->getDeviceID()) return;
+    if (clips.isEmpty() && edit_->getTransport().isRecording()) { captureStarted_ = false; return; }
+    MidiRecordingResult result; result.interrupted = !stopRequested_;
+    try {
+        for (auto* clip : clips) if (auto* midi = dynamic_cast<te::MidiClip*>(clip)) {
+            captured_.push_back(clip); appendNotes(result, *midi, *source_.project, target_);
+        }
+    } catch (const std::exception& failure) { result.error = storage::StoreError { "midi_capture", failure.what(), {} }; }
+    if (result.error) result.commands.commands.clear();
+    pending_ = std::move(result);
+}
+
+void MidiRecording::timerCallback()
+{
+    if (!edit_) return;
+    if (pending_) {
+        auto result = std::move(*pending_); pending_.reset(); stopTimer();
+        if (onFinished) onFinished(std::move(result));
+        return;
+    }
+    if (!input_ || !input_->isEnabled() || !engine_.getDeviceManager().findMidiInputDeviceForID(input_->getDeviceID())
+        || juce::Time::getMillisecondCounterHiRes() - startedMs_ > 3600000) {
+        stop();
+        if (!pending_) pending_ = MidiRecordingResult { {}, {}, storage::StoreError { "midi_disconnected", "MIDI 입력이 해제되었거나 녹음 시간 제한에 도달했습니다.", {} }, true };
+        else pending_->interrupted = true;
+    } else if (record_ && !edit_->getTransport().isRecording() && !edit_->getTransport().isRecordingStopping()) {
+        pending_ = MidiRecordingResult { {}, {}, storage::StoreError { "midi_not_recording", "MIDI 녹음을 시작하지 못했습니다.", {} }, false };
+    }
+}
+
+}

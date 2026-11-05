@@ -1,0 +1,178 @@
+#include "DesktopController.h"
+#include "storage/FileIO.h"
+#include <cmath>
+
+namespace ayotbi::desktop {
+namespace te = tracktion::engine;
+namespace {
+std::string newId() { return juce::Uuid().toString().toStdString(); }
+constexpr auto keyboardName = "Ayotbi Keyboard";
+}
+
+void DesktopController::registerPlugins(const std::vector<juce::PluginDescription>& descriptions)
+{
+    for (const auto& description : descriptions) {
+        plugins_.insert_or_assign(plugins::pluginIdentity(description), description);
+        // Older probe projects used Tracktion's path-dependent identifier.
+        plugins_.insert_or_assign(te::createIdentifierString(description).toStdString(), description);
+        engine_->getPluginManager().knownPluginList.addType(description);
+    }
+}
+
+std::vector<juce::PluginDescription> DesktopController::instruments() const
+{
+    std::vector<juce::PluginDescription> result;
+    for (const auto& description : engine_->getPluginManager().knownPluginList.getTypes())
+        if (description.isInstrument) result.push_back(description);
+    return result;
+}
+
+void DesktopController::addMidiTrack()
+{
+    auto order = snapshot().project->trackOrder;
+    const auto id = newId(); order.push_back(id);
+    project::Track track; track.kind = project::TrackKind::midi; track.name = "MIDI " + std::to_string(order.size());
+    project::Route route; route.sourceTrackId = id;
+    execute(project::Apply { { project::Put<project::Track> { id, track }, project::Put<project::Route> { newId(), route }, project::SetTrackOrder { order } } });
+}
+
+void DesktopController::scanInstrument(const juce::File& file, const project::Id& autoConnect)
+{
+    if (busy_ || inputActive()) return;
+    if (!file.exists()) { changed(juce::String::fromUTF8("악기 파일을 찾지 못했습니다. 기본 악기 빌드 또는 설치 상태를 확인하세요.")); return; }
+    busy_ = true; changed(juce::String::fromUTF8("별도 프로세스에서 악기를 검사하는 중…"));
+    const auto generation = snapshot().generation;
+    const auto catalogue = catalogueFile_;
+    io_.addJob([owner = std::weak_ptr(completion_), generation, file, catalogue, autoConnect] {
+        auto scanned = plugins::scanPlugin(file);
+        if (const auto* descriptions = std::get_if<std::vector<juce::PluginDescription>>(&scanned)) {
+            auto saved = plugins::saveCatalogue(catalogue, *descriptions);
+            if (const auto* error = std::get_if<storage::StoreError>(&saved)) scanned = *error;
+        }
+        post(owner, [result = std::move(scanned), generation, autoConnect](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.changed(error->message); return; }
+            const auto& descriptions = std::get<std::vector<juce::PluginDescription>>(result);
+            self.registerPlugins(descriptions);
+            if (!autoConnect.empty() && self.snapshot().generation == generation
+                && descriptions.size() == 1 && descriptions.front().isInstrument) {
+                self.connectInstrument(autoConnect, plugins::pluginIdentity(descriptions.front())); return;
+            }
+            self.changed(juce::String::fromUTF8("검사 완료 · 목록에서 악기를 선택해 연결하세요."));
+        });
+    });
+}
+
+void DesktopController::connectInstrument(const project::Id& trackId, const std::string& identity)
+{
+    if (busy_ || inputActive()) return;
+    const auto source = snapshot();
+    const auto track = source.project->tracks.find(trackId);
+    const auto description = plugins_.find(identity);
+    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi
+        || description == plugins_.end() || !description->second.isInstrument) {
+        changed(juce::String::fromUTF8("MIDI 트랙과 검사된 악기를 선택해주세요.")); return;
+    }
+    if (!track->second.pluginChain.empty()) {
+        changed(juce::String::fromUTF8("이미 악기가 연결되어 있습니다. 먼저 실행 취소하거나 새 MIDI 트랙을 만드세요.")); return;
+    }
+    auto updated = track->second;
+    const auto id = newId(); updated.pluginChain.push_back(id);
+    project::Plugin plugin; plugin.identifier = identity;
+    if (execute(project::Apply { { project::Put<project::Plugin> { id, plugin },
+        project::Put<project::Track> { trackId, updated, project::PutMode::replace } } }))
+        changed(juce::String::fromUTF8("악기 연결 완료 · 미디 입력 듣기 또는 녹음을 시작하세요."));
+}
+
+std::vector<MidiDeviceChoice> DesktopController::midiDeviceChoices() const
+{
+    std::vector<MidiDeviceChoice> result;
+    for (const auto& device : engine_->getDeviceManager().getMidiInDevices())
+        result.push_back({ device->getDeviceID(), device->getName() });
+    return result;
+}
+
+void DesktopController::prepareKeyboard()
+{
+    if (busy_ || inputActive() || keyboardId_.isNotEmpty()) return;
+    auto& devices = engine_->getDeviceManager();
+    devices.dispatchPendingMidiUpdates();
+    for (const auto& device : devices.getMidiInDevices())
+        if (device->getName() == keyboardName) { keyboardId_ = device->getDeviceID(); return; }
+    const auto created = devices.createVirtualMidiDevice(keyboardName);
+    if (created.failed()) { changed(created.getErrorMessage()); return; }
+    devices.dispatchPendingMidiUpdates();
+    for (const auto& device : devices.getMidiInDevices())
+        if (device->getName() == keyboardName) { keyboardId_ = device->getDeviceID(); return; }
+    changed(juce::String::fromUTF8("화면 건반 장치를 만들지 못했습니다."));
+}
+
+void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on)
+{
+    if (!midiRecorder_->active() || pitch < 0 || pitch > 127 || !std::isfinite(velocity)) return;
+    const auto input = engine_->getDeviceManager().findMidiInputDeviceForID(keyboardId_);
+    if (!input || !input->isEnabled()) return;
+    auto message = on ? juce::MidiMessage::noteOn(1, pitch, juce::jlimit(0.0f, 1.0f, velocity)) : juce::MidiMessage::noteOff(1, pitch);
+    message.setTimeStamp(juce::Time::getMillisecondCounterHiRes() * 0.001);
+    input->handleIncomingMidiMessage(nullptr, message);
+}
+
+void DesktopController::startMidiInput(const juce::String& input, const project::Id& target, bool record)
+{
+    if (busy_ || inputActive()) return;
+    const auto source = snapshot();
+    const auto track = source.project->tracks.find(target);
+    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || track->second.pluginChain.empty()) {
+        changed(juce::String::fromUTF8("MIDI 트랙에 악기를 먼저 연결해주세요.")); return;
+    }
+    if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
+    if (!ensureAudioOutput()) return;
+    runtime().stop();
+    const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record);
+    if (started.failed()) { changed(started.getErrorMessage()); return; }
+    if (record) recordingSource_ = source;
+    changed(record ? juce::String::fromUTF8("MIDI 녹음 중 · 정지하면 노트와 원본을 보존합니다.") : juce::String::fromUTF8("MIDI 입력 듣기 · 화면 건반 또는 선택한 장치를 연주하세요."));
+}
+
+void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
+{
+    midiRecorder_->detach();
+    const auto source = recordingSource_; recordingSource_.reset();
+    midiBackups_ = std::move(result.backups);
+    juce::String message;
+    const auto current = snapshot();
+    if (source && source->generation == current.generation && source->revision == current.revision
+        && !result.commands.commands.empty()) {
+        if (execute(std::move(result.commands))) message = juce::String::fromUTF8("MIDI 노트 등록 완료 · Undo 한 번으로 복원");
+        else message = status_;
+    } else message = juce::String::fromUTF8("MIDI 입력 정지됨");
+    if (result.interrupted) message += juce::String::fromUTF8(" · 입력 중단 감지");
+    if (result.error) message += juce::String::fromUTF8(" · ") + juce::String(result.error->message);
+    changed(message);
+    if (!midiBackups_.empty()) exportMidiBackups(folder_.getChildFile(".local/midi"));
+}
+
+void DesktopController::exportMidiBackups(const juce::File& folder)
+{
+    if (busy_ || midiBackups_.empty()) return;
+    busy_ = true;
+    const auto report = status_;
+    const auto backups = midiBackups_;
+    io_.addJob([owner = std::weak_ptr(completion_), folder, backups, report] {
+        std::optional<juce::String> error;
+        try {
+            const auto path = std::filesystem::u8path(folder.getFullPathName().toStdString());
+            storage::detail::ensureDirectory(path); storage::detail::ensureDirectory(path / "staging");
+            for (const auto& backup : backups)
+                storage::detail::atomicWrite(path / "staging", path / (backup.id + ".mid"), { backup.bytes.data(), backup.bytes.size() });
+        } catch (const std::exception& failure) { error = juce::String::fromUTF8(failure.what()); }
+        post(owner, [error, backups, folder, report](DesktopController& self) {
+            self.busy_ = false;
+            if (error) { self.changed(report + juce::String::fromUTF8(" · 원본 내보내기 실패. 메모리에 보존 중이며 다시 내보낼 수 있습니다: ") + *error); return; }
+            if (!self.midiBackups_.empty() && self.midiBackups_.front().id == backups.front().id) self.midiBackups_.clear();
+            self.changed(report + juce::String::fromUTF8(" · MIDI 원본: ") + folder.getFullPathName());
+        });
+    });
+}
+
+}

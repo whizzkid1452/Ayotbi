@@ -1,0 +1,234 @@
+#include "MidiWorkflow.h"
+#include "engine/MidiRecording.h"
+#include "plugins/PluginCatalogue.h"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <thread>
+
+namespace ayotbi::desktop::testing {
+namespace {
+namespace te = tracktion::engine;
+void require(bool condition, const std::string& message) { if (!condition) throw std::runtime_error(message); }
+template <typename T> T stored(storage::StoreResult<T> result)
+{
+    if (const auto* error = std::get_if<storage::StoreError>(&result)) throw std::runtime_error(error->code + ": " + error->message);
+    return std::get<T>(std::move(result));
+}
+class Behaviour final : public te::EngineBehaviour {
+public:
+    bool autoInitialiseDeviceManager() override { return false; }
+    bool shouldOpenAudioInputByDefault() override { return false; }
+    bool addSystemAudioIODeviceTypes() override { return false; }
+};
+class Properties final : public te::PropertyStorage {
+public:
+    explicit Properties(juce::File folder) : PropertyStorage("AyotbiMidiTest"), folder_(std::move(folder)) {}
+    juce::File getAppCacheFolder() override { return folder_; }
+    juce::File getAppPrefsFolder() override { return folder_; }
+private:
+    juce::File folder_;
+};
+
+juce::AudioBuffer<float> render(te::Edit& edit, const juce::File& file)
+{
+    te::Renderer::Parameters parameters(edit);
+    parameters.destFile = file; parameters.audioFormat = edit.engine.getAudioFileFormatManager().getWavFormat();
+    parameters.bitDepth = 24; parameters.sampleRateForAudio = 48000; parameters.blockSizeForAudio = 128;
+    parameters.time = { tracktion::TimePosition::fromSeconds(0), tracktion::TimePosition::fromSeconds(2) };
+    parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit)); parameters.usePlugins = true; parameters.useMasterPlugins = true;
+    parameters.canRenderInMono = false;
+    te::Edit::ScopedRenderStatus rendering(edit, true);
+    te::Renderer::RenderTask task("MIDI playback", parameters, nullptr, nullptr);
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 10000;
+    while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain) {
+        require(task.errorMessage.isEmpty() && juce::Time::getMillisecondCounterHiRes() < deadline, "MIDI render failed or timed out");
+        juce::Thread::sleep(1);
+    }
+    require(task.errorMessage.isEmpty(), task.errorMessage.toStdString());
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
+    require(reader && reader->lengthInSamples == 96000, "MIDI render length differs");
+    juce::AudioBuffer<float> audio(2, 96000);
+    require(reader->read(&audio, 0, 96000, 0, true, true), "Cannot read MIDI render");
+    for (int channel = 0; channel < 2; ++channel) for (int sample = 0; sample < 96000; ++sample)
+        require(std::isfinite(audio.getSample(channel, sample)), "MIDI render contains a non-finite sample");
+    return audio;
+}
+
+class MidiWorkflow final : public juce::Timer {
+public:
+    explicit MidiWorkflow(std::function<void(bool, juce::String)> completion) : completion_(std::move(completion))
+    {
+        try { prepare(); startTimerHz(100); }
+        catch (const std::exception& error) { juce::MessageManager::callAsync([this, report = juce::String::fromUTF8(error.what())] { completion_(false, report); }); }
+    }
+    ~MidiWorkflow() override
+    {
+        stopTimer(); stopAudio(); recorder_.reset(); session_.reset(); engine_.reset(); folder_.deleteRecursively();
+    }
+private:
+    te::Edit& edit() { return dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime()).edit(); }
+    void stopAudio() { stopping_.store(true); if (audio_.joinable()) audio_.join(); }
+    void prepare()
+    {
+        require(folder_.createDirectory().wasOk(), "Cannot create MIDI test folder");
+        const auto descriptions = stored(plugins::scanPlugin(plugins::bundledSine()));
+        require(descriptions.size() == 1 && descriptions.front().isInstrument, "Bundled synth scan failed");
+        auto relocated = descriptions.front(); relocated.fileOrIdentifier = "/another-machine/Ayotbi Sine.vst3";
+        const auto identity = plugins::pluginIdentity(descriptions.front());
+        require(plugins::pluginIdentity(relocated) == identity, "Plugin identity depends on installation path");
+        const auto catalogue = folder_.getChildFile("plugins/catalogue.xml");
+        stored(plugins::saveCatalogue(catalogue, descriptions)); stored(plugins::saveCatalogue(catalogue, { relocated }));
+        const auto loaded = stored(plugins::loadCatalogue(catalogue));
+        require(loaded.size() == 1 && loaded.front().fileOrIdentifier == relocated.fileOrIdentifier, "Rescan did not replace the catalogue path atomically");
+        const auto invalid = folder_.getChildFile("invalid.xml"); require(invalid.replaceWithText("<broken"), "Cannot write invalid catalogue");
+        require(std::holds_alternative<storage::StoreError>(plugins::loadCatalogue(invalid)), "Malformed catalogue was silently accepted");
+        require(std::holds_alternative<storage::StoreError>(plugins::scanPlugin(folder_.getChildFile("missing.vst3"))), "Missing plugin was accepted");
+
+        engine_ = std::make_unique<te::Engine>(std::make_unique<Properties>(folder_.getChildFile("engine")), nullptr, std::make_unique<Behaviour>());
+        engine_->getPropertyStorage().setProperty(te::SettingID::hasEnabledMidiDefaultDevs, true);
+        engine_->getPluginManager().knownPluginList.addType(descriptions.front());
+        registry_.emplace(identity, descriptions.front());
+        auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
+        te::HostedAudioDeviceInterface::Parameters parameters;
+        parameters.sampleRate = 48000; parameters.blockSize = 256; parameters.inputChannels = 0; parameters.outputChannels = 2;
+        hosted.initialise(parameters); hosted.prepareToPlay(48000, 256);
+        require(engine_->getDeviceManager().deviceManager.getCurrentAudioDeviceType() == "Hosted Device", "MIDI test opened a physical audio driver");
+        project::Project project; project.id = "midi-workflow"; project.name = "MIDI Workflow";
+        project::Track track; track.kind = project::TrackKind::midi; track.name = "Sine"; track.pluginChain = { "instrument" };
+        project.tracks.emplace("midi", track); project.trackOrder = { "midi" };
+        project::Plugin plugin; plugin.identifier = identity; project.plugins.emplace("instrument", plugin);
+        project::Route route; route.sourceTrackId = "midi"; project.routes.emplace("output", route);
+        model_ = project;
+        session_ = std::make_unique<session::ProjectSession>(project, "midi-generation", [this](const project::ProjectSnapshot& source)
+            -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
+            return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, store_, registry_));
+        });
+        recorder_ = std::make_unique<engine::MidiRecording>(*engine_);
+        recorder_->onFinished = [this](engine::MidiRecordingResult result) { result_ = std::move(result); };
+        auto& devices = engine_->getDeviceManager(); devices.dispatchPendingMidiUpdates(); devices.dispatchPendingUpdates();
+        for (auto& input : devices.getMidiInDevices()) if (te::HostedAudioDeviceInterface::isHostedMidiInputDevice(*input)) inputId_ = input->getDeviceID();
+        require(inputId_.isNotEmpty(), "Hosted MIDI input missing");
+        require(recorder_->start(edit(), session_->editor().snapshot(), inputId_, "absent", true).failed(), "Missing MIDI track accepted");
+        startTake(true);
+        prepareNextAudio();
+    }
+    void startTake(bool record)
+    {
+        result_.reset(); stopped_ = false; injection_.store(-1); outputPeak_.store(0);
+        edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
+        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record);
+        require(started.wasOk(), started.getErrorMessage().toStdString());
+    }
+    void publishAndRender(const engine::MidiRecordingResult& result)
+    {
+        require(!result.error && result.commands.commands.size() == 2 && result.backups.size() == 1, "MIDI recording did not produce a pattern, clip and backup");
+        const auto applied = session_->execute({ "publish", "midi-generation", 0, result.commands });
+        require(applied.accepted, "MIDI publication failed");
+        const auto source = session_->editor().snapshot();
+        require(source.project->patterns.size() == 1 && source.project->midiClips.size() == 1, "MIDI publication differs");
+        const auto& notes = source.project->patterns.begin()->second.notes;
+        require(notes.size() == 1 && notes.begin()->second.pitch == 60 && notes.begin()->second.velocity == 83, "MIDI pitch or velocity changed");
+        const auto expectedLength = std::llround((30.0 * 256 + 231 - 37) / 48000 * 1920);
+        require(std::abs(notes.begin()->second.length.value - expectedLength) <= 1,
+            "MIDI sample offsets lost: expected ticks " + std::to_string(expectedLength) + ", got " + std::to_string(notes.begin()->second.length.value));
+        const auto baseline = render(edit(), folder_.getChildFile("recorded.wav"));
+        require(baseline.getMagnitude(0, 96000) > 0.01f && baseline.getMagnitude(72000, 24000) < 0.00001f, "Recorded MIDI did not play or release");
+        auto capture = stored(storage::captureProjectSnapshot(session_->editor(), dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime()).pluginSnapshots()));
+        stored(storage::saveProjectSnapshot(capture, source, store_, {}));
+        const auto saved = stored(store_.load());
+        require(saved.project.plugins.at("instrument").identifier == registry_.begin()->first && saved.project.plugins.at("instrument").stateHash.has_value(), "Portable synth state was not saved");
+        require(session_->execute({ "undo", "midi-generation", 1, project::Undo {} }).accepted && *session_->editor().snapshot().project == model_, "MIDI recording did not undo in one step");
+        const auto silence = render(edit(), folder_.getChildFile("undo.wav"));
+        require(silence.getMagnitude(0, 96000) < 0.00001f, "MIDI Undo did not remove audible notes");
+        stored(session_->open(saved.project, "reloaded"));
+        const auto restored = render(edit(), folder_.getChildFile("restored.wav"));
+        double difference = 0;
+        for (int channel = 0; channel < 2; ++channel) for (int sample = 0; sample < 96000; ++sample)
+            difference = std::max(difference, std::abs(static_cast<double>(baseline.getSample(channel, sample) - restored.getSample(channel, sample))));
+        require(difference < 0.00001, "Saved/reopened MIDI instrument output differs");
+        stored(session_->open(model_, "live-again"));
+    }
+    void timerCallback() override
+    {
+        try {
+            require(juce::Time::getMillisecondCounterHiRes() - began_ < 25000, "MIDI workflow exceeded deadline");
+            if (phase_ == 3) {
+                if (blocks_.load() - stoppedAt_ < 20) return;
+                require(lastPeak_.load() < 0.00001f, "Held MIDI note remained audible after disconnect/panic");
+                stopAudio(); stopTimer(); completion_(true, "Isolated synth scan, portable catalogue, sample-offset MIDI recording, velocity, Undo, saved-state playback, CC backup and disconnect panic passed"); return;
+            }
+            if (injection_.load() == -1 && edit().getTransport().isPlaying()) injection_.store(phase_);
+            if (!stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
+                stopped_ = true;
+                if (phase_ == 2) engine_->getDeviceManager().findMidiInputDeviceForID(inputId_)->setEnabled(false);
+                else recorder_->stop();
+            }
+            if (!result_) return;
+            auto result = std::move(*result_); result_.reset(); recorder_->detach();
+            require(outputPeak_.load() > 0.01f, "Live MIDI monitoring emitted silence");
+            if (phase_ == 0) {
+                stopAudio(); publishAndRender(result); phase_ = 1;
+                // Restart the same real-time driver after the offline/save checks.
+                stopping_.store(false); prepareNextAudio(); startTake(true);
+            } else if (phase_ == 1) {
+                require(result.error && result.error->code == "midi_events_unsupported" && result.commands.commands.empty() && result.backups.size() == 1, "Unsupported MIDI was silently discarded");
+                const auto& bytes = result.backups.front().bytes;
+                juce::MemoryInputStream input(bytes.data(), bytes.size(), false); juce::MidiFile file;
+                require(file.readFrom(input) && file.getNumTracks() == 1, "Full MIDI backup is unreadable");
+                bool sustain = false;
+                for (int index = 0; index < file.getTrack(0)->getNumEvents(); ++index) {
+                    const auto& message = file.getTrack(0)->getEventPointer(index)->message;
+                    sustain |= message.isController() && message.getControllerNumber() == 64 && message.getControllerValue() == 127;
+                }
+                require(sustain, "Full MIDI backup lost pedal events"); phase_ = 2; startTake(false);
+            } else {
+                require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
+                phase_ = 3; stoppedAt_ = blocks_.load();
+            }
+        } catch (const std::exception& failure) { stopTimer(); stopAudio(); completion_(false, juce::String::fromUTF8(failure.what())); }
+    }
+    void prepareNextAudio()
+    {
+        auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
+        audio_ = std::thread([this, &hosted] {
+            juce::AudioBuffer<float> audio(2, 256); juce::MidiBuffer midi;
+            auto next = std::chrono::steady_clock::now(); int frame = 0, observed = -1;
+            while (!stopping_.load()) {
+                const int injection = injection_.load(); if (injection != observed) { observed = injection; frame = 0; }
+                audio.clear(); midi.clear();
+                if (injection >= 0) {
+                    if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);
+                    if (frame == 40 && injection == 1) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 100);
+                    if (frame == 60 && injection != 2) midi.addEvent(juce::MidiMessage::noteOff(1, 60), 231);
+                }
+                hosted.processBlock(audio, midi); outputPeak_.store(std::max(outputPeak_.load(), audio.getMagnitude(0, 256)));
+                lastPeak_.store(audio.getMagnitude(0, 256)); frame_.store(++frame); observedInjection_.store(injection); blocks_.fetch_add(1);
+                next += std::chrono::microseconds(5333); std::this_thread::sleep_until(next);
+            }
+        });
+    }
+    std::function<void(bool, juce::String)> completion_;
+    juce::File folder_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-midi-" + juce::Uuid().toString());
+    storage::ProjectStore store_ { std::filesystem::u8path(folder_.getChildFile("song").getFullPathName().toStdString()) };
+    std::unique_ptr<te::Engine> engine_;
+    engine::PluginRegistry registry_;
+    std::unique_ptr<session::ProjectSession> session_;
+    std::unique_ptr<engine::MidiRecording> recorder_;
+    project::Project model_;
+    juce::String inputId_;
+    std::optional<engine::MidiRecordingResult> result_;
+    std::thread audio_;
+    std::atomic_bool stopping_ { false };
+    std::atomic<int> injection_ { -1 }, observedInjection_ { -1 }, frame_ { 0 }, blocks_ { 0 };
+    std::atomic<float> outputPeak_ { 0 }, lastPeak_ { 0 };
+    double began_ = juce::Time::getMillisecondCounterHiRes();
+    int phase_ = 0, stoppedAt_ = 0;
+    bool stopped_ = false;
+};
+}
+
+std::unique_ptr<juce::Timer> startMidiWorkflow(std::function<void(bool, juce::String)> completion) { return std::make_unique<MidiWorkflow>(std::move(completion)); }
+}

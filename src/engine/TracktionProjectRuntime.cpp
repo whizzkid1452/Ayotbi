@@ -21,12 +21,12 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     require(model::validateProject(project).empty(), "Invalid source model");
     require(project.tempoMap.size() == 1
         && project.timeSignatures.size() == 1 && project.timeSignatures[0].numerator == 4
-        && project.timeSignatures[0].denominator == 4 && project.midiClips.empty()
-        && project.patterns.empty() && project.automation.empty(), "This runtime stage supports audio tracks and constant 4/4 time only");
+        && project.timeSignatures[0].denominator == 4
+        && project.automation.empty(), "This runtime stage supports audio/MIDI tracks and constant 4/4 time only");
     const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
     checkGain(project.masterGainDb);
     for (const auto& [id, track] : project.tracks) {
-        (void)id; require(track.kind == model::TrackKind::audio, "Bus and MIDI runtime support belongs to the next implementation stages"); checkGain(track.gainDb);
+        (void)id; require(track.kind != model::TrackKind::bus, "Bus runtime support belongs to the routing stage"); checkGain(track.gainDb);
     }
     for (const auto& [id, route] : project.routes) {
         (void)id;
@@ -70,6 +70,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             auto* processor = external->getAudioPluginInstance();
             require(processor != nullptr && external->getLoadError().isEmpty(), "External plugin failed to initialise");
             external->state.setProperty("ayotbiId", juce::String(pluginId), nullptr);
+            external->state.setProperty("ayotbiPluginIdentifier", juce::String(plugin.identifier), nullptr);
             if (plugin.stateHash) {
                 const auto file = juce::File(store.contentPath(storage::ContentKind::pluginState, *plugin.stateHash).string());
                 juce::MemoryBlock pluginState;
@@ -111,6 +112,29 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setGainDB(static_cast<float>(clip.gainDb));
         target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
         target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
+    }
+    for (const auto& [id, clip] : project.midiClips) {
+        const auto& pattern = project.patterns.at(clip.patternId);
+        const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;
+        const double length = static_cast<double>(clip.length.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;
+        require(std::isfinite(start + length) && start + length <= 86400, "MIDI range exceeds the supported duration");
+        auto target = tracks.at(clip.trackId)->insertMIDIClip(juce::String(id),
+            { TimePosition::fromSeconds(start), TimePosition::fromSeconds(start + length) }, nullptr);
+        require(target != nullptr, "Cannot create engine MIDI clip");
+        target->state.setProperty("ayotbiId", juce::String(id), nullptr);
+        target->setUsesProxy(false);
+        target->getQuantisation().setProportion(0);
+        for (const auto& [noteId, note] : pattern.notes) {
+            const auto begin = std::max(note.position.value, clip.sourceOffset.value);
+            const auto end = std::min(note.position.value + note.length.value, clip.sourceOffset.value + clip.length.value);
+            if (begin >= end) continue;
+            auto* created = target->getSequence().addNote(note.pitch,
+                tracktion::BeatPosition::fromBeats(static_cast<double>(begin - clip.sourceOffset.value) / project.ticksPerQuarter),
+                tracktion::BeatDuration::fromBeats(static_cast<double>(end - begin) / project.ticksPerQuarter),
+                note.velocity, 0, nullptr);
+            require(created != nullptr, "Cannot create engine MIDI note");
+            created->state.setProperty("ayotbiId", juce::String(noteId), nullptr);
+        }
     }
     edit->getUndoManager().clearUndoHistory();
     return edit;

@@ -68,7 +68,8 @@ storage::StoreResult<storage::CapturedPluginState> TracktionPluginStateSource::c
 
     storage::CapturedPluginState result;
     result.format = format == "VST3" ? project::PluginFormat::vst3 : project::PluginFormat::audioUnit;
-    result.identifier = external->getIdentifierString().toStdString();
+    result.identifier = external->state.getProperty("ayotbiPluginIdentifier").toString().toStdString();
+    if (result.identifier.empty()) return storage::StoreError { "invalid_runtime_plugin_identity", "Runtime plugin has no model identity", {} };
     if (state.getSize() != 0) {
         const auto* bytes = static_cast<const char*>(state.getData());
         result.bytes.assign(bytes, bytes + state.getSize());

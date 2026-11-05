@@ -90,6 +90,12 @@ DesktopController::DesktopController(juce::File folder)
     engine_->getPropertyStorage().setProperty(te::SettingID::hasEnabledMidiDefaultDevs, true);
     recorder_ = std::make_unique<engine::AudioRecording>(*engine_, diagnostics_);
     recorder_->onFinished = [this](engine::AudioRecordingResult result) { finishInput(std::move(result)); };
+    midiRecorder_ = std::make_unique<engine::MidiRecording>(*engine_);
+    midiRecorder_->onFinished = [this](engine::MidiRecordingResult result) { finishMidiInput(std::move(result)); };
+    catalogueFile_ = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Ayotbi/plugins/catalogue.xml");
+    const auto catalogue = plugins::loadCatalogue(catalogueFile_);
+    if (const auto* error = std::get_if<storage::StoreError>(&catalogue)) status_ = error->message;
+    else registerPlugins(std::get<std::vector<juce::PluginDescription>>(catalogue));
     session_ = std::make_unique<session::ProjectSession>(newProject(), newId(), [this](const model::ProjectSnapshot& snapshot)
         -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
         try {
@@ -103,6 +109,7 @@ DesktopController::~DesktopController()
     cancelled_->store(true);
     completion_->owner = nullptr;
     io_.removeAllJobs(true, -1);
+    midiRecorder_.reset();
     recorder_.reset();
     session_.reset();
     engine_.reset();
@@ -124,8 +131,8 @@ bool DesktopController::audioDeviceOpen() const { return engine_->getDeviceManag
 double DesktopController::positionSeconds() const { return runtime().edit().getTransport().getPosition().inSeconds(); }
 bool DesktopController::canUndo() const { return session_->editor().canUndo(); }
 bool DesktopController::canRedo() const { return session_->editor().canRedo(); }
-bool DesktopController::inputActive() const { return recorder_->active() || recordingSource_.has_value(); }
-bool DesktopController::recording() const { return recorder_->recording(); }
+bool DesktopController::inputActive() const { return recorder_->active() || midiRecorder_->active() || recordingSource_.has_value(); }
+bool DesktopController::recording() const { return recorder_->recording() || midiRecorder_->recording(); }
 void DesktopController::changed(juce::String status) { status_ = std::move(status); if (onChange) onChange(); }
 
 bool DesktopController::execute(model::EditAction action)
@@ -264,6 +271,7 @@ void DesktopController::open(const juce::File& folder)
 {
     if (busy_) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return; }
+    if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
     if (dirty() && snapshot().revision != 0) { changed(juce::String::fromUTF8("현재 프로젝트를 먼저 저장한 뒤 열어주세요.")); return; }
     busy_ = true;
     changed(juce::String::fromUTF8("프로젝트 읽는 중…"));
@@ -297,21 +305,27 @@ void DesktopController::playPause()
 {
     if (inputActive()) { stopInput(); return; }
     if (playing()) { stop(); return; }
+    if (!ensureAudioOutput()) return;
+    runtime().edit().getTransport().play(false);
+    changed(juce::String::fromUTF8("재생 중"));
+}
+
+bool DesktopController::ensureAudioOutput()
+{
     if (!devicesReady_) {
         auto& devices = engine_->getDeviceManager();
         devices.initialise(0, 2);
         auto& manager = devices.deviceManager;
         auto setup = manager.getAudioDeviceSetup();
         setup.inputDeviceName = {}; setup.inputChannels.clear(); setup.useDefaultInputChannels = false;
-        if (const auto error = manager.setAudioDeviceSetup(setup, false); error.isNotEmpty()) { changed(error); return; }
+        if (const auto error = manager.setAudioDeviceSetup(setup, false); error.isNotEmpty()) { changed(error); return false; }
         if (!manager.getCurrentAudioDevice() || manager.getCurrentAudioDevice()->getActiveOutputChannels().isZero()) {
-            changed(juce::String::fromUTF8("오디오 출력 장치를 열 수 없습니다.")); return;
+            changed(juce::String::fromUTF8("오디오 출력 장치를 열 수 없습니다.")); return false;
         }
         devices.dispatchPendingUpdates();
         devicesReady_ = true;
     }
-    runtime().edit().getTransport().play(false);
-    changed(juce::String::fromUTF8("재생 중"));
+    return true;
 }
 
 void DesktopController::stop() { if (inputActive()) { stopInput(); return; } runtime().stop(); changed(juce::String::fromUTF8("정지됨")); }
@@ -414,7 +428,7 @@ juce::String DesktopController::closeInputDevice()
     return error;
 }
 
-void DesktopController::stopInput() { recorder_->stop(); changed(juce::String::fromUTF8("입력 정지·녹음 파일 완료 중…")); }
+void DesktopController::stopInput() { if (midiRecorder_->active()) midiRecorder_->stop(); else recorder_->stop(); changed(juce::String::fromUTF8("입력 정지·녹음 파일 완료 중…")); }
 
 void DesktopController::finishInput(engine::AudioRecordingResult recording)
 {

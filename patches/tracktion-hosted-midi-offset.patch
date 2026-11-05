@@ -1,0 +1,27 @@
+diff --git a/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp b/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp
+--- a/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp
++++ b/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp
+@@ -187,12 +187,16 @@
+-
++
+     void processBlock (juce::MidiBuffer& midi)
+     {
+-        // Process the messages via the base class to update the keyboard state
+-        for (auto mm : midi)
+-            MidiInputDevice::handleIncomingMidiMessage (nullptr, mm.getMessage());
+-
+-        // Pending messages will then be filled with the messages to process
++        // Keep host-provided sample positions; routing through the external
++        // callback would enqueue every event at sample zero.
+         const juce::ScopedLock sl (pendingMidiMessagesMutex);
++        pendingMidiMessages.addEvents (midi, 0, -1, 0);
++
++        {
++            const juce::ScopedValueSetter<bool> received (eventReceivedFromDevice, true, false);
++            for (auto mm : midi)
++                keyboardState.processNextMidiEvent (mm.getMessage());
++        }
+-
++
+         for (auto instance : instances)
+             if (auto hostedInstance = dynamic_cast<HostedMidiInputDeviceInstance*> (instance))

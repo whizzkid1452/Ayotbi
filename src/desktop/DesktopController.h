@@ -4,12 +4,15 @@
 #include "engine/TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
 #include "engine/AudioRecording.h"
+#include "engine/MidiRecording.h"
+#include "plugins/PluginCatalogue.h"
 
 #include <atomic>
 
 namespace ayotbi::desktop {
 
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
+struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
 
 class DesktopController {
 public:
@@ -42,6 +45,17 @@ public:
     void addAudioTrack();
     void startInput(engine::AudioDeviceConfiguration, project::Id target, bool record, bool monitor);
     void stopInput();
+    void addMidiTrack();
+    [[nodiscard]] std::vector<juce::PluginDescription> instruments() const;
+    void scanInstrument(const juce::File&, const project::Id& autoConnect = {});
+    void connectInstrument(const project::Id& track, const std::string& identity);
+    [[nodiscard]] std::vector<MidiDeviceChoice> midiDeviceChoices() const;
+    void prepareKeyboard();
+    [[nodiscard]] bool midiInputActive() const { return midiRecorder_->active(); }
+    void sendKeyboardNote(int pitch, float velocity, bool on);
+    void startMidiInput(const juce::String& input, const project::Id& target, bool record);
+    void exportMidiBackups(const juce::File& folder);
+    [[nodiscard]] bool hasPendingMidiBackup() const { return !midiBackups_.empty(); }
     std::function<void()> onChange;
 
 private:
@@ -53,6 +67,9 @@ private:
     void startPermittedInput(const engine::AudioDeviceConfiguration&, const project::Id&, bool record, bool monitor);
     void finishInput(engine::AudioRecordingResult);
     juce::String closeInputDevice();
+    bool ensureAudioOutput();
+    void registerPlugins(const std::vector<juce::PluginDescription>&);
+    void finishMidiInput(engine::MidiRecordingResult);
     [[nodiscard]] engine::TracktionProjectRuntime& runtime() const;
 
     juce::File folder_;
@@ -60,12 +77,16 @@ private:
     engine::RecordingDiagnostics diagnostics_;
     std::unique_ptr<tracktion::engine::Engine> engine_;
     std::unique_ptr<engine::AudioRecording> recorder_;
+    std::unique_ptr<engine::MidiRecording> midiRecorder_;
     engine::PluginRegistry plugins_;
     std::unique_ptr<session::ProjectSession> session_;
     std::optional<storage::SavedProjectSnapshot> saved_;
     std::optional<std::string> documentHash_;
     std::optional<project::ProjectSnapshot> recordingSource_;
     juce::File recordingFolder_;
+    juce::File catalogueFile_;
+    juce::String keyboardId_;
+    std::vector<engine::MidiBackup> midiBackups_;
     bool busy_ = false;
     bool devicesReady_ = false;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");

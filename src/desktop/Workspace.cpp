@@ -1,5 +1,6 @@
 #include "Workspace.h"
 #include "AudioInputPanel.h"
+#include "MidiInputPanel.h"
 
 #include <cmath>
 
@@ -11,6 +12,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     setWantsKeyboardFocus(true);
     import_.setButtonText(juce::String::fromUTF8("오디오 가져오기"));
     addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };
+    addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff29343f));
@@ -102,7 +104,7 @@ void Workspace::paint(juce::Graphics& g)
     g.drawText(juce::String(controller_.snapshot().project->name) + (controller_.dirty() ? juce::String::fromUTF8("  •") : ""), 158, 17, 370, 34, juce::Justification::centredLeft);
     g.setColour(juce::Colour(0xff8797a9)); g.setFont(juce::FontOptions(11.0f));
     g.drawText(juce::String(controller_.snapshot().project->tempoMap.front().bpm, 1) + " BPM   /   4:4   /   "
-        + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz", 548, 20, 270, 28, juce::Justification::centredLeft);
+        + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz", 548, 20, 230, 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("축소"), getWidth() - 212, 78, 35, 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("확대"), getWidth() - 49, 78, 35, 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("프로젝트 폴더: ") + controller_.folder().getFullPathName(), 24, getHeight() - 58, getWidth() - 48, 20, juce::Justification::centredLeft);
@@ -112,9 +114,10 @@ void Workspace::resized()
 {
     open_.setBounds(24, 76, 64, 32); save_.setBounds(94, 76, 64, 32); import_.setBounds(172, 76, 132, 32);
     undo_.setBounds(328, 76, 88, 32); redo_.setBounds(422, 76, 88, 32);
-    play_.setBounds(536, 76, 72, 32); stop_.setBounds(614, 76, 88, 32); demo_.setBounds(716, 76, 100, 32);
+    play_.setBounds(536, 76, 72, 32); stop_.setBounds(614, 76, 88, 32); demo_.setBounds(716, 76, 82, 32);
     position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
     input_.setBounds(getWidth() - 300, 20, 106, 30);
+    midi_.setBounds(804, 76, 82, 32);
     viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
     const int inspectorY = getHeight() - 130;
     clipSelector_.setBounds(20, inspectorY - 8, 288, 27); clipInfo_.setBounds(18, inspectorY + 20, 300, 24);

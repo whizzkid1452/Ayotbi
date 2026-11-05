@@ -13,7 +13,7 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
-    [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && (!controller_.dirty() || controller_.snapshot().revision == 0); }
+    [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && (!controller_.dirty() || controller_.snapshot().revision == 0); }
     void save() { controller_.save(); }
 
 private:
@@ -40,7 +40,8 @@ private:
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
-    std::unique_ptr<juce::DialogWindow> inputWindow_;
+    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_;
+    juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") };
 };
 
 }

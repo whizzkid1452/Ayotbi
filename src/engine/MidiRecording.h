@@ -1,0 +1,49 @@
+#pragma once
+
+#include "TracktionProjectRuntime.h"
+#include "project/AudioClipEdit.h"
+
+namespace ayotbi::engine {
+
+struct MidiBackup { std::string id; std::vector<char> bytes; };
+struct MidiRecordingResult {
+    project::Apply commands;
+    std::vector<MidiBackup> backups;
+    std::optional<storage::StoreError> error;
+    bool interrupted = false;
+};
+
+class MidiRecording final : private tracktion::engine::TransportControl::Listener, private juce::Timer {
+public:
+    explicit MidiRecording(tracktion::engine::Engine&);
+    ~MidiRecording() override;
+    [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const project::ProjectSnapshot&,
+        const juce::String& inputId, const project::Id& trackId, bool record);
+    void stop();
+    void detach();
+    [[nodiscard]] bool active() const { return edit_ != nullptr; }
+    [[nodiscard]] bool recording() const { return record_; }
+    std::function<void(MidiRecordingResult)> onFinished;
+
+private:
+    void recordingAboutToStart(tracktion::engine::InputDeviceInstance&, tracktion::engine::EditItemID) override;
+    void recordingFinished(tracktion::engine::InputDeviceInstance&, tracktion::engine::EditItemID,
+        const juce::ReferenceCountedArray<tracktion::engine::Clip>&) override;
+    void timerCallback() override;
+    void panic();
+    tracktion::engine::Engine& engine_;
+    tracktion::engine::Edit* edit_ = nullptr;
+    std::shared_ptr<tracktion::engine::MidiInputDevice> input_;
+    project::ProjectSnapshot source_;
+    project::Id target_;
+    tracktion::engine::EditItemID targetItem_;
+    bool record_ = false, captureStarted_ = false, stopRequested_ = false;
+    double startedMs_ = 0;
+    std::optional<MidiRecordingResult> pending_;
+    std::vector<tracktion::engine::Clip::Ptr> captured_;
+    struct PendingStart {};
+    std::shared_ptr<PendingStart> start_;
+    JUCE_DECLARE_WEAK_REFERENCEABLE(MidiRecording)
+};
+
+}

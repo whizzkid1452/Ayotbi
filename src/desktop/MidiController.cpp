@@ -51,7 +51,7 @@ void DesktopController::addMidiTrack()
 
 void DesktopController::scanInstrument(const juce::File& file, const project::Id& autoConnect)
 {
-    if (busy_ || inputActive()) return;
+    if (busy() || inputActive()) return;
     if (!file.exists()) { changed(juce::String::fromUTF8("악기 파일을 찾지 못했습니다. 기본 악기 빌드 또는 설치 상태를 확인하세요.")); return; }
     busy_ = true; changed(juce::String::fromUTF8("별도 프로세스에서 악기를 검사하는 중…"));
     const auto generation = snapshot().generation;
@@ -78,7 +78,7 @@ void DesktopController::scanInstrument(const juce::File& file, const project::Id
 
 void DesktopController::connectInstrument(const project::Id& trackId, const std::string& identity)
 {
-    if (busy_ || inputActive()) return;
+    if (busy() || inputActive()) return;
     const auto source = snapshot();
     const auto track = source.project->tracks.find(trackId);
     const auto description = plugins_.find(identity);
@@ -107,7 +107,7 @@ std::vector<MidiDeviceChoice> DesktopController::midiDeviceChoices() const
 
 void DesktopController::prepareKeyboard()
 {
-    if (busy_ || inputActive() || keyboardId_.isNotEmpty()) return;
+    if (busy() || inputActive() || keyboardId_.isNotEmpty()) return;
     auto& devices = engine_->getDeviceManager();
     devices.dispatchPendingMidiUpdates();
     for (const auto& device : devices.getMidiInDevices())
@@ -132,7 +132,7 @@ void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on)
 
 void DesktopController::startMidiInput(const juce::String& input, const project::Id& target, bool record)
 {
-    if (busy_ || inputActive()) return;
+    if (busy() || inputActive()) return;
     const auto source = snapshot();
     const auto track = source.project->tracks.find(target);
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || track->second.pluginChain.empty()) {
@@ -167,7 +167,7 @@ void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 
 void DesktopController::exportMidiBackups(const juce::File& folder)
 {
-    if (busy_ || midiBackups_.empty()) return;
+    if (busy() || midiBackups_.empty()) return;
     busy_ = true;
     const auto report = status_;
     const auto backups = midiBackups_;

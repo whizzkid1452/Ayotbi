@@ -8,6 +8,7 @@
 #include "engine/AudioRecording.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
+#include "engine/AutomationRuntime.h"
 
 #include <atomic>
 
@@ -24,7 +25,7 @@ public:
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
-    [[nodiscard]] bool busy() const { return busy_ || playbackRequest_.has_value(); }
+    [[nodiscard]] bool busy() const { return busy_ || playbackRequest_.has_value() || automationRecording(); }
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] bool playing() const;
     [[nodiscard]] bool audioDeviceOpen() const;
@@ -44,6 +45,13 @@ public:
     bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editRouting(const project::RoutingEdit&, const project::ProjectSnapshot& expected);
+    bool editAutomation(const project::AutomationEdit&, const project::ProjectSnapshot& expected);
+    bool startAutomationRecording(const project::AutomationAddress&, double initialValue);
+    bool recordAutomationValue(double);
+    bool finishAutomationRecording();
+    void cancelAutomationRecording();
+    [[nodiscard]] bool automationRecording() const { return automationTake_ != nullptr; }
+    [[nodiscard]] bool automationWriting() const { return automationTake_ && automationTake_->write != nullptr; }
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
@@ -67,6 +75,12 @@ public:
     std::function<void()> onChange;
 
 private:
+    struct AutomationRecordingState {
+        project::ProjectSnapshot source;
+        project::AutomationTake take;
+        std::unique_ptr<engine::AutomationWrite> write;
+        double lastValue = 0;
+    };
     struct Completion { DesktopController* owner; };
     static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
     void changed(juce::String status);
@@ -98,6 +112,7 @@ private:
     bool busy_ = false;
     bool devicesReady_ = false;
     std::optional<project::Id> playbackRequest_;
+    std::unique_ptr<AutomationRecordingState> automationTake_;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");
     std::shared_ptr<Completion> completion_;
     std::shared_ptr<std::atomic_bool> cancelled_ = std::make_shared<std::atomic_bool>(false);

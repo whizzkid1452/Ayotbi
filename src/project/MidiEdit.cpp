@@ -12,9 +12,7 @@ MidiEditResult failure(const Id& id, const char* code, const char* message)
 }
 bool freshId(const Project& project, const Id& id)
 {
-    if (id.empty() || id.size() > 128 || !std::all_of(id.begin(), id.end(), [](unsigned char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-    })) return false;
+    if (!isObjectId(id)) return false;
     if (id == project.id || project.tracks.contains(id) || project.audioClips.contains(id) || project.patterns.contains(id)
         || project.midiClips.contains(id) || project.plugins.contains(id) || project.routes.contains(id) || project.automation.contains(id)) return false;
     for (const auto& point : project.tempoMap) if (point.id == id) return false;

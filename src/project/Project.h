@@ -160,6 +160,7 @@ using ProjectReadResult = std::variant<Project, ValidationIssues>;
 using ProjectWriteResult = std::variant<std::string, ValidationIssues>;
 
 [[nodiscard]] ValidationIssues validateProject(const Project&);
+[[nodiscard]] bool isObjectId(std::string_view);
 [[nodiscard]] ProjectReadResult readProjectJson(std::string_view);
 [[nodiscard]] ProjectWriteResult writeProjectJson(const Project&);
 

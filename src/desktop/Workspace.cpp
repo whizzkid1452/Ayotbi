@@ -78,10 +78,11 @@ Workspace::~Workspace() { stopTimer(); controller_.onChange = {}; viewport_.setV
 void Workspace::refresh()
 {
     const bool inputActive = controller_.inputActive();
+    const bool editingLocked = inputActive || controller_.automationRecording();
     const bool available = !controller_.busy() && !inputActive;
     import_.setEnabled(available); open_.setEnabled(available); save_.setEnabled(available);
-    undo_.setEnabled(controller_.canUndo() && !inputActive); redo_.setEnabled(controller_.canRedo() && !inputActive);
-    timeline_.setEnabled(!inputActive);
+    undo_.setEnabled(controller_.canUndo() && !editingLocked); redo_.setEnabled(controller_.canRedo() && !editingLocked);
+    timeline_.setEnabled(!editingLocked);
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
     demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
     status_.setText(controller_.status(), juce::dontSendNotification);
@@ -146,8 +147,9 @@ void Workspace::refreshClipInspector()
     }
     const auto selected = snapshot.project->audioClips.find(timeline_.selectedClip());
     const bool enabled = selected != snapshot.project->audioClips.end();
-    for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(enabled && !controller_.inputActive());
-    fadeIn_.setEnabled(enabled && !controller_.inputActive()); fadeOut_.setEnabled(enabled && !controller_.inputActive());
+    const bool available = enabled && !controller_.inputActive() && !controller_.automationRecording();
+    for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(available);
+    fadeIn_.setEnabled(available); fadeOut_.setEnabled(available);
     if (!enabled) {
         clipInfo_.setText(juce::String::fromUTF8("본문: 이동 · 양끝: 트림 · S: 분할"), juce::dontSendNotification);
         shownClip_.reset(); shownId_.clear(); return;

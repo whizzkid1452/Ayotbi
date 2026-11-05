@@ -2,6 +2,7 @@
 #include "desktop/DesktopController.h"
 #include "desktop/Timeline.h"
 #include "desktop/PianoRoll.h"
+#include "desktop/AutomationCurveView.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -46,6 +47,7 @@ private:
                     verifyMidiGestures();
                     verifyMixerControls();
                     verifyRoutingControls();
+                    verifyAutomationControls();
                     const auto audio = controller_.audioFile(current.project->assets.begin()->first);
                     storage::ProjectStore other(folder_.getChildFile("cancelled").getFullPathName().toStdString());
                     const auto cancelled = importAudio(audio, folder_.getChildFile("scratch"), other, [] { return true; });
@@ -104,6 +106,38 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyAutomationControls()
+    {
+        const auto original = controller_.snapshot(); const auto track = original.project->trackOrder.front();
+        require(!controller_.startAutomationRecording({ project::AutomationTarget::trackPan, track, {} }, 0), "Automation recording started without playback");
+        require(controller_.editAutomation(project::CreateAutomationLane { "gesture-auto", { project::AutomationTarget::trackPan, track, {} } }, original), "Automation lane creation failed");
+        require(controller_.editAutomation(project::PutAutomationPoint { "gesture-auto", "gesture-point", { { 960 }, 0.5 }, project::PutMode::create }, controller_.snapshot()), "Automation point creation failed");
+        const auto baseline = controller_.snapshot(); AutomationCurveView view(controller_); view.setLane("gesture-auto");
+        const auto event = [&](float x, float y) {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, y }, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                &view, &view, juce::Time::getCurrentTime(), { x, y }, juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto centre = view.pointBounds("gesture-point").getCentre(); view.mouseDown(event(centre.x, centre.y));
+        for (int step = 1; step <= 10; ++step) view.mouseDrag(event(centre.x + 11.5f * static_cast<float>(step), centre.y + 4.8f * static_cast<float>(step)));
+        require(controller_.snapshot().revision == baseline.revision, "Automation drag preview changed model"); view.mouseUp(event(centre.x + 115, centre.y + 48));
+        const auto moved = controller_.snapshot(); const auto point = moved.project->automation.at("gesture-auto").points.at("gesture-point");
+        require(moved.revision == baseline.revision + 1 && point.position.value == 2880 && std::abs(point.value) < 0.00001, "Automation drag did not publish one edit with correct units");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *baseline.project, "Automation drag Undo lost ID"); view.synchronize();
+        view.mouseDown(event(centre.x, centre.y)); view.mouseDrag(event(centre.x + 115, centre.y + 48));
+        require(view.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Automation Esc did not cancel preview"); view.mouseUp(event(centre.x + 115, centre.y + 48));
+        require(*controller_.snapshot().project == *baseline.project, "Automation Esc changed model");
+        view.mouseDown(event(centre.x, centre.y)); view.mouseDrag(event(centre.x + 115, centre.y + 48));
+        require(controller_.editMixer(track, { -3, 0, false, false }, controller_.snapshot()), "External edit during automation gesture failed");
+        const auto concurrent = controller_.snapshot(); view.mouseUp(event(centre.x + 115, centre.y + 48));
+        require(controller_.snapshot().project == concurrent.project, "Stale automation gesture overwrote a concurrent edit");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *baseline.project, "Concurrent edit Undo differs"); view.synchronize();
+        view.selectPoint("gesture-point"); require(view.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)), "Automation Delete not handled");
+        require(controller_.snapshot().project->automation.at("gesture-auto").points.empty(), "Automation Delete did not remove selected point");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *baseline.project, "Automation point delete Undo differs"); view.synchronize();
+        view.mouseDoubleClick(event(292, 170)); require(controller_.snapshot().project->automation.at("gesture-auto").points.size() == 2, "Automation double click did not create point");
+        require(controller_.execute(project::Undo {}) && controller_.execute(project::Undo {}) && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project, "Automation controller did not restore initial state");
     }
 
     void verifyRoutingControls()

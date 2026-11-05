@@ -107,6 +107,7 @@ DesktopController::DesktopController(juce::File folder)
 
 DesktopController::~DesktopController()
 {
+    automationTake_.reset();
     cancelled_->store(true);
     completion_->owner = nullptr;
     io_.removeAllJobs(true, -1);
@@ -126,7 +127,7 @@ void DesktopController::post(std::weak_ptr<Completion> target, std::function<voi
 model::ProjectSnapshot DesktopController::snapshot() const { return session_->editor().snapshot(); }
 engine::TracktionProjectRuntime& DesktopController::runtime() const { return dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime()); }
 juce::File DesktopController::audioFile(const std::string& hash) const { return juce::File(store_->contentPath(storage::ContentKind::audio, hash).string()); }
-bool DesktopController::dirty() const { return !saved_ || !saved_->matches(snapshot()); }
+bool DesktopController::dirty() const { return automationRecording() || !saved_ || !saved_->matches(snapshot()); }
 bool DesktopController::playing() const { return runtime().edit().getTransport().isPlaying(); }
 bool DesktopController::audioDeviceOpen() const { return engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() != nullptr; }
 double DesktopController::positionSeconds() const { return runtime().edit().getTransport().getPosition().inSeconds(); }
@@ -138,6 +139,7 @@ void DesktopController::changed(juce::String status) { status_ = std::move(statu
 
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
+    if (automationRecording()) { changed(juce::String::fromUTF8("오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요.")); return false; }
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return false; }
     const auto current = snapshot();
     const auto position = positionSeconds();
@@ -206,7 +208,7 @@ void DesktopController::recoverRecording(const juce::File& file)
 
 void DesktopController::startAudioImport(const juce::File& file, bool recover)
 {
-    if (busy_) return;
+    if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return; }
     busy_ = true;
     changed(recover ? juce::String::fromUTF8("중단된 녹음 복구 중…") : juce::String::fromUTF8("오디오 변환·저장 중…"));
@@ -228,7 +230,7 @@ void DesktopController::startAudioImport(const juce::File& file, bool recover)
 
 void DesktopController::createDemo()
 {
-    if (busy_ || !snapshot().project->tracks.empty()) return;
+    if (busy() || !snapshot().project->tracks.empty()) return;
     busy_ = true;
     changed(juce::String::fromUTF8("데모 오디오 생성 중…"));
     const auto store = store_;
@@ -248,7 +250,7 @@ void DesktopController::createDemo()
 
 void DesktopController::save()
 {
-    if (busy_) return;
+    if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지한 뒤 저장해주세요.")); return; }
     stop();
     auto captured = storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
@@ -274,7 +276,7 @@ void DesktopController::save()
 
 void DesktopController::open(const juce::File& folder)
 {
-    if (busy_) return;
+    if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return; }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
     if (dirty() && snapshot().revision != 0) { changed(juce::String::fromUTF8("현재 프로젝트를 먼저 저장한 뒤 열어주세요.")); return; }
@@ -308,6 +310,7 @@ void DesktopController::open(const juce::File& folder)
 
 void DesktopController::playPause()
 {
+    if (automationRecording()) { finishAutomationRecording(); return; }
     if (playbackRequest_) { stop(); return; }
     if (inputActive()) { stopInput(); return; }
     if (playing()) { stop(); return; }
@@ -353,10 +356,16 @@ bool DesktopController::ensureAudioOutput()
     return true;
 }
 
-void DesktopController::stop() { playbackRequest_.reset(); if (inputActive()) { stopInput(); return; } runtime().stop(); changed(juce::String::fromUTF8("정지됨")); }
+void DesktopController::stop()
+{
+    playbackRequest_.reset();
+    if (automationRecording()) { finishAutomationRecording(); return; }
+    if (inputActive()) { stopInput(); return; }
+    runtime().stop(); changed(juce::String::fromUTF8("정지됨"));
+}
 void DesktopController::seek(double seconds)
 {
-    if (!inputActive() && std::isfinite(seconds)) runtime().edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(juce::jlimit(0.0, 86400.0, seconds)));
+    if (!automationRecording() && !inputActive() && std::isfinite(seconds)) runtime().edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(juce::jlimit(0.0, 86400.0, seconds)));
 }
 
 std::vector<AudioDeviceChoices> DesktopController::audioDeviceChoices() const
@@ -383,7 +392,7 @@ void DesktopController::addAudioTrack()
 
 void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, model::Id target, bool record, bool monitor)
 {
-    if (busy_ || inputActive()) return;
+    if (busy() || inputActive()) return;
     if (const auto valid = engine::validateAudioDeviceConfiguration(configuration); valid.failed()) { changed(valid.getErrorMessage()); return; }
     const auto current = snapshot();
     const auto found = current.project->tracks.find(target);

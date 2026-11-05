@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -67,9 +67,10 @@ if(AYOTBI_BUILD_DESKTOP)
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
         src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp
+        src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
-        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
+        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
         src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -127,7 +128,7 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/LevelTap.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
@@ -135,7 +136,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -164,6 +165,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-automation-edit-tests tests/AutomationEditTests.cpp)
+    target_link_libraries(ayotbi-automation-edit-tests PRIVATE ayotbi_project)
+    add_test(NAME automation-edit COMMAND ayotbi-automation-edit-tests)
+    set_tests_properties(automation-edit PROPERTIES TIMEOUT 10)
     add_executable(ayotbi-routing-edit-tests tests/RoutingEditTests.cpp)
     target_link_libraries(ayotbi-routing-edit-tests PRIVATE ayotbi_project)
     add_test(NAME routing-edit COMMAND ayotbi-routing-edit-tests)
@@ -228,6 +233,8 @@ if(BUILD_TESTING)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
         get_target_property(AYOTBI_TEST_GAIN_BUNDLE AyotbiTestGain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        add_test(NAME automation-workflow COMMAND Ayotbi --automation-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
+        set_tests_properties(automation-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME engine-model-probe
             COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiEngineProbe>"
                 "-DPLUGIN=${AYOTBI_TEST_GAIN_BUNDLE}"

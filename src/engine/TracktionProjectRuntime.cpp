@@ -1,4 +1,5 @@
 #include "TracktionProjectRuntime.h"
+#include "AutomationRuntime.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -21,8 +22,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     require(model::validateProject(project).empty(), "Invalid source model");
     require(project.tempoMap.size() == 1
         && project.timeSignatures.size() == 1 && project.timeSignatures[0].numerator == 4
-        && project.timeSignatures[0].denominator == 4
-        && project.automation.empty(), "This runtime stage supports audio/MIDI tracks and constant 4/4 time only");
+        && project.timeSignatures[0].denominator == 4, "This runtime stage supports constant 4/4 time only");
     const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
     checkGain(project.masterGainDb);
     for (const auto& [id, track] : project.tracks) {
@@ -136,6 +136,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         }
     }
     configureRouting(*edit, project);
+    configureAutomation(*edit, project);
     edit->dispatchPendingUpdatesSynchronously();
     edit->getUndoManager().clearUndoHistory();
     return edit;

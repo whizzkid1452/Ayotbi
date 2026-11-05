@@ -1,5 +1,6 @@
 #include "MixerPanel.h"
 #include "RoutingPanel.h"
+#include "AutomationPanel.h"
 #include <cmath>
 
 namespace ayotbi::desktop {
@@ -117,8 +118,9 @@ public:
     explicit MixerPanel(DesktopController& controller) : controller_(controller)
     {
         setSize(1000, 622); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(false, true);
-        for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_ }) addAndMakeVisible(button);
+        for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_, &automation_ }) addAndMakeVisible(button);
         routing_.onClick = [this] { routingWindow_ = createRoutingWindow(controller_); };
+        automation_.onClick = [this] { automationWindow_ = createAutomationWindow(controller_); };
         undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); };
         redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
         play_.onClick = [this] { controller_.playPause(); }; reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
@@ -135,7 +137,7 @@ public:
     }
     void resized() override
     {
-        routing_.setBounds(252, 16, 160, 30); reset_.setBounds(428, 16, 144, 30); undo_.setBounds(584, 16, 112, 30); redo_.setBounds(708, 16, 112, 30); play_.setBounds(832, 16, 144, 30);
+        automation_.setBounds(104, 16, 136, 30); routing_.setBounds(252, 16, 160, 30); reset_.setBounds(428, 16, 144, 30); undo_.setBounds(584, 16, 112, 30); redo_.setBounds(708, 16, 112, 30); play_.setBounds(832, 16, 144, 30);
         viewport_.setBounds(16, 96, 968, 498); status_.setBounds(20, 594, 956, 24);
     }
 private:
@@ -155,7 +157,7 @@ private:
         refreshChannels(); const auto source = controller_.snapshot();
         const auto now = juce::Time::getMillisecondCounterHiRes(); const auto elapsed = juce::jlimit(0.0, 1.0, (now - lastPoll_) / 1000); lastPoll_ = now;
         for (auto& strip : channels_) { strip->sync(source); strip->poll(elapsed); }
-        undo_.setEnabled(!controller_.inputActive() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && controller_.canRedo());
+        undo_.setEnabled(!controller_.inputActive() && !controller_.automationRecording() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && !controller_.automationRecording() && controller_.canRedo());
         play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
         status_.setText(controller_.status(), juce::dontSendNotification);
     }
@@ -166,7 +168,9 @@ private:
     std::vector<project::Id> ids_;
     project::Id generation_;
     std::unique_ptr<juce::DialogWindow> routingWindow_;
+    std::unique_ptr<juce::DialogWindow> automationWindow_;
     juce::TextButton routing_ { juce::String::fromUTF8("버스·라우팅") };
+    juce::TextButton automation_ { juce::String::fromUTF8("오토메이션") };
     juce::TextButton reset_ { juce::String::fromUTF8("피크 표시 지우기") }, undo_ { juce::String::fromUTF8("실행 취소") },
         redo_ { juce::String::fromUTF8("다시 실행") }, play_ { juce::String::fromUTF8("재생") };
     juce::Label status_;

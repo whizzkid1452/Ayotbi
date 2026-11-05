@@ -7,11 +7,12 @@ public:
                                                 .withOutput("Output", juce::AudioChannelSet::stereo(), true))
     {
         addParameter(gain = new juce::AudioParameterFloat(juce::ParameterID { "gain", 1 }, "Gain", 0.0f, 1.0f, 0.5f));
+        addParameter(trim = new juce::AudioParameterFloat(juce::ParameterID { "automation-trim", 1 }, "Automation trim", 0.0f, 1.0f, 1.0f));
     }
     const juce::String getName() const override { return "Ayotbi Test Gain"; }
     void prepareToPlay(double, int) override {}
     void releaseResources() override {}
-    void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override { buffer.applyGain(gain->get()); }
+    void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override { buffer.applyGain(gain->get() * trim->get()); }
     bool isBusesLayoutSupported(const BusesLayout& layout) const override
     {
         return layout.getMainInputChannelSet() == layout.getMainOutputChannelSet()
@@ -31,15 +32,18 @@ public:
     void getStateInformation(juce::MemoryBlock& state) override
     {
         state.reset();
-        juce::MemoryOutputStream(state, false).writeFloat(gain->get());
+        juce::MemoryOutputStream stream(state, false); stream.writeFloat(gain->get()); stream.writeFloat(trim->get());
     }
     void setStateInformation(const void* data, int size) override
     {
-        if (size != 4) return;
-        const auto value = juce::MemoryInputStream(data, static_cast<std::size_t>(size), false).readFloat();
-        if (std::isfinite(value) && value >= 0 && value <= 1) gain->setValueNotifyingHost(value);
+        if (size != 8) return;
+        juce::MemoryInputStream stream(data, static_cast<std::size_t>(size), false); const auto value = stream.readFloat(), trimValue = stream.readFloat();
+        if (std::isfinite(value) && value >= 0 && value <= 1 && std::isfinite(trimValue) && trimValue >= 0 && trimValue <= 1) {
+            gain->setValueNotifyingHost(value); trim->setValueNotifyingHost(trimValue);
+        }
     }
 private:
     juce::AudioParameterFloat* gain = nullptr;
+    juce::AudioParameterFloat* trim = nullptr;
 };
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new TestGain(); }

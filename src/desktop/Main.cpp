@@ -7,6 +7,7 @@
 #include "MidiWorkflow.h"
 #include "MixerWorkflow.h"
 #include "RoutingWorkflow.h"
+#include "AutomationWorkflow.h"
 #include <iostream>
 #endif
 
@@ -55,6 +56,14 @@ public:
     void initialise(const juce::String& commandLine) override
     {
 #if AYOTBI_DESKTOP_TESTING
+        if (commandLine.startsWith("--automation-workflow-test ")) {
+            const auto arguments = juce::StringArray::fromTokens(commandLine, true);
+            if (arguments.size() != 2) { setApplicationReturnValue(2); quit(); return; }
+            workflow_ = desktop::testing::startAutomationWorkflow(juce::File(arguments[1].unquoted()), [this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            });
+            return;
+        }
         if (commandLine.trim() == "--routing-workflow-test") {
             workflow_ = desktop::testing::startRoutingWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();

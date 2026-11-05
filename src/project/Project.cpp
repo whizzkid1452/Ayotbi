@@ -6,9 +6,7 @@
 #include <set>
 
 namespace ayotbi::project {
-namespace {
-
-bool isId(std::string_view text)
+bool isObjectId(std::string_view text)
 {
     return !text.empty() && text.size() <= 128
         && std::all_of(text.begin(), text.end(), [](unsigned char ch) {
@@ -17,6 +15,7 @@ bool isId(std::string_view text)
         });
 }
 
+namespace {
 bool isHash(std::string_view text)
 {
     return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char ch) {
@@ -39,7 +38,7 @@ ValidationIssues validateProject(const Project& project)
     };
     std::set<Id> ids;
     auto registerId = [&](const Id& id, const std::string& path) {
-        check(isId(id), path, "invalid_id", "IDs must contain 1-128 ASCII letters, digits, underscores or hyphens");
+        check(isObjectId(id), path, "invalid_id", "IDs must contain 1-128 ASCII letters, digits, underscores or hyphens");
         check(ids.insert(id).second, path, "duplicate_id", "Object IDs must be unique within a project");
     };
     auto finite = [&](double value, const std::string& path) {

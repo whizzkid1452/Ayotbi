@@ -2,7 +2,7 @@
 
 C++20·JUCE 기반 데스크톱 DAW와 Git 협업 프로젝트.
 
-현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·미터·버스·센드·라우팅, 장치·플러그인 진단, 프로젝트 모델·저장·복구와 헤드리스 검증·초기 병합을 구현했다. 오토메이션·Git 협업 연결은 [개발 계획](docs/development-plan.md)에 따라 이어간다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에서 구분한다.
+현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·미터·버스·센드·라우팅, 오토메이션 편집·재생·기록, 장치·플러그인 진단, 프로젝트 모델·저장·복구와 헤드리스 검증·초기 병합을 구현했다. 지연 보상·자동 저장·내보내기·Git 협업 연결은 [개발 계획](docs/development-plan.md)에 따라 이어간다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에서 구분한다.
 
 ```sh
 cmake --preset macos-debug
@@ -35,6 +35,8 @@ ctest --preset macos-debug
 실시간 볼륨·팬·음소거·솔로와 미터는 [믹서 안내](docs/mixer.md)를 참고한다.
 
 버스 생성·출력·볼륨 전후 센드와 트랙 삭제는 [라우팅 안내](docs/routing.md)를 참고한다.
+
+트랙·플러그인 오토메이션의 포인트 편집·범위 교체·기록은 [오토메이션 안내](docs/automation.md)를 참고한다.
 
 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
 

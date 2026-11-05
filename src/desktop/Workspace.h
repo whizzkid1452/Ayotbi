@@ -40,7 +40,7 @@ private:
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
-    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_;
+    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_;
     juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") };
 };
 

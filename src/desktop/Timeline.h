@@ -12,6 +12,7 @@ public:
     void refresh(int minimumWidth, int minimumHeight);
     void setZoom(double pixelsPerSecond);
     void paint(juce::Graphics&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
@@ -21,6 +22,7 @@ public:
     void selectClip(project::Id);
     [[nodiscard]] const project::Id& selectedClip() const { return selected_; }
     std::function<void()> onSelection;
+    std::function<void(project::Id)> onMidiEdit;
     [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
 
 private:

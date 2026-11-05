@@ -1,4 +1,5 @@
 #include "MidiInputPanel.h"
+#include "PianoRollPanel.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -12,7 +13,7 @@ public:
         for (auto* combo : { &input_, &target_, &instrument_ }) addAndMakeVisible(combo);
         input_.setTitle(juce::String::fromUTF8("MIDI 입력 장치")); target_.setTitle(juce::String::fromUTF8("MIDI 녹음 트랙"));
         instrument_.setTitle(juce::String::fromUTF8("연결할 악기"));
-        for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &export_ }) addAndMakeVisible(button);
+        for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &export_, &piano_ }) addAndMakeVisible(button);
         newTrack_.onClick = [this] { controller_.addMidiTrack(); updateTracks(true); };
         connect_.onClick = [this] {
             const auto index = instrument_.getSelectedItemIndex();
@@ -26,6 +27,7 @@ public:
                     if (safe && chooser.getResult().exists()) safe->controller_.scanInstrument(chooser.getResult());
                 });
         };
+        piano_.onClick = [this] { pianoWindow_ = createPianoRollWindow(controller_); };
         record_.onClick = [this] { start(true); }; listen_.onClick = [this] { start(false); };
         stop_.onClick = [this] { releaseKeys(); controller_.stopInput(); };
         export_.onClick = [this] {
@@ -56,7 +58,7 @@ public:
     {
         input_.setBounds(144, 68, 552, 30); target_.setBounds(144, 112, 432, 30); newTrack_.setBounds(588, 112, 108, 30);
         instrument_.setBounds(144, 156, 432, 30); connect_.setBounds(588, 156, 108, 30);
-        sine_.setBounds(144, 200, 216, 30); scan_.setBounds(372, 200, 204, 30);
+        sine_.setBounds(144, 200, 216, 30); scan_.setBounds(372, 200, 204, 30); piano_.setBounds(588, 200, 108, 30);
         record_.setBounds(24, 300, 214, 36); listen_.setBounds(252, 300, 214, 36); stop_.setBounds(480, 300, 216, 36);
         keyboard_.setBounds(24, 354, 672, 96);
         export_.setBounds(24, 470, 174, 32); status_.setBounds(212, 458, 484, 64);
@@ -123,6 +125,7 @@ private:
         for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_ }) button->setEnabled(available);
         for (auto* combo : { &input_, &target_, &instrument_ }) combo->setEnabled(available);
         stop_.setEnabled(controller_.inputActive()); export_.setEnabled(available && controller_.hasPendingMidiBackup());
+        piano_.setEnabled(available);
         keyboard_.setEnabled(controller_.midiInputActive());
         if (!controller_.midiInputActive()) releaseKeys();
         status_.setText(controller_.status(), juce::dontSendNotification);
@@ -134,7 +137,7 @@ private:
     juce::TextButton newTrack_ { juce::String::fromUTF8("트랙 추가") }, connect_ { juce::String::fromUTF8("악기 연결") },
         scan_ { juce::String::fromUTF8("VST3 검사") }, sine_ { juce::String::fromUTF8("기본 사인파 악기 연결") },
         record_ { juce::String::fromUTF8("MIDI 녹음 시작") }, listen_ { juce::String::fromUTF8("MIDI 입력 듣기") }, stop_ { juce::String::fromUTF8("입력·녹음 정지") },
-        export_ { juce::String::fromUTF8("보존 원본 내보내기") };
+        export_ { juce::String::fromUTF8("보존 원본 내보내기") }, piano_ { juce::String::fromUTF8("피아노롤") };
     juce::Label status_;
     std::vector<MidiDeviceChoice> devices_;
     std::vector<project::Id> targets_;
@@ -142,6 +145,7 @@ private:
     project::Id generation_;
     project::Revision revision_ = std::numeric_limits<project::Revision>::max();
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<juce::DialogWindow> pianoWindow_;
 };
 
 class MidiInputWindow final : public juce::DialogWindow {

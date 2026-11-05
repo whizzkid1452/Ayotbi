@@ -1,0 +1,87 @@
+#include "project/MidiEdit.h"
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+using namespace ayotbi::project;
+namespace {
+int checks = 0;
+void require(bool condition, const char* message) { ++checks; if (!condition) throw std::runtime_error(message); }
+Project fixture()
+{
+    Project project; project.id = "song"; project.name = "Notes";
+    Track track; track.kind = TrackKind::midi; track.name = "MIDI";
+    project.tracks.emplace("midi", track); project.trackOrder = { "midi" }; project.routes.emplace("out", Route { "midi" });
+    project.patterns.emplace("pattern", Pattern { { 3840 }, { { "a", { { 121 }, { 480 }, 60, 83 } }, { "b", { { 600 }, { 960 }, 64, 127 } } } });
+    project.midiClips.emplace("clip", MidiClip { "midi", "pattern", {}, {}, { 3840 } });
+    project.midiClips.emplace("linked", MidiClip { "midi", "pattern", { 3840 }, { 960 }, { 1920 } });
+    require(validateProject(project).empty(), "Fixture invalid"); return project;
+}
+Apply plan(const Project& project, MidiEdit operation)
+{
+    auto result = planMidiEdit(project, operation); require(std::holds_alternative<Apply>(result), "Valid MIDI edit rejected");
+    return std::get<Apply>(std::move(result));
+}
+void reject(const Project& project, MidiEdit operation)
+{
+    require(std::holds_alternative<ValidationIssues>(planMidiEdit(project, operation)), "Invalid MIDI edit accepted");
+}
+void run()
+{
+    const auto original = fixture(); Editor editor(original, "generation"); int request = 0;
+    const auto execute = [&](EditAction action) {
+        const auto result = editor.execute({ "r-" + std::to_string(++request), "generation", editor.snapshot().revision, std::move(action) });
+        require(result.accepted, "Editor rejected planned MIDI edit");
+    };
+    const auto undo = [&] { execute(Undo {}); require(*editor.snapshot().project == original, "Undo did not restore exact notes, IDs and linked clips"); };
+    execute(plan(original, AddMidiNote { "clip", "new-note", { { 1920 }, { 960 }, 127, 1 } }));
+    require(editor.snapshot().project->patterns.at("pattern").notes.size() == 3, "Note not added");
+    const auto added = editor.snapshot().project; undo(); execute(Redo {});
+    require(*editor.snapshot().project == *added, "Redo changed note identity"); undo();
+    auto a = original.patterns.at("pattern").notes.at("a"), b = original.patterns.at("pattern").notes.at("b");
+    a.position.value += 960; b.position.value += 960; a.pitch += 12; b.pitch += 12;
+    execute(plan(original, ReplaceMidiNotes { "clip", { { "a", a }, { "b", b } } }));
+    const auto moved = editor.snapshot().project;
+    require(moved->patterns.at("pattern").notes.at("b").position.value - moved->patterns.at("pattern").notes.at("a").position.value == 479, "Group move changed relative timing");
+    require(moved->midiClips == original.midiClips && moved->midiClips.at("linked").patternId == "pattern", "Editing detached shared pattern or changed clip offsets"); undo();
+    a = original.patterns.at("pattern").notes.at("a"); a.length.value = 1200; a.velocity = 37;
+    execute(plan(original, ReplaceMidiNotes { "linked", { { "a", a } } }));
+    require(editor.snapshot().project->patterns.at("pattern").notes.at("a").length.value == 1200 && editor.snapshot().project->patterns.at("pattern").notes.at("a").velocity == 37, "Length/velocity edit lost data"); undo();
+    execute(plan(original, QuantizeMidiNotes { "clip", { "a", "b" }, { 240 } }));
+    const auto quantized = editor.snapshot().project->patterns.at("pattern").notes;
+    require(quantized.at("a").position.value == 240 && quantized.at("b").position.value == 720, "Nearest grid or half-up tie rule differs");
+    require(quantized.at("a").length.value == 480 && quantized.at("a").velocity == 83, "Quantize changed length or velocity"); undo();
+    execute(plan(original, EraseMidiNotes { "clip", { "a", "b" } }));
+    require(editor.snapshot().project->patterns.at("pattern").notes.empty(), "Delete did not remove notes together"); undo();
+    execute(plan(original, CreateMidiClip { "new-clip", "new-pattern", "midi", { 960 }, { 15360 } }));
+    require(editor.snapshot().project->midiClips.at("new-clip").length.value == 15360 && editor.snapshot().project->patterns.at("new-pattern").notes.empty(), "Clip creation lost range"); undo();
+    reject(original, CreateMidiClip { "clip", "other", "midi", {}, { 1 } });
+    reject(original, CreateMidiClip { "new", "new", "midi", {}, { 1 } });
+    reject(original, CreateMidiClip { "new", "other", "absent", {}, { 1 } });
+    reject(original, CreateMidiClip { "new", "other", "midi", { std::numeric_limits<std::int64_t>::max() }, { 1 } });
+    reject(original, AddMidiNote { "absent", "new", { {}, { 1 }, 60, 100 } });
+    for (const auto* id : { "a", "song", "midi", "out", "tempo-initial", "meter-initial", "invalid id" })
+        reject(original, AddMidiNote { "clip", id, { {}, { 1 }, 60, 100 } });
+    for (const auto& note : { Note { { -1 }, { 1 }, 60, 100 }, Note { {}, {}, 60, 100 }, Note { { 3800 }, { 41 }, 60, 100 },
+        Note { {}, { 1 }, -1, 100 }, Note { {}, { 1 }, 128, 100 }, Note { {}, { 1 }, 60, 0 }, Note { {}, { 1 }, 60, 128 },
+        Note { { 1 }, { std::numeric_limits<std::int64_t>::max() }, 60, 100 } }) reject(original, AddMidiNote { "clip", "new", note });
+    reject(original, ReplaceMidiNotes { "clip", {} }); reject(original, ReplaceMidiNotes { "clip", { { "absent", a } } });
+    reject(original, EraseMidiNotes { "clip", {} }); reject(original, EraseMidiNotes { "clip", { "a", "a" } });
+    reject(original, QuantizeMidiNotes { "clip", { "a" }, {} }); reject(original, QuantizeMidiNotes { "clip", { "a" }, { -1 } });
+    auto boundary = original; boundary.patterns.at("pattern").notes.at("a") = { { 3700 }, { 140 }, 60, 100 };
+    const auto planned = plan(boundary, QuantizeMidiNotes { "clip", { "a" }, { 240 } });
+    require(std::get<Put<Pattern>>(planned.commands.front()).value.notes.at("a").position.value == 3600, "Quantize crossed the pattern boundary");
+    boundary.patterns.at("pattern").length.value = std::numeric_limits<std::int64_t>::max();
+    boundary.patterns.at("pattern").notes.at("a") = { { std::numeric_limits<std::int64_t>::max() - 30 }, { 20 }, 127, 127 };
+    const auto huge = plan(boundary, QuantizeMidiNotes { "clip", { "a" }, { 17 } });
+    require(validMidiNote(std::get<Put<Pattern>>(huge.commands.front()).value.notes.at("a"), boundary.patterns.at("pattern").length), "Quantize overflowed int64 tick range");
+    const auto unchanged = editor.snapshot();
+    execute(plan(*unchanged.project, ReplaceMidiNotes { "clip", { { "a", unchanged.project->patterns.at("pattern").notes.at("a") } } }));
+    require(editor.snapshot().revision == unchanged.revision, "Unchanged edit created an Undo step");
+}
+}
+int main()
+{
+    try { run(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
+    catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

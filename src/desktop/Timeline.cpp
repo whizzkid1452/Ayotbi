@@ -182,6 +182,20 @@ void Timeline::paint(juce::Graphics& g)
     g.fillEllipse(static_cast<float>(playhead - 4), 8, 8, 8);
 }
 
+void Timeline::mouseDoubleClick(const juce::MouseEvent& event)
+{
+    if (controller_.inputActive() || !onMidiEdit) return;
+    const auto source = controller_.snapshot();
+    for (const auto& [id, clip] : source.project->midiClips) {
+        const auto track = std::find(source.project->trackOrder.begin(), source.project->trackOrder.end(), clip.trackId);
+        const int row = static_cast<int>(std::distance(source.project->trackOrder.begin(), track));
+        const double start = project::secondsAtTicks(*source.project, clip.position);
+        const double end = project::secondsAtTicks(*source.project, { clip.position.value + clip.length.value });
+        if (event.y >= rulerHeight + row * trackHeight + 12 && event.y < rulerHeight + (row + 1) * trackHeight - 12
+            && event.x >= headerWidth + start * pixelsPerSecond_ && event.x < headerWidth + end * pixelsPerSecond_) { onMidiEdit(id); return; }
+    }
+}
+
 void Timeline::mouseDown(const juce::MouseEvent& event)
 {
     if (isShowing()) grabKeyboardFocus();

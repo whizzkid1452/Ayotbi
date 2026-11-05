@@ -27,6 +27,19 @@ std::vector<juce::PluginDescription> DesktopController::instruments() const
     return result;
 }
 
+bool DesktopController::editMidi(const project::MidiEdit& edit, const project::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision) {
+        changed(juce::String::fromUTF8("편집 중 프로젝트가 바뀌었습니다. 다시 시도해주세요.")); return false;
+    }
+    auto planned = project::planMidiEdit(*current.project, edit);
+    if (const auto* errors = std::get_if<project::ValidationIssues>(&planned)) {
+        changed(errors->empty() ? juce::String::fromUTF8("노트 편집 실패") : juce::String(errors->front().message)); return false;
+    }
+    return execute(std::get<project::Apply>(std::move(planned)));
+}
+
 void DesktopController::addMidiTrack()
 {
     auto order = snapshot().project->trackOrder;

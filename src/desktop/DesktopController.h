@@ -3,6 +3,7 @@
 #include "AudioImport.h"
 #include "engine/TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
+#include "project/MidiEdit.h"
 #include "engine/AudioRecording.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
@@ -46,6 +47,7 @@ public:
     void startInput(engine::AudioDeviceConfiguration, project::Id target, bool record, bool monitor);
     void stopInput();
     void addMidiTrack();
+    bool editMidi(const project::MidiEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<juce::PluginDescription> instruments() const;
     void scanInstrument(const juce::File&, const project::Id& autoConnect = {});
     void connectInstrument(const project::Id& track, const std::string& identity);

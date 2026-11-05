@@ -1,6 +1,7 @@
 #include "DesktopWorkflow.h"
 #include "desktop/DesktopController.h"
 #include "desktop/Timeline.h"
+#include "desktop/PianoRoll.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -42,6 +43,7 @@ private:
                     require(controller_.execute(project::Undo {}) && controller_.snapshot().project->tracks.empty(), "Import Undo is not atomic");
                     require(controller_.execute(project::Redo {}) && controller_.snapshot().project->tracks.size() == 2, "Import Redo lost tracks");
                     verifyGestures();
+                    verifyMidiGestures();
                     const auto audio = controller_.audioFile(current.project->assets.begin()->first);
                     storage::ProjectStore other(folder_.getChildFile("cancelled").getFullPathName().toStdString());
                     const auto cancelled = importAudio(audio, folder_.getChildFile("scratch"), other, [] { return true; });
@@ -100,6 +102,71 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyMidiGestures()
+    {
+        const auto baseline = controller_.snapshot();
+        controller_.addMidiTrack();
+        const auto track = controller_.snapshot().project->trackOrder.back();
+        require(controller_.editMidi(project::CreateMidiClip { "gesture-midi", "gesture-pattern", track, {}, { 3840 } }, controller_.snapshot()), "MIDI gesture clip creation failed");
+        PianoRoll roll(controller_); roll.setClip("gesture-midi");
+        const auto event = [&](float x, float y) {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, y },
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &roll, &roll,
+                juce::Time::getCurrentTime(), { x, y }, juce::Time::getCurrentTime(), 1, false);
+        };
+        const auto pitchY = [](int pitch) { return static_cast<float>(PianoRoll::rulerHeight + (127 - pitch) * PianoRoll::rowHeight + 8); };
+        roll.mouseDoubleClick(event(76, pitchY(60)));
+        const auto one = controller_.snapshot();
+        require(one.project->patterns.at("gesture-pattern").notes.size() == 1, "Double click did not create a MIDI note");
+        const auto id = one.project->patterns.at("gesture-pattern").notes.begin()->first;
+        const auto original = one.project->patterns.at("gesture-pattern").notes.at(id);
+        require(original.position.value == 240 && original.pitch == 60 && original.length.value == 240, "Double click ignored MIDI grid/pitch");
+        auto area = roll.noteBounds(id);
+        roll.mouseDown(event(area.getX() + 2, area.getCentreY()));
+        for (int step = 1; step <= 10; ++step) roll.mouseDrag(event(area.getX() + 2 + static_cast<float>(step) * 4.8f, area.getCentreY() - 32));
+        require(controller_.snapshot().revision == one.revision, "MIDI drag preview changed the model");
+        roll.mouseUp(event(area.getX() + 50, area.getCentreY() - 32));
+        require(controller_.snapshot().revision == one.revision + 1, "MIDI drag did not publish one revision");
+        const auto moved = controller_.snapshot().project->patterns.at("gesture-pattern").notes.at(id);
+        require(moved.position.value == 1200 && moved.pitch == 62, "MIDI move did not preserve tick/pitch units");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *one.project, "MIDI move Undo differs");
+        roll.refresh(); area = roll.noteBounds(id);
+        roll.mouseDown(event(area.getRight() - 2, area.getCentreY()));
+        roll.mouseDrag(event(area.getRight() + 46, area.getCentreY())); roll.mouseUp(event(area.getRight() + 46, area.getCentreY()));
+        require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.at(id).length.value == 1200, "MIDI right edge did not resize the note");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *one.project, "MIDI resize Undo differs");
+        roll.refresh(); area = roll.noteBounds(id);
+        roll.mouseDown(event(area.getX() + 2, area.getCentreY())); roll.mouseDrag(event(area.getX() + 50, area.getCentreY()));
+        require(roll.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel MIDI preview");
+        roll.mouseUp(event(area.getX() + 50, area.getCentreY()));
+        require(*controller_.snapshot().project == *one.project, "Cancelled MIDI preview changed notes");
+        roll.mouseDoubleClick(event(160, pitchY(64)));
+        const auto two = controller_.snapshot();
+        require(two.project->patterns.at("gesture-pattern").notes.size() == 2, "Second note missing");
+        roll.selectAll(); area = roll.noteBounds(id);
+        roll.mouseDown(event(area.getX() + 2, area.getCentreY())); roll.mouseDrag(event(area.getX() + 26, area.getCentreY() - 16));
+        roll.mouseUp(event(area.getX() + 26, area.getCentreY() - 16));
+        for (const auto& [noteId, note] : controller_.snapshot().project->patterns.at("gesture-pattern").notes) {
+            const auto& before = two.project->patterns.at("gesture-pattern").notes.at(noteId);
+            require(note.position.value == before.position.value + 480 && note.pitch == before.pitch + 1, "Group MIDI movement changed relative notes");
+        }
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *two.project, "Group MIDI Undo differs");
+        roll.refresh(); area = roll.noteBounds(id);
+        roll.mouseDown(event(area.getX() + 2, area.getCentreY())); roll.mouseDrag(event(area.getX() + 50, area.getCentreY()));
+        const auto beforeConcurrent = controller_.snapshot();
+        auto changedTrack = beforeConcurrent.project->tracks.at(track); changedTrack.name = "Changed during MIDI gesture";
+        require(controller_.execute(project::Apply { { project::Put<project::Track> { track, changedTrack, project::PutMode::replace } } }), "Concurrent MIDI edit failed");
+        roll.mouseUp(event(area.getX() + 50, area.getCentreY()));
+        require(controller_.snapshot().revision == beforeConcurrent.revision + 1
+            && controller_.snapshot().project->patterns == two.project->patterns, "Stale MIDI gesture overwrote a newer revision");
+        require(controller_.execute(project::Undo {}), "Concurrent edit Undo failed");
+        roll.selectAll(); roll.deleteSelected();
+        require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.empty(), "MIDI selection delete failed");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *two.project, "MIDI delete Undo differs");
+        for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
+        require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
     }
 
     void verifyGestures()

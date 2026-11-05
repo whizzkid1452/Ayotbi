@@ -1,6 +1,7 @@
 #include "Workspace.h"
 #include "AudioInputPanel.h"
 #include "MidiInputPanel.h"
+#include "PianoRollPanel.h"
 
 #include <cmath>
 
@@ -56,6 +57,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         const int index = clipSelector_.getSelectedItemIndex();
         if (index >= 0 && index < static_cast<int>(clipOptions_.size())) timeline_.selectClip(clipOptions_[static_cast<std::size_t>(index)]);
     };
+    timeline_.onMidiEdit = [this](project::Id id) { pianoWindow_ = createPianoRollWindow(controller_, std::move(id)); };
     timeline_.onSelection = [this] { refreshClipInspector(); };
     addAndMakeVisible(zoom_); zoom_.setRange(24, 240, 1); zoom_.setValue(90);
     zoom_.setSliderStyle(juce::Slider::LinearHorizontal); zoom_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);

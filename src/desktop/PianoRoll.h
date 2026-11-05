@@ -1,0 +1,42 @@
+#pragma once
+#include "DesktopController.h"
+
+namespace ayotbi::desktop {
+class PianoRoll final : public juce::Component {
+public:
+    explicit PianoRoll(DesktopController&);
+    void setClip(project::Id);
+    void refresh();
+    void setGrid(project::Ticks);
+    [[nodiscard]] const project::Id& clipId() const { return clipId_; }
+    [[nodiscard]] const std::set<project::Id>& selectedNotes() const { return selected_; }
+    void selectNotes(std::set<project::Id>);
+    [[nodiscard]] juce::Rectangle<float> noteBounds(const project::Id&) const;
+    void quantizeSelected();
+    void deleteSelected();
+    void selectAll();
+    void paint(juce::Graphics&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    bool keyPressed(const juce::KeyPress&) override;
+    std::function<void()> onSelection;
+    static constexpr int keyWidth = 64, rulerHeight = 28, rowHeight = 16;
+private:
+    struct Gesture {
+        project::ProjectSnapshot source;
+        std::map<project::Id, project::Note> original, preview;
+        juce::Point<float> origin;
+        bool resize = false;
+    };
+    [[nodiscard]] const project::Pattern* pattern(const project::ProjectSnapshot&) const;
+    [[nodiscard]] juce::Rectangle<float> bounds(const project::Note&, int ticksPerQuarter) const;
+    DesktopController& controller_;
+    project::Id clipId_;
+    std::set<project::Id> selected_;
+    std::optional<Gesture> gesture_;
+    project::Ticks grid_ { 240 };
+    double pixelsPerQuarter_ = 48;
+};
+}

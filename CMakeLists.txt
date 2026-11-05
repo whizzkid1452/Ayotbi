@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -65,7 +65,7 @@ if(AYOTBI_BUILD_DESKTOP)
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
-        src/desktop/DesktopController.cpp src/desktop/MidiController.cpp src/desktop/MidiInputPanel.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp src/desktop/AudioInputPanel.cpp
+        src/desktop/DesktopController.cpp src/desktop/MidiController.cpp src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/AudioRecording.cpp
         src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp src/engine/MidiRecording.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -161,6 +161,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-midi-edit-tests tests/MidiEditTests.cpp)
+    target_link_libraries(ayotbi-midi-edit-tests PRIVATE ayotbi_project)
+    add_test(NAME midi-edit COMMAND ayotbi-midi-edit-tests)
+    set_tests_properties(midi-edit PROPERTIES TIMEOUT 10)
     add_executable(ayotbi-clip-edit-tests tests/AudioClipEditTests.cpp)
     target_link_libraries(ayotbi-clip-edit-tests PRIVATE ayotbi_project)
     add_test(NAME audio-clip-edit COMMAND ayotbi-clip-edit-tests)

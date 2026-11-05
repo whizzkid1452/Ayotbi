@@ -26,6 +26,8 @@ auto result = editor.execute(request);
 - 프로젝트 설정·트랙 순서·템포와 박자 맵 변경은 별도 타입을 사용한다. 프로젝트 ID와 스키마 버전은 편집 명령으로 바꾸지 않는다.
 - 한 요청은 최대 4,096개 명령이다. 결과의 `changedPaths`는 정렬된 객체·설정 경로다. 속성별 음악 diff는 별도 계층에서 제공한다.
 
+`execute(request, prepare)`의 선택적 `SnapshotValidator`는 실제로 바뀐 후보와 새 revision을 최종 반영 전에 받는다. [프로젝트 세션](project-session.md)은 여기서 실행 엔진을 준비한다. 오류를 반환하면 모델·revision·Undo를 변경하지 않으며 그 실패도 요청 원장에 기록한다. 이미 처리한 요청이나 변경 없는 요청은 준비 콜백을 다시 호출하지 않는다. 콜백은 편집 API에 재진입하지 않아야 하며 세션이 이 진입을 제어한다.
+
 ## revision과 요청 재시도
 
 실제 변경에 성공할 때마다 revision이 1 증가한다. Undo·Redo도 새 revision을 만든다. 내용이 바뀌지 않는 요청은 성공하되 revision·Undo·Redo를 유지한다.

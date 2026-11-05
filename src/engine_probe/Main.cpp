@@ -1,6 +1,6 @@
 #include "project/Editor.h"
 #include "storage/ProjectStore.h"
-#include "engine/TracktionPluginStateSource.h"
+#include "engine/TracktionProjectRuntime.h"
 #include <ayotbi/BuildInfo.h>
 #include <tracktion_engine/tracktion_engine.h>
 
@@ -39,98 +39,6 @@ public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }
 };
-
-// Deliberately small P04 experiment. Unsupported model features are rejected.
-std::unique_ptr<te::Edit> executionEdit(te::Engine& engine, const model::ProjectSnapshot& snapshot,
-    const storage::ProjectStore& store, const std::map<std::string, juce::PluginDescription>& registry)
-{
-    const auto& project = *snapshot.project;
-    require(model::validateProject(project).empty(), "Invalid source model");
-    require(!project.tracks.empty() && project.tracks.size() <= 16 && project.tempoMap.size() == 1
-        && project.timeSignatures.size() == 1 && project.timeSignatures[0].numerator == 4
-        && project.timeSignatures[0].denominator == 4 && project.midiClips.empty()
-        && project.patterns.empty() && project.automation.empty(), "Prototype supports audio tracks and constant 4/4 time only");
-    const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Prototype gain range is -60 to +6 dB"); };
-    checkGain(project.masterGainDb);
-    for (const auto& [id, track] : project.tracks) {
-        (void)id; require(track.kind == model::TrackKind::audio, "Prototype does not support bus or MIDI tracks"); checkGain(track.gainDb);
-    }
-    for (const auto& [id, route] : project.routes) {
-        (void)id;
-        require(route.kind == model::RouteKind::output && !route.destinationTrackId && route.gainDb == 0.0,
-                "Prototype routes must go directly to master at unity gain");
-    }
-    auto edit = te::Edit::createSingleTrackEdit(engine);
-    edit->ensureNumberOfAudioTracks(static_cast<int>(project.tracks.size()));
-    edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap[0].bpm);
-    edit->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(project.masterGainDb));
-    edit->state.setProperty("ayotbiProjectId", juce::String(project.id), nullptr);
-    edit->state.setProperty("ayotbiGeneration", juce::String(snapshot.generation), nullptr);
-    edit->state.setProperty("ayotbiRevision", static_cast<juce::int64>(snapshot.revision), nullptr);
-    std::map<model::Id, te::AudioTrack*> tracks;
-    const auto engineTracks = te::getAudioTracks(*edit);
-    for (std::size_t i = 0; i < project.trackOrder.size(); ++i) {
-        const auto& id = project.trackOrder[i];
-        const auto& source = project.tracks.at(id);
-        auto* target = engineTracks[static_cast<int>(i)];
-        tracks.emplace(id, target);
-        target->setName(juce::String(source.name));
-        target->state.setProperty("ayotbiId", juce::String(id), nullptr);
-        target->setMute(source.muted); target->setSolo(source.solo);
-        target->getVolumePlugin()->setVolumeDb(static_cast<float>(source.gainDb));
-        target->getVolumePlugin()->setPan(static_cast<float>(source.pan));
-        int index = 0;
-        for (const auto& pluginId : source.pluginChain) {
-            const auto& plugin = project.plugins.at(pluginId);
-            const auto description = registry.find(plugin.identifier);
-            require(description != registry.end(), "Plugin is absent from the explicit registry");
-            require(plugin.format == model::PluginFormat::vst3 && description->second.pluginFormatName == "VST3",
-                    "Prototype supports an explicitly registered VST3 only");
-            auto created = edit->getPluginCache().createNewPlugin(te::ExternalPlugin::xmlTypeName, description->second);
-            auto* external = dynamic_cast<te::ExternalPlugin*>(created.get());
-            require(external != nullptr, "Cannot create external plugin");
-            target->pluginList.insertPlugin(created, index++, nullptr);
-            external->initialiseFully();
-            auto* processor = external->getAudioPluginInstance();
-            require(processor != nullptr && external->getLoadError().isEmpty(), "External plugin failed to initialise");
-            external->state.setProperty("ayotbiId", juce::String(pluginId), nullptr);
-            if (plugin.stateHash) {
-                const auto file = juce::File(store.contentPath(storage::ContentKind::pluginState, *plugin.stateHash).string());
-                juce::MemoryBlock state;
-                require(file.getSize() <= 64 * 1024 * 1024 && file.loadFileAsData(state), "Cannot read plugin state");
-                processor->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
-            } else {
-                for (const auto& [id, setting] : plugin.parameters) {
-                    juce::HostedAudioProcessorParameter* found = nullptr;
-                    for (int p = 0; p < processor->getParameters().size(); ++p)
-                        if (processor->getHostedParameter(p)->getParameterID().toStdString() == id) found = processor->getHostedParameter(p);
-                    require(found != nullptr, "Plugin parameter is unavailable");
-                    found->setValueNotifyingHost(static_cast<float>(setting));
-                }
-            }
-            external->flushPluginStateToValueTree();
-        }
-    }
-    for (const auto& [id, clip] : project.audioClips) {
-        const auto& asset = project.assets.at(clip.assetHash);
-        const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60.0 / project.tempoMap[0].bpm;
-        const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
-        const double offset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
-        require(std::isfinite(start + length + offset) && start + length + offset <= 86400, "Prototype range must fit within one day");
-        checkGain(clip.gainDb);
-        te::ClipPosition position { { TimePosition::fromSeconds(start), TimePosition::fromSeconds(start + length) }, TimeDuration::fromSeconds(offset) };
-        auto target = tracks.at(clip.trackId)->insertWaveClip(juce::String(id),
-            juce::File(store.contentPath(storage::ContentKind::audio, clip.assetHash).string()), position, false);
-        require(target != nullptr, "Cannot create engine audio clip");
-        target->state.setProperty("ayotbiId", juce::String(id), nullptr);
-        target->setUsesProxy(false); target->setAutoTempo(false);
-        target->setGainDB(static_cast<float>(clip.gainDb));
-        target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
-        target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
-    }
-    edit->getUndoManager().clearUndoHistory();
-    return edit;
-}
 
 juce::AudioBuffer<float> render(te::Edit& edit, const juce::File& output)
 {
@@ -211,29 +119,33 @@ private:
         storage::ProjectStore store(scratch.getChildFile("song").getFullPathName().toStdString());
         const auto hash = stored(store.importContent(storage::ContentKind::audio, source.getFullPathName().toStdString()));
         model::Project project; project.id = "engine-proof"; project.name = "엔진 연결 검증";
-        model::Editor editor(project, "activation-a");
+        ayotbi::engine::PluginRegistry registry;
+        ayotbi::session::ProjectSession projectSession(project, "activation-a", [&](const model::ProjectSnapshot& snapshot)
+            -> storage::StoreResult<std::unique_ptr<ayotbi::session::ProjectRuntime>> {
+            return std::unique_ptr<ayotbi::session::ProjectRuntime>(
+                std::make_unique<ayotbi::engine::TracktionProjectRuntime>(*engine, snapshot, store, registry));
+        });
+        const auto currentEdit = [&]() -> te::Edit& {
+            return dynamic_cast<ayotbi::engine::TracktionProjectRuntime&>(projectSession.runtime()).edit();
+        };
         const auto apply = [&](const char* id, model::EditAction action) {
-            const auto result = editor.execute({ id, "activation-a", editor.snapshot().revision, std::move(action), 1 });
+            const auto result = projectSession.execute({ id, "activation-a", projectSession.editor().snapshot().revision, std::move(action), 1 });
             require(result.accepted, "Core edit failed");
         };
         apply("register-source", model::Apply { { model::Put<model::Track> { "audio", model::Track { "보컬" } },
             model::SetTrackOrder { { "audio" } }, model::Put<model::Route> { "out", model::Route { "audio" } },
             model::Put<model::AudioAsset> { hash, model::AudioAsset { 48000, 2, { 48000 } } },
             model::Put<model::AudioClip> { "clip", model::AudioClip { "audio", hash, { 960 }, { 0 }, { 48000 } } } } });
-        const auto baselineSnapshot = editor.snapshot();
-        auto initial = executionEdit(*engine, baselineSnapshot, store, {});
-        auto baseline = render(*initial, scratch.getChildFile("baseline.wav")); initial.reset();
+        auto baseline = render(currentEdit(), scratch.getChildFile("baseline.wav"));
         const auto baselinePeak = baseline.getMagnitude(30000, 24000);
         require(baselinePeak > 0.1 && baseline.getMagnitude(0, 20000) < 0.00001, "Tick position did not produce initial silence and expected audio");
-        auto track = editor.snapshot().project->tracks.at("audio"); track.gainDb = -6;
+        auto track = projectSession.editor().snapshot().project->tracks.at("audio"); track.gainDb = -6;
         apply("gain", model::Apply { { model::Put<model::Track> { "audio", track, model::PutMode::replace } } });
-        auto quieter = executionEdit(*engine, editor.snapshot(), store, {});
-        const auto quiet = render(*quieter, scratch.getChildFile("quiet.wav")); quieter.reset();
+        const auto quiet = render(currentEdit(), scratch.getChildFile("quiet.wav"));
         const auto ratio = quiet.getMagnitude(30000, 24000) / baselinePeak;
         require(std::abs(ratio - std::pow(10.0, -6.0 / 20)) < 0.002, "Core gain change did not reach engine output");
         apply("undo-gain", model::Undo {});
-        auto undone = executionEdit(*engine, editor.snapshot(), store, {});
-        const auto restored = render(*undone, scratch.getChildFile("undo.wav")); undone.reset();
+        const auto restored = render(currentEdit(), scratch.getChildFile("undo.wav"));
         double undoDifference = 0;
         for (int c = 0; c < 2; ++c) for (int i = 0; i < 96000; ++i)
             undoDifference = std::max(undoDifference, std::abs(static_cast<double>(baseline.getSample(c, i) - restored.getSample(c, i))));
@@ -249,33 +161,30 @@ private:
         require(probe && !probe->getParameters().isEmpty(), "Cannot discover test plugin parameter");
         const auto parameterId = probe->getHostedParameter(0)->getParameterID().toStdString(); probe.reset();
         const auto identifier = te::createIdentifierString(description).toStdString();
-        const std::map<std::string, juce::PluginDescription> registry { { identifier, description } };
+        registry.emplace(identifier, description);
         model::Plugin plugin { model::PluginFormat::vst3, identifier, std::nullopt, { { parameterId, 0.25 } } };
-        track = editor.snapshot().project->tracks.at("audio"); track.pluginChain = { "gain-fx" };
+        track = projectSession.editor().snapshot().project->tracks.at("audio"); track.pluginChain = { "gain-fx" };
         apply("add-plugin", model::Apply { { model::Put<model::Plugin> { "gain-fx", plugin }, model::Put<model::Track> { "audio", track, model::PutMode::replace } } });
-        auto effected = executionEdit(*engine, editor.snapshot(), store, registry);
-        const auto wet = render(*effected, scratch.getChildFile("plugin.wav"));
+        const auto wet = render(currentEdit(), scratch.getChildFile("plugin.wav"));
         const auto pluginRatio = wet.getMagnitude(30000, 24000) / baselinePeak;
         require(std::abs(pluginRatio - 0.25) < 0.002, "Core plugin parameter did not reach Tracktion render");
-        const auto beforeSave = editor.snapshot();
-        const auto undoBeforeSave = editor.canUndo();
-        const auto redoBeforeSave = editor.canRedo();
-        ayotbi::engine::TracktionPluginStateSource stateSource(*effected);
-        const auto captured = stored(storage::captureProjectSnapshot(editor, stateSource));
+        const auto beforeSave = projectSession.editor().snapshot();
+        const auto undoBeforeSave = projectSession.editor().canUndo();
+        const auto redoBeforeSave = projectSession.editor().canRedo();
+        const auto captured = stored(storage::captureProjectSnapshot(projectSession.editor(), projectSession.runtime().pluginSnapshots()));
         const auto saved = stored(std::async(std::launch::async, [&store, captured, beforeSave] {
             return storage::saveProjectSnapshot(captured, beforeSave, store, std::nullopt);
         }).get());
-        auto loaded = stored(store.load()); effected.reset();
+        auto loaded = stored(store.load());
         require(loaded.documentHash == saved.documentHash, "Saved model hash changed on load");
-        require(saved.matches(editor.snapshot()) && editor.snapshot().project == beforeSave.project
-            && editor.snapshot().revision == beforeSave.revision && editor.canUndo() == undoBeforeSave
-            && editor.canRedo() == redoBeforeSave, "Saving plugin snapshots changed the editor or Undo");
+        require(saved.matches(projectSession.editor().snapshot()) && projectSession.editor().snapshot().project == beforeSave.project
+            && projectSession.editor().snapshot().revision == beforeSave.revision && projectSession.editor().canUndo() == undoBeforeSave
+            && projectSession.editor().canRedo() == redoBeforeSave, "Saving plugin snapshots changed the editor or Undo");
         require(loaded.project.plugins.at("gain-fx").stateHash.has_value(), "Snapshot did not persist complete plugin state");
         // Reopening an older document may contain a stale cache; the full state wins.
         loaded.project.plugins.at("gain-fx").parameters[parameterId] = 0.75;
-        model::Editor reopened(loaded.project, "activation-b");
-        auto reloaded = executionEdit(*engine, reopened.snapshot(), store, registry);
-        const auto reloadedAudio = render(*reloaded, scratch.getChildFile("reloaded.wav")); reloaded.reset();
+        stored(projectSession.open(loaded.project, "activation-b"));
+        const auto reloadedAudio = render(currentEdit(), scratch.getChildFile("reloaded.wav"));
         const auto reloadedRatio = reloadedAudio.getMagnitude(30000, 24000) / baselinePeak;
         require(std::abs(reloadedRatio - 0.25) < 0.002, "Stale parameter cache overwrote full plugin state");
         require(engine->getDeviceManager().deviceManager.getCurrentAudioDevice() == nullptr, "Offline render opened an audio device");
@@ -283,7 +192,7 @@ private:
         report->setProperty("status", "passed"); report->setProperty("deviceOpened", false);
         report->setProperty("baselinePeak", baselinePeak); report->setProperty("gainRatio", ratio);
         report->setProperty("undoMaximumSampleDifference", undoDifference); report->setProperty("pluginRatio", pluginRatio);
-        report->setProperty("reloadedPluginRatio", reloadedRatio); report->setProperty("savedRevision", static_cast<juce::int64>(editor.snapshot().revision));
+        report->setProperty("reloadedPluginRatio", reloadedRatio); report->setProperty("savedRevision", static_cast<juce::int64>(beforeSave.revision));
         report->setProperty("snapshotPreservedHistory", true);
         report->setProperty("sourceKind", "syntheticWav"); report->setProperty("sampleRateHz", 48000); report->setProperty("renderSamples", 96000);
         std::cout << juce::JSON::toString(juce::var(report.get())).toStdString() << '\n';

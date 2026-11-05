@@ -1,0 +1,82 @@
+#include "ProjectSession.h"
+
+#include <stdexcept>
+
+namespace ayotbi::session {
+namespace {
+struct PreparingScope {
+    bool& preparing;
+    explicit PreparingScope(bool& value) : preparing(value) { preparing = true; }
+    ~PreparingScope() { preparing = false; }
+};
+
+storage::StoreResult<std::unique_ptr<ProjectRuntime>> prepareRuntime(
+    const RuntimeFactory& factory, const project::ProjectSnapshot& snapshot)
+{
+    try {
+        auto prepared = factory(snapshot);
+        if (auto* error = std::get_if<storage::StoreError>(&prepared)) return *error;
+        auto runtime = std::get<std::unique_ptr<ProjectRuntime>>(std::move(prepared));
+        if (!runtime) return storage::StoreError { "missing_runtime", "Engine returned no prepared project", {} };
+        const auto identity = runtime->pluginSnapshots().runtime().identity;
+        if (identity.projectId != snapshot.project->id || identity.generation != snapshot.generation
+            || identity.revision != snapshot.revision)
+            return storage::StoreError { "runtime_snapshot_mismatch", "Prepared engine does not represent the candidate model", {} };
+        return runtime;
+    } catch (const std::exception& error) {
+        return storage::StoreError { "runtime_prepare_failed", error.what(), {} };
+    }
+}
+}
+
+ProjectSession::ProjectSession(project::Project project, project::Id generation, RuntimeFactory factory)
+    : prepare_(std::move(factory)), editor_(std::make_unique<project::Editor>(std::move(project), std::move(generation)))
+{
+    if (!prepare_) throw std::invalid_argument("Project session requires an engine factory");
+    auto prepared = prepareRuntime(prepare_, editor_->snapshot());
+    if (const auto* error = std::get_if<storage::StoreError>(&prepared))
+        throw std::runtime_error(error->code + ": " + error->message);
+    runtime_ = std::get<std::unique_ptr<ProjectRuntime>>(std::move(prepared));
+}
+
+const project::Editor& ProjectSession::editor() const { return *editor_; }
+ProjectRuntime& ProjectSession::runtime() { return *runtime_; }
+
+project::EditResult ProjectSession::execute(const project::EditRequest& request)
+{
+    if (preparing_) return { false, editor_->snapshot().revision, {}, { { "session", "session_busy", "An engine transition is already being prepared" } } };
+    PreparingScope scope(preparing_);
+    std::unique_ptr<ProjectRuntime> prepared;
+    const auto result = editor_->execute(request, [&](const project::ProjectSnapshot& candidate) {
+        auto runtime = prepareRuntime(prepare_, candidate);
+        if (const auto* error = std::get_if<storage::StoreError>(&runtime))
+            return project::ValidationIssues { { "runtime", error->code, error->message } };
+        prepared = std::get<std::unique_ptr<ProjectRuntime>>(std::move(runtime));
+        try { runtime_->stop(); }
+        catch (const std::exception& error) { return project::ValidationIssues { { "runtime", "runtime_stop_failed", error.what() } }; }
+        return project::ValidationIssues {};
+    });
+    if (result.accepted && prepared) runtime_.swap(prepared);
+    return result;
+}
+
+storage::StoreResult<std::monostate> ProjectSession::open(project::Project project, project::Id generation)
+{
+    if (preparing_) return storage::StoreError { "session_busy", "An engine transition is already being prepared", {} };
+    if (generation == editor_->snapshot().generation)
+        return storage::StoreError { "reused_generation", "Opening a project requires a fresh activation generation", {} };
+    PreparingScope scope(preparing_);
+    try {
+        auto candidate = std::make_unique<project::Editor>(std::move(project), std::move(generation));
+        auto prepared = prepareRuntime(prepare_, candidate->snapshot());
+        if (const auto* error = std::get_if<storage::StoreError>(&prepared)) return *error;
+        auto runtime = std::get<std::unique_ptr<ProjectRuntime>>(std::move(prepared));
+        runtime_->stop();
+        editor_.swap(candidate);
+        runtime_.swap(runtime);
+        return std::monostate {};
+    } catch (const std::exception& error) {
+        return storage::StoreError { "project_open_failed", error.what(), {} };
+    }
+}
+}

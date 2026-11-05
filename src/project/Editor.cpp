@@ -169,7 +169,7 @@ ProjectSnapshot Editor::snapshot() const { return { history_[cursor_], generatio
 bool Editor::canUndo() const { return cursor_ != 0; }
 bool Editor::canRedo() const { return cursor_ + 1 < history_.size(); }
 
-EditResult Editor::execute(const EditRequest& request)
+EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& prepare)
 {
     const auto reject = [&](std::string code, std::string message) {
         return EditResult { false, revision_, {}, { { "request", std::move(code), std::move(message) } } };
@@ -236,6 +236,10 @@ EditResult Editor::execute(const EditRequest& request)
                 }
             }
         }
+    }
+    if (result.accepted && !result.changedPaths.empty() && prepare) {
+        auto issues = prepare({ nextHistory[nextCursor], generation_, result.revision });
+        if (!issues.empty()) result = { false, revision_, {}, std::move(issues) };
     }
     // Allocate the result ledger before committing state. No throwing work follows.
     requests_.emplace(request.requestId, CachedRequest { std::move(identity), result });

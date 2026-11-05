@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <set>
+#include <functional>
 
 namespace ayotbi::project {
 
@@ -63,13 +64,15 @@ struct ProjectSnapshot {
     Revision revision = 0;
 };
 
+using SnapshotValidator = std::function<ValidationIssues(const ProjectSnapshot&)>;
+
 // Single control-thread owner. Never call from an audio callback.
 // A new editor after load/switch requires a new generation supplied by the caller.
 class Editor {
 public:
     explicit Editor(Project, Id generation, std::size_t undoLimit = 128, std::size_t requestLimit = 4096);
     [[nodiscard]] ProjectSnapshot snapshot() const;
-    [[nodiscard]] EditResult execute(const EditRequest&);
+    [[nodiscard]] EditResult execute(const EditRequest&, const SnapshotValidator& prepare = {});
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
     [[nodiscard]] std::set<std::string> referencedContent() const;

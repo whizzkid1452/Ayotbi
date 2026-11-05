@@ -16,6 +16,8 @@ ctest --preset macos-debug
 
 편집 API와 재시도·Undo 계약은 [프로젝트 편집 API](docs/project-editor.md)를 참고한다.
 
+편집·Undo·프로젝트 열기를 엔진과 함께 반영하는 경로는 [프로젝트 세션](docs/project-session.md), 남은 단계와 PR 상태는 [구현 진행 기록](docs/implementation-progress.md)을 참고한다.
+
 파일 저장 순서와 복구 조건은 [프로젝트 저장과 복구](docs/project-storage.md)를 참고한다.
 
 같은 편집 시점의 플러그인 상태 수집·저장은 [플러그인 스냅샷](docs/plugin-snapshots.md)을 참고한다. 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.

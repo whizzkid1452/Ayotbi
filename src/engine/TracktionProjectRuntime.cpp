@@ -1,0 +1,128 @@
+#include "TracktionProjectRuntime.h"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace ayotbi::engine {
+namespace {
+namespace te = tracktion::engine;
+namespace model = ayotbi::project;
+using tracktion::TimePosition;
+using tracktion::TimeDuration;
+void require(bool condition, const std::string& message)
+{
+    if (!condition) throw std::runtime_error(message);
+}
+
+std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSnapshot& snapshot,
+    const storage::ProjectStore& store, const PluginRegistry& registry)
+{
+    const auto& project = *snapshot.project;
+    require(model::validateProject(project).empty(), "Invalid source model");
+    require(project.tempoMap.size() == 1
+        && project.timeSignatures.size() == 1 && project.timeSignatures[0].numerator == 4
+        && project.timeSignatures[0].denominator == 4 && project.midiClips.empty()
+        && project.patterns.empty() && project.automation.empty(), "This runtime stage supports audio tracks and constant 4/4 time only");
+    const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
+    checkGain(project.masterGainDb);
+    for (const auto& [id, track] : project.tracks) {
+        (void)id; require(track.kind == model::TrackKind::audio, "Bus and MIDI runtime support belongs to the next implementation stages"); checkGain(track.gainDb);
+    }
+    for (const auto& [id, route] : project.routes) {
+        (void)id;
+        require(route.kind == model::RouteKind::output && !route.destinationTrackId && route.gainDb == 0.0,
+                "Audio routes must go directly to master at unity gain");
+    }
+    auto state = te::createEmptyEdit(engine);
+    te::Edit::Options options { engine, state, te::ProjectItemID::fromProperty(state, te::IDs::projectID) };
+    options.numAudioTracks = 0;
+    auto edit = std::make_unique<te::Edit>(options);
+    edit->ensureNumberOfAudioTracks(static_cast<int>(project.tracks.size()));
+    edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap[0].bpm);
+    edit->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(project.masterGainDb));
+    edit->state.setProperty("ayotbiProjectId", juce::String(project.id), nullptr);
+    edit->state.setProperty("ayotbiGeneration", juce::String(snapshot.generation), nullptr);
+    edit->state.setProperty("ayotbiRevision", static_cast<juce::int64>(snapshot.revision), nullptr);
+    std::map<model::Id, te::AudioTrack*> tracks;
+    const auto engineTracks = te::getAudioTracks(*edit);
+    for (std::size_t i = 0; i < project.trackOrder.size(); ++i) {
+        const auto& id = project.trackOrder[i];
+        const auto& source = project.tracks.at(id);
+        auto* target = engineTracks[static_cast<int>(i)];
+        tracks.emplace(id, target);
+        target->setName(juce::String(source.name));
+        target->state.setProperty("ayotbiId", juce::String(id), nullptr);
+        target->setMute(source.muted); target->setSolo(source.solo);
+        target->getVolumePlugin()->setVolumeDb(static_cast<float>(source.gainDb));
+        target->getVolumePlugin()->setPan(static_cast<float>(source.pan));
+        int index = 0;
+        for (const auto& pluginId : source.pluginChain) {
+            const auto& plugin = project.plugins.at(pluginId);
+            const auto description = registry.find(plugin.identifier);
+            require(description != registry.end(), "Plugin is absent from the explicit registry");
+            require(plugin.format == model::PluginFormat::vst3 && description->second.pluginFormatName == "VST3",
+                    "Runtime requires an explicitly registered matching VST3");
+            auto created = edit->getPluginCache().createNewPlugin(te::ExternalPlugin::xmlTypeName, description->second);
+            auto* external = dynamic_cast<te::ExternalPlugin*>(created.get());
+            require(external != nullptr, "Cannot create external plugin");
+            target->pluginList.insertPlugin(created, index++, nullptr);
+            external->initialiseFully();
+            auto* processor = external->getAudioPluginInstance();
+            require(processor != nullptr && external->getLoadError().isEmpty(), "External plugin failed to initialise");
+            external->state.setProperty("ayotbiId", juce::String(pluginId), nullptr);
+            if (plugin.stateHash) {
+                const auto file = juce::File(store.contentPath(storage::ContentKind::pluginState, *plugin.stateHash).string());
+                juce::MemoryBlock state;
+                require(file.getSize() <= 64 * 1024 * 1024 && file.loadFileAsData(state), "Cannot read plugin state");
+                processor->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+            } else {
+                for (const auto& [id, setting] : plugin.parameters) {
+                    juce::HostedAudioProcessorParameter* found = nullptr;
+                    for (int p = 0; p < processor->getParameters().size(); ++p)
+                        if (processor->getHostedParameter(p)->getParameterID().toStdString() == id) found = processor->getHostedParameter(p);
+                    require(found != nullptr, "Plugin parameter is unavailable");
+                    found->setValueNotifyingHost(static_cast<float>(setting));
+                }
+            }
+            external->flushPluginStateToValueTree();
+        }
+    }
+    for (const auto& [id, clip] : project.audioClips) {
+        const auto& asset = project.assets.at(clip.assetHash);
+        const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60.0 / project.tempoMap[0].bpm;
+        const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
+        const double offset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
+        require(std::isfinite(start + length + offset) && start + length + offset <= 86400, "Audio range exceeds the supported render duration");
+        checkGain(clip.gainDb);
+        te::ClipPosition position { { TimePosition::fromSeconds(start), TimePosition::fromSeconds(start + length) }, TimeDuration::fromSeconds(offset) };
+        const auto file = juce::File(store.contentPath(storage::ContentKind::audio, clip.assetHash).string());
+        require(file.existsAsFile(), "Referenced audio asset is missing");
+        juce::WavAudioFormat wav;
+        auto stream = file.createInputStream();
+        require(stream != nullptr, "Cannot open audio asset");
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(stream.release(), true));
+        require(reader && reader->sampleRate == asset.sampleRateHz
+            && reader->numChannels == static_cast<unsigned>(asset.channels)
+            && reader->lengthInSamples == asset.length.value, "Audio asset metadata does not match the project");
+        auto target = tracks.at(clip.trackId)->insertWaveClip(juce::String(id), file, position, false);
+        require(target != nullptr, "Cannot create engine audio clip");
+        target->state.setProperty("ayotbiId", juce::String(id), nullptr);
+        target->setUsesProxy(false); target->setAutoTempo(false);
+        target->setGainDB(static_cast<float>(clip.gainDb));
+        target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
+        target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
+    }
+    edit->getUndoManager().clearUndoHistory();
+    return edit;
+}
+
+}
+
+TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engine,
+    const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry)
+    : edit_(prepareEdit(engine, snapshot, store, registry)), snapshots_(*edit_) {}
+
+storage::PluginSnapshotSource& TracktionProjectRuntime::pluginSnapshots() { return snapshots_; }
+tracktion::engine::Edit& TracktionProjectRuntime::edit() { return *edit_; }
+void TracktionProjectRuntime::stop() { edit_->getTransport().stop(false, false); }
+}

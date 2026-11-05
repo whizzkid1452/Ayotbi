@@ -33,6 +33,10 @@ else()
     target_compile_options(ayotbi_storage PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+add_library(ayotbi_session STATIC src/session/ProjectSession.cpp)
+target_include_directories(ayotbi_session PUBLIC src)
+target_link_libraries(ayotbi_session PUBLIC ayotbi_storage)
+
 configure_file(cmake/BuildInfo.h.in generated/ayotbi/BuildInfo.h @ONLY)
 
 add_executable(ayotbi-project src/tools/ProjectMain.cpp)
@@ -100,12 +104,12 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
         TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
-    target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_storage tracktion::tracktion_engine juce::juce_recommended_config_flags)
+    target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
         juce_add_plugin(AyotbiTestGain
@@ -131,6 +135,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-session-tests tests/SessionTests.cpp)
+    target_link_libraries(ayotbi-session-tests PRIVATE ayotbi_session)
+    add_test(NAME project-session COMMAND ayotbi-session-tests)
+    set_tests_properties(project-session PROPERTIES TIMEOUT 10)
     add_executable(ayotbi-snapshot-tests tests/SnapshotTests.cpp)
     target_link_libraries(ayotbi-snapshot-tests PRIVATE ayotbi_storage)
     add_test(NAME project-snapshot COMMAND ayotbi-snapshot-tests)

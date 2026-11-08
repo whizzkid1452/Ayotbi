@@ -25,6 +25,7 @@
 | P21 | WAV 내보내기·트랙별 렌더·읽기 전용 청취 | [#55](https://github.com/whizzkid1452/Ayotbi/pull/55) | 구현·자동 검사 완료 |
 | P22 | 저장 스냅샷 Git·LFS 커밋·로컬 이력 | [#56](https://github.com/whizzkid1452/Ayotbi/pull/56) | 구현·자동 검사 완료 |
 | P23 | 브랜치별 미커밋 작업 보존·후보 검증·활성 공간 재개 | [#57](https://github.com/whizzkid1452/Ayotbi/pull/57) | 구현·자동 검사 완료 |
+| P24 | 음악 객체·속성·전후 단위와 연결 정보 비교 | [#58](https://github.com/whizzkid1452/Ayotbi/pull/58) | 구현·자동 검사 완료 |
 
 ## 남은 구현
 

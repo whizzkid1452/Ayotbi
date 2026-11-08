@@ -311,12 +311,17 @@ void from_json(const Json& j, Project& v)
     v.automation = objectMap<AutomationLane>(j, "automation");
 }
 
+Json detail::parseCheckedJson(std::string_view input)
+{
+    ProjectJsonSyntax syntax;
+    if (!Json::sax_parse(input.begin(), input.end(), &syntax)) throw std::invalid_argument(syntax.error());
+    return Json::parse(input.begin(), input.end());
+}
+
 ProjectReadResult readProjectJson(std::string_view input)
 {
     try {
-        ProjectJsonSyntax syntax;
-        if (!Json::sax_parse(input.begin(), input.end(), &syntax)) throw std::invalid_argument(syntax.error());
-        const auto root = Json::parse(input.begin(), input.end());
+        const auto root = detail::parseCheckedJson(input);
         if (smallInteger(root, "schemaVersion") != 1)
             return ValidationIssues { { "schemaVersion", "unsupported_schema", "Only schema version 1 is supported" } };
         auto project = root.get<Project>();

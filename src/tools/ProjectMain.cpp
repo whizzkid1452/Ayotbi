@@ -1,5 +1,6 @@
 #include "project/ProjectDiff.h"
 #include "project/MusicDiff.h"
+#include "project/ProjectJson.h"
 #include "storage/FileIO.h"
 
 #include <nlohmann/json.hpp>
@@ -48,6 +49,36 @@ Json musicValue(const MusicValue& value)
     return result;
 }
 
+std::vector<MergeResolution> readResolutions(const std::filesystem::path& file)
+{
+    const auto request = ayotbi::project::detail::parseCheckedJson(ayotbi::storage::detail::readText(file, 1024 * 1024));
+    if (!request.is_object() || request.size() != 1 || !request.contains("resolutions") || !request.at("resolutions").is_array())
+        throw std::invalid_argument("Expected a resolutions array");
+
+    std::vector<MergeResolution> resolutions;
+    for (const auto& entry : request.at("resolutions")) {
+        if (!entry.is_object() || entry.size() != 2 || !entry.contains("path") || entry.contains("side") == entry.contains("order"))
+            throw std::invalid_argument("Each resolution needs a path and exactly one side or order");
+
+        const auto path = entry.at("path").get<std::string>();
+        if (entry.contains("order")) {
+            resolutions.push_back({ path, entry.at("order").get<std::vector<Id>>() });
+            continue;
+        }
+        const auto side = entry.at("side").get<std::string>();
+        if (side == "base") resolutions.push_back({ path, MergeSide::base });
+        else if (side == "left") resolutions.push_back({ path, MergeSide::left });
+        else if (side == "right") resolutions.push_back({ path, MergeSide::right });
+        else throw std::invalid_argument("Resolution side must be base, left or right");
+    }
+    return resolutions;
+}
+
+Json mergeValue(const MergeValue& value)
+{
+    return { { "path", value.path }, { "base", optionalValue(value.baseJson) }, { "left", optionalValue(value.leftJson) }, { "right", optionalValue(value.rightJson) } };
+}
+
 int output(Json result, int code)
 {
     result["protocolVersion"] = 1;
@@ -60,12 +91,12 @@ int main(int argc, char* argv[])
 {
     const std::string command = argc >= 2 ? argv[1] : "";
     const int expected = command == "validate" ? 3 : (command == "diff" || command == "music-diff") ? 4 : command == "merge" ? 5 : 0;
-    if (expected == 0 || argc != expected)
+    if (expected == 0 || (argc != expected && !(command == "merge" && argc == expected + 1)))
         return output({ { "ok", false }, { "code", "usage" },
-                        { "message", "Usage: ayotbi-project validate <file> | diff/music-diff <before> <after> | merge <base> <left> <right>" } }, 2);
+                        { "message", "Usage: ayotbi-project validate <file> | diff/music-diff <before> <after> | merge <base> <left> <right> [resolutions.json]" } }, 2);
     try {
         std::vector<Project> projects;
-        for (int i = 2; i < argc; ++i) {
+        for (int i = 2; i < expected; ++i) {
             auto result = readProjectJson(ayotbi::storage::detail::readText(argv[i]));
             if (const auto* issues = std::get_if<ValidationIssues>(&result))
                 return output({ { "command", command }, { "ok", false }, { "input", i - 2 }, { "issues", issuesJson(*issues) } }, 1);
@@ -95,11 +126,23 @@ int main(int argc, char* argv[])
             }
             return output({ { "command", command }, { "ok", true }, { "projectId", projects[0].id }, { "changes", changes } }, 0);
         }
-        auto result = mergeProjects(projects[0], projects[1], projects[2]);
+        std::vector<MergeResolution> resolutions;
+        if (argc > expected) {
+            try { resolutions = readResolutions(argv[expected]); }
+            catch (const std::exception& error) {
+                return output({ { "command", command }, { "ok", false }, { "code", "invalid_resolution" }, { "message", error.what() } }, 2);
+            }
+        }
+        auto result = mergeProjects(projects[0], projects[1], projects[2], resolutions);
         auto conflicts = Json::array();
-        for (const auto& conflict : result.conflicts)
-            conflicts.push_back({ { "path", conflict.path }, { "reason", conflict.reason }, { "base", optionalValue(conflict.baseJson) },
-                                  { "left", optionalValue(conflict.leftJson) }, { "right", optionalValue(conflict.rightJson) } });
+        for (const auto& conflict : result.conflicts) {
+            auto entry = mergeValue(conflict);
+            entry["reason"] = conflict.reason;
+            entry["related"] = Json::array();
+            for (const auto& related : conflict.related) entry["related"].push_back(mergeValue(related));
+            entry["requiredOrder"] = conflict.requiredOrder;
+            conflicts.push_back(std::move(entry));
+        }
         Json response { { "command", command }, { "ok", result.project.has_value() }, { "conflicts", conflicts }, { "issues", issuesJson(result.issues) } };
         if (result.project) response["project"] = Json::parse(std::get<std::string>(writeProjectJson(*result.project)));
         return output(response, result.project ? 0 : 1);

@@ -5,6 +5,10 @@
 #include <nlohmann/json_fwd.hpp>
 
 namespace ayotbi::project {
+namespace detail {
+[[nodiscard]] nlohmann::json parseCheckedJson(std::string_view);
+}
+
 void to_json(nlohmann::json&, const Track&);
 void to_json(nlohmann::json&, const AudioAsset&);
 void to_json(nlohmann::json&, const AudioClip&);

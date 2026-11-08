@@ -33,19 +33,21 @@ bool matches(const project::ProjectSnapshot& left, const project::ProjectSnapsho
 
 void DesktopController::refreshBranches() { startBranchListing(); }
 void DesktopController::createBranch(std::string name) { startBranchListing(std::move(name)); }
+void DesktopController::branchFromVersion(std::string name, std::string commit)
+{ startBranchListing(std::move(name), std::move(commit)); }
 
-void DesktopController::startBranchListing(std::optional<std::string> create)
+void DesktopController::startBranchListing(std::optional<std::string> create, std::optional<std::string> startCommit)
 {
     if (busy() || editingLocked() || inputActive() || recoveryWriting_) return;
     if (create && (!versionRepository_ || !versionRepository_->head)) { changed(juce::String::fromUTF8("먼저 저장 버전을 기록하고 브랜치 목록을 확인해주세요.")); return; }
     if (create && playing()) { changed(juce::String::fromUTF8("재생을 정지한 뒤 브랜치를 만들어주세요.")); return; }
     busy_ = true; versionWriting_ = create.has_value(); const auto source = snapshot(); const auto folder = folder_; const auto expected = versionRepository_;
-    branchStatus_ = create ? juce::String::fromUTF8("현재 Git 커밋에서 새 브랜치를 만듭니다…") : juce::String::fromUTF8("브랜치와 작업 공간을 확인합니다…"); changed(branchStatus_);
-    io_.addJob([target = std::weak_ptr(completion_), source, folder, create, expected] {
+    branchStatus_ = create ? juce::String::fromUTF8("선택한 Git 커밋에서 새 브랜치를 만듭니다…") : juce::String::fromUTF8("브랜치와 작업 공간을 확인합니다…"); changed(branchStatus_);
+    io_.addJob([target = std::weak_ptr(completion_), source, folder, create, startCommit, expected] {
         Listing result;
         try {
             version::GitRepository repository(path(folder));
-            if (create) result.created = value(repository.createBranch({ *create, expected->branch, *expected->head }));
+            if (create) result.created = value(repository.createBranch({ *create, expected->branch, *expected->head, startCommit }));
             result.repository = value(repository.status()); result.branches = value(repository.branches());
             if (result.repository->head) result.history = value(repository.history());
         } catch (const storage::StoreError& error) { result.error = error; }
@@ -128,6 +130,7 @@ void DesktopController::switchBranch(std::string name)
                         self.folder_ = file(transition->candidate.folder); self.documentHash_ = transition->candidate.stored.documentHash;
                         self.saved_ = storage::SavedProjectSnapshot { *self.documentHash_, self.snapshot() }; self.pristine_ = true;
                         self.versionRepository_.reset(); self.versionHistory_.clear(); self.branches_.clear();
+                        self.clearVersionReview();
                         self.versionStatus_ = juce::String::fromUTF8("브랜치 작업 공간의 이력을 확인해주세요.");
                         self.recoveryIdentity_.reset(); self.recoveries_ = {}; self.recoveryFailed_ = false;
                         self.recoveryStatus_ = juce::String::fromUTF8("브랜치별 복구·원본을 분리해 보존합니다.");

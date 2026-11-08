@@ -338,6 +338,7 @@ void DesktopController::open(const juce::File& folder)
             self.busy_ = false;
             self.renderListening_ = false;
             self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionStatus_ = juce::String::fromUTF8("새 프로젝트의 버전 이력을 확인해주세요.");
+            self.clearVersionReview();
             self.branches_.clear(); self.branchStatus_ = juce::String::fromUTF8("브랜치 목록을 확인해주세요.");
             self.recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
             self.folder_ = folder;

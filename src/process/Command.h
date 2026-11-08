@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@ struct Command {
     int timeoutMs = 60000;
     std::size_t outputLimitBytes = 4 * 1024 * 1024;
     std::function<bool()> cancelled;
+    std::optional<std::filesystem::path> inputFile;
 };
 
 struct CommandResult {

@@ -1,5 +1,6 @@
 #include "VersionPanel.h"
 #include "BranchPanel.h"
+#include "VersionReviewPanel.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -17,8 +18,9 @@ public:
         name_.setTextToShowWhenEmpty(tr("작성자 이름"), juce::Colours::grey); email_.setTextToShowWhenEmpty(tr("이메일"), juce::Colours::grey);
         message_.setTextToShowWhenEmpty(tr("이번 버전에서 기록할 내용"), juce::Colours::grey); message_.setMultiLine(true);
         history_.setMultiLine(true); history_.setReadOnly(true); history_.setScrollbarsShown(true);
-        for (auto* button : { &save_, &initialise_, &commit_, &refresh_, &branches_ }) addAndMakeVisible(button);
+        for (auto* button : { &save_, &initialise_, &commit_, &refresh_, &branches_, &review_ }) addAndMakeVisible(button);
         branches_.onClick = [this] { branchWindow_ = createBranchWindow(controller_); };
+        review_.onClick = [this] { reviewWindow_ = createVersionReviewWindow(controller_, { name_.getText().toStdString(), email_.getText().toStdString() }); };
         save_.onClick = [this] { controller_.save(); };
         initialise_.onClick = [this] { controller_.initialiseVersions(); };
         commit_.onClick = [this] { controller_.commitVersion({ name_.getText().toStdString(), email_.getText().toStdString() }, message_.getText().toStdString()); };
@@ -30,7 +32,7 @@ public:
     {
         title_.setBounds(20, 14, 800, 32); notice_.setBounds(20, 52, 800, 56);
         save_.setBounds(24, 122, 150, 32); initialise_.setBounds(188, 122, 190, 32); refresh_.setBounds(392, 122, 130, 32);
-        branches_.setBounds(536, 122, 240, 32);
+        branches_.setBounds(536, 122, 136, 32); review_.setBounds(686, 122, 128, 32);
         identity_.setBounds(20, 166, 800, 50); name_.setBounds(24, 224, 250, 30); email_.setBounds(288, 224, 350, 30);
         message_.setBounds(24, 268, 610, 64); commit_.setBounds(650, 280, 160, 36);
         history_.setBounds(24, 348, 790, 166); status_.setBounds(20, 528, 800, 80);
@@ -43,6 +45,7 @@ private:
         save_.setEnabled(available); initialise_.setEnabled(available && !initialised); refresh_.setEnabled(available);
         commit_.setEnabled(available && initialised && !controller_.dirty());
         branches_.setEnabled(available && initialised && repository->head);
+        review_.setEnabled(available && initialised && repository->head);
         auto info = repository ? juce::String(repository->gitVersion + " · " + repository->lfsVersion) : tr("Git·LFS 도구 확인 전");
         if (initialised) info += "\n" + juce::String(repository->branch) + " · " + (repository->head ? juce::String(repository->head->substr(0, 12)) : tr("첫 커밋 전"));
         identity_.setText(info, juce::dontSendNotification);
@@ -58,7 +61,9 @@ private:
     juce::TextButton save_ { tr("프로젝트 저장") }, initialise_ { tr("버전 저장소 초기화") }, commit_ { tr("저장 버전 기록") }, refresh_ { tr("이력 새로고침") };
     juce::String shownHistory_;
     juce::TextButton branches_ { tr("브랜치·작업 공간") };
+    juce::TextButton review_ { tr("비교·병합") };
     std::unique_ptr<juce::DialogWindow> branchWindow_;
+    std::unique_ptr<juce::DialogWindow> reviewWindow_;
 };
 class VersionWindow final : public juce::DialogWindow {
 public:

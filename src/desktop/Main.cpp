@@ -13,6 +13,7 @@
 #include "RenderWorkflow.h"
 #include "VersionWorkflow.h"
 #include "BranchWorkflow.h"
+#include "VersionMergeWorkflow.h"
 #include <iostream>
 #endif
 
@@ -61,6 +62,11 @@ public:
     void initialise(const juce::String& commandLine) override
     {
 #if AYOTBI_DESKTOP_TESTING
+        if (commandLine.trim() == "--version-merge-workflow-test") {
+            workflow_ = desktop::testing::startVersionMergeWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            }); return;
+        }
         if (commandLine.trim() == "--branch-workflow-test") {
             workflow_ = desktop::testing::startBranchWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();

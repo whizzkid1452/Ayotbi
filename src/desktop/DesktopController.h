@@ -52,9 +52,19 @@ public:
     [[nodiscard]] const juce::String& versionStatus() const { return versionStatus_; }
     void refreshBranches();
     void createBranch(std::string name);
+    void branchFromVersion(std::string name, std::string commit);
     void switchBranch(std::string name);
     [[nodiscard]] const std::vector<version::BranchInfo>& branchList() const { return branches_; }
     [[nodiscard]] const juce::String& branchStatus() const { return branchStatus_; }
+    void compareVersions(std::string before, std::string after);
+    void previewVersionMerge(std::string sourceBranch);
+    void resolveVersionMerge(project::MergeResolution);
+    void commitVersionMerge(std::string resultBranch, version::Author, std::string message);
+    [[nodiscard]] const std::optional<version::VersionComparison>& versionComparison() const { return versionComparison_; }
+    [[nodiscard]] const std::optional<version::MergePreview>& mergePreview() const { return mergePreview_; }
+    [[nodiscard]] const std::optional<version::CommitResult>& mergeCommit() const { return mergeCommit_; }
+    [[nodiscard]] const juce::String& versionReviewStatus() const { return versionReviewStatus_; }
+    [[nodiscard]] std::uint64_t versionReviewRevision() const { return versionReviewRevision_; }
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] bool canCloseWithoutSaving() const { return !dirty() || pristine_; }
     [[nodiscard]] bool playing() const;
@@ -146,7 +156,10 @@ private:
     void startRecoverySave(bool checkpoint, bool manual);
     void failRecovery(const storage::StoreError&);
     void startVersionJob(bool initialise, std::optional<version::CommitRequest> commit = {});
-    void startBranchListing(std::optional<std::string> create = {});
+    void startBranchListing(std::optional<std::string> create = {}, std::optional<std::string> startCommit = {});
+    void startMergePreview(version::MergeRequest);
+    void clearVersionReview();
+    void changedVersionReview(juce::String);
     struct BranchTransition {
         version::WorkspaceCandidate candidate;
         std::shared_ptr<storage::ProjectStore> store;
@@ -195,6 +208,11 @@ private:
     juce::String versionStatus_ = juce::String::fromUTF8("저장한 프로젝트를 버전으로 기록합니다.");
     std::vector<version::BranchInfo> branches_;
     juce::String branchStatus_ = juce::String::fromUTF8("브랜치를 열기 전에 재생·입력을 정지해주세요.");
+    std::optional<version::VersionComparison> versionComparison_;
+    std::optional<version::MergePreview> mergePreview_;
+    std::optional<version::CommitResult> mergeCommit_;
+    juce::String versionReviewStatus_;
+    std::uint64_t versionReviewRevision_ = 0;
     std::unique_ptr<BranchTransition> branchTransition_;
 };
 

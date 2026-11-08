@@ -113,6 +113,8 @@ CommandResult run(const Command& command)
     if (command.arguments.empty() || command.timeoutMs <= 0 || command.outputLimitBytes == 0
         || command.outputLimitBytes > 64 * 1024 * 1024 || !std::filesystem::is_directory(command.workingDirectory))
         throw std::invalid_argument("Invalid process command or working directory");
+    if (command.inputFile && (!command.inputFile->is_absolute() || !std::filesystem::is_regular_file(*command.inputFile)))
+        throw std::invalid_argument("Process input must be an absolute regular file");
     for (const auto& argument : command.arguments) if (argument.find('\0') != std::string::npos) throw std::invalid_argument("Process arguments cannot contain NUL");
     for (const auto& [key, value] : command.environment)
         if (key.empty() || key.find_first_of("=\0", 0, 2) != std::string::npos || value.find('\0') != std::string::npos)
@@ -126,7 +128,9 @@ CommandResult run(const Command& command)
     if (!CreatePipe(&outputRead.value, &outputWrite.value, &security, 0) || !CreatePipe(&errorRead.value, &errorWrite.value, &security, 0)
         || !SetHandleInformation(outputRead.value, HANDLE_FLAG_INHERIT, 0) || !SetHandleInformation(errorRead.value, HANDLE_FLAG_INHERIT, 0))
     { result.startError = "Cannot create process pipes"; return result; }
-    Handle input; input.value = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const auto* inputPath = command.inputFile ? command.inputFile->c_str() : L"NUL";
+    Handle input; input.value = CreateFileW(inputPath, GENERIC_READ, FILE_SHARE_READ, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (input.value == INVALID_HANDLE_VALUE) { result.startError = "Cannot open process input"; return result; }
     Handle job; job.value = CreateJobObjectW(nullptr, nullptr); JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
@@ -206,7 +210,8 @@ CommandResult run(const Command& command)
     if (posix_spawn_file_actions_init(&actions) != 0) { result.startError = "Cannot initialise process actions"; return result; }
     if (posix_spawnattr_init(&attributes) != 0) { posix_spawn_file_actions_destroy(&actions); result.startError = "Cannot initialise process attributes"; return result; }
     int status = posix_spawn_file_actions_addchdir_np(&actions, command.workingDirectory.c_str());
-    if (status == 0) status = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    const auto* inputPath = command.inputFile ? command.inputFile->c_str() : "/dev/null";
+    if (status == 0) status = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, inputPath, O_RDONLY, 0);
     if (status == 0) status = posix_spawn_file_actions_adddup2(&actions, outputWrite.value, STDOUT_FILENO);
     if (status == 0) status = posix_spawn_file_actions_adddup2(&actions, errorWrite.value, STDERR_FILENO);
     if (status == 0) status = posix_spawnattr_setpgroup(&attributes, 0);

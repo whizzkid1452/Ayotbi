@@ -20,12 +20,6 @@ std::vector<Worktree> readWorktrees(const std::string& output)
     }
     if (!entry.folder.empty()) result.push_back(std::move(entry)); return result;
 }
-void branchText(const std::string& name)
-{
-    require(!name.empty() && name.size() <= 200 && name.front() != '-' && name != "HEAD" && name.find('\0') == std::string::npos,
-        "git_branch_name", "브랜치 이름은 1~200바이트이며 대시로 시작하거나 HEAD일 수 없습니다.");
-    try { (void) Json(name).dump(); } catch (const Json::exception&) { throw Failure("git_branch_name", "브랜치 이름은 올바른 UTF-8이어야 합니다."); }
-}
 void directories(const fs::path& primary)
 {
     for (const auto* relative : { ".local", ".local/git", ".local/staging", ".local/workspaces" }) storage::detail::ensureDirectory(primary / relative);
@@ -46,6 +40,13 @@ fs::path linkedAdmin(const fs::path& folder, const RepositoryLayout& info)
         "git_workspace_link", "후보의 Git 역방향 연결이 다릅니다.");
     return admin;
 }
+}
+
+void detail::validateBranchText(const std::string& name)
+{
+    require(!name.empty() && name.size() <= 200 && name.front() != '-' && name != "HEAD" && name.find('\0') == std::string::npos,
+        "git_branch_name", "브랜치 이름은 1~200바이트이며 대시로 시작하거나 HEAD일 수 없습니다.");
+    try { (void) Json(name).dump(); } catch (const Json::exception&) { throw Failure("git_branch_name", "브랜치 이름은 올바른 UTF-8이어야 합니다."); }
 }
 
 storage::StoreResult<std::vector<BranchInfo>> GitRepository::branches(int limit) const
@@ -72,23 +73,27 @@ storage::StoreResult<std::vector<BranchInfo>> GitRepository::branches(int limit)
 storage::StoreResult<BranchInfo> GitRepository::createBranch(const BranchCreateRequest& request)
 {
     try {
-        branchText(request.name); const auto info = readLayout(); directories(info.primaryRoot);
+        validateBranchText(request.name); const auto info = readLayout(); directories(info.primaryRoot);
         storage::detail::FileLock lock(info.primaryRoot / ".local/git/workspaces.lock");
         const auto current = inspect(); require(current.head && current.branch == request.sourceBranch && current.head == request.expectedHead,
             "stale_head", "분기 기준 브랜치·커밋이 변경되었습니다. 목록을 다시 확인해주세요.");
         checked(command({ "check-ref-format", "refs/heads/" + request.name }, root_, info.adminDirectory));
-        (void) committedProject(request.expectedHead);
-        const auto update = command({ "update-ref", "-m", "Ayotbi branch", "refs/heads/" + request.name, request.expectedHead, std::string(40, '0') }, root_, info.adminDirectory);
-        if (update.started && update.stopped && update.exitCode != 0 && !update.timedOut && !update.outputLimited && !update.controlFailed)
-            throw Failure("git_branch_exists", "브랜치가 이미 있거나 다른 작업이 먼저 생성했습니다. 기존 브랜치는 보존했습니다.");
-        checked(update); return BranchInfo { request.name, request.expectedHead, {}, false };
+        const auto start = request.startCommit.value_or(request.expectedHead);
+        (void) committedProject(start);
+        if (start != request.expectedHead) {
+            const auto ancestor = command({ "merge-base", "--is-ancestor", start, request.expectedHead }, root_, info.adminDirectory);
+            require(ancestor.succeeded(), "git_history_scope", "현재 브랜치 이력의 커밋에서만 이전 버전을 분기할 수 있습니다.");
+        }
+
+        createRef(request.name, start, { { request.sourceBranch, request.expectedHead } }, {});
+        return BranchInfo { request.name, start, {}, false };
     } catch (const std::exception& value) { return detail::error(value); }
 }
 
 storage::StoreResult<std::string> GitRepository::branchHead(const std::string& name) const
 {
     try {
-        branchText(name); const auto info = readLayout();
+        validateBranchText(name); const auto info = readLayout();
         checked(command({ "check-ref-format", "refs/heads/" + name }, root_, info.adminDirectory));
         const auto head = trim(checked(command({ "rev-parse", "--verify", "refs/heads/" + name + "^{commit}" }, root_, info.adminDirectory)));
         require(oid(head), "git_oid", "브랜치의 커밋 식별자가 유효하지 않습니다."); return head;
@@ -99,7 +104,7 @@ storage::StoreResult<WorkspaceCandidate> GitRepository::prepareWorkspace(const s
     const std::function<bool()>& cancelled, const std::function<void(WorkspaceStage)>& observer) const
 {
     try {
-        branchText(branch); require(oid(expectedHead), "git_oid", "대상 브랜치의 정확한 커밋 식별자가 필요합니다.");
+        validateBranchText(branch); require(oid(expectedHead), "git_oid", "대상 브랜치의 정확한 커밋 식별자가 필요합니다.");
         const auto info = readLayout(); directories(info.primaryRoot); storage::detail::FileLock lock(info.primaryRoot / ".local/git/workspaces.lock");
         const auto run = [&](const std::vector<std::string>& args) { return checked(command(args, root_, info.adminDirectory, {}, cancelled)); };
         (void) run({ "check-ref-format", "refs/heads/" + branch });
@@ -243,7 +248,7 @@ storage::StoreResult<fs::path> GitRepository::activeWorkspace() const
         const auto file = info.primaryRoot / ".local/active-workspace.json"; storage::detail::rejectSymlink(file); if (!fs::exists(file)) return root_;
         const auto bookmark = Json::parse(storage::detail::readText(file, 8192));
         require(bookmark.at("version") == 1 && bookmark.at("projectId") == info.projectId, "git_workspace_bookmark", "활성 작업 공간 정보가 유효하지 않습니다.");
-        const auto branch = bookmark.at("branch").get<std::string>(), key = bookmark.at("workspace").get<std::string>(); branchText(branch);
+        const auto branch = bookmark.at("branch").get<std::string>(), key = bookmark.at("workspace").get<std::string>(); validateBranchText(branch);
         require(key.empty() || key == "branch-" + hash(branch), "git_workspace_scope", "활성 작업 공간의 경로가 유효하지 않습니다.");
         const auto target = key.empty() ? root_ : info.primaryRoot / ".local/workspaces" / key;
         const auto layout = stored(GitRepository(target, tools_).layout());

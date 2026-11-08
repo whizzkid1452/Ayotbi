@@ -27,6 +27,8 @@ std::string hash(const std::string&);
 std::string trim(std::string);
 bool oid(const std::string&);
 void require(bool, const char* code, const std::string& message);
+void validateBranchText(const std::string&);
+void validateCommitText(const Author&, const std::string& message);
 std::string checked(const process::CommandResult&, bool* preserve = nullptr);
 storage::StoreError error(const std::exception&);
 std::string canonical(const project::Project&);

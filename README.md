@@ -46,7 +46,7 @@ ctest --preset macos-debug
 
 화면 없는 문서 검증·비교·병합은 [프로젝트 도구](docs/project-tools.md)를 참고한다.
 
-저장본의 [Git 버전 기록](docs/local-version-history.md), [브랜치별 작업 공간](docs/project-branches.md), [음악 객체 비교](docs/music-diff.md)의 계약을 구분한다.
+저장본의 [Git 버전 기록](docs/local-version-history.md), [브랜치별 작업 공간](docs/project-branches.md), [음악 객체 비교](docs/music-diff.md), [커밋 비교와 병합 화면](docs/local-merge-workflow.md)을 참고한다.
 
 Tracktion 장치 연결과 처리 시간 측정은 [오디오 진단 도구](docs/audio-probe.md)로 수행한다. 입력 장치를 명시하지 않으면 마이크를 열지 않는다.
 

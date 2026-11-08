@@ -143,10 +143,11 @@ GitTools discoverTools()
 GitRepository::GitRepository(fs::path root, GitTools tools) : root_(fs::weakly_canonical(fs::absolute(root))), tools_(std::move(tools)) {}
 
 process::CommandResult GitRepository::command(const std::vector<std::string>& arguments, const fs::path& worktree,
-    const fs::path& repository, const std::optional<fs::path>& index, const std::function<bool()>& cancelled, bool installLfsHooks, std::size_t outputLimitBytes) const
+    const fs::path& repository, const std::optional<fs::path>& index, const std::function<bool()>& cancelled, bool installLfsHooks, std::size_t outputLimitBytes, const std::optional<fs::path>& inputFile) const
 {
     checkTools(tools_); process::Command request;
     request.workingDirectory = worktree; request.environment = environment(tools_); request.cancelled = cancelled; request.outputLimitBytes = outputLimitBytes;
+    request.inputFile = inputFile; request.environment["GIT_NO_REPLACE_OBJECTS"] = "1";
     auto gitDirectory = repository;
     if (repository == root_ / ".git" && fs::exists(repository)) gitDirectory = readLayout().adminDirectory;
     if (index) request.environment["GIT_INDEX_FILE"] = utf8(*index);
@@ -225,16 +226,69 @@ storage::StoreResult<RepositoryStatus> GitRepository::initialise()
     } catch (const std::exception& value) { return error(value); }
 }
 
+void detail::validateCommitText(const Author& author, const std::string& message)
+{
+    const auto invalidIdentity = [](const std::string& text) { return text.empty() || text.size() > 256 || text.find_first_of("\r\n<>") != std::string::npos || text.find('\0') != std::string::npos; };
+    require(!invalidIdentity(author.name) && !invalidIdentity(author.email), "git_author", "작성자 이름·이메일을 한 줄로 입력해주세요.");
+    require(!message.empty() && message.size() <= 16384 && message.find('\0') == std::string::npos, "git_message", "커밋 메시지는 비어 있지 않은 16KiB 이하의 글이어야 합니다.");
+    try { (void) Json { author.name, author.email, message }.dump(); }
+    catch (const Json::exception&) { throw Failure("git_text", "작성자와 커밋 메시지는 올바른 UTF-8이어야 합니다."); }
+}
+
+GitRepository::CommitObject GitRepository::writeCommitObject(const project::Project& model, const storage::ProjectStore& store,
+    const fs::path& stage, const fs::path& repository, const Author& author, const std::string& message, const std::vector<std::string>& parents,
+    const std::function<bool()>& cancelled, const std::function<void(CommitStage)>& observer, bool* preserve) const
+{
+    std::map<std::string, std::pair<fs::path, std::string>> contents;
+    for (const auto& [digest, asset] : model.assets) { (void) asset; contents.emplace("assets/" + digest + ".wav", std::pair { store.contentPath(storage::ContentKind::audio, digest), digest }); }
+    for (const auto& [id, plugin] : model.plugins) {
+        (void) id; require(plugin.stateHash.has_value(), "plugin_snapshot_required", "플러그인 전체 상태를 수집해 저장한 뒤 커밋해주세요.");
+        const auto& digest = *plugin.stateHash; contents.emplace("plugin-states/" + digest + ".bin", std::pair { store.contentPath(storage::ContentKind::pluginState, digest), digest });
+    }
+    std::uintmax_t bytes = 0;
+    for (const auto& [name, content] : contents) {
+        (void) name; storage::detail::requireRegularFile(content.first); const auto size = fs::file_size(content.first);
+        require(size <= std::numeric_limits<std::uintmax_t>::max() - bytes, "git_disk_space", "미디어 크기 합계를 표현할 수 없습니다."); bytes += size;
+    }
+    require(bytes < std::numeric_limits<std::uintmax_t>::max() / 2 && fs::space(root_).available > bytes * 2 + 256ULL * 1024 * 1024,
+        "git_disk_space", "일관된 후보와 LFS 객체를 만들 디스크 여유가 부족합니다.");
+    const auto worktree = stage / "snapshot", index = stage / "index"; storage::detail::ensureDirectory(worktree);
+    const auto source = canonical(model);
+    storage::detail::atomicWrite(stage, worktree / "project.json", source);
+    storage::detail::atomicWrite(stage, worktree / ".gitattributes", attributes); storage::detail::atomicWrite(stage, worktree / ".gitignore", ignores);
+    for (const auto& [name, content] : contents) copyContent(content.first, worktree / name, content.second, cancelled);
+    const auto run = [&](const std::vector<std::string>& arguments) { return checked(command(arguments, worktree, repository, index, cancelled), preserve); };
+    (void) run({ "read-tree", "--empty" }); (void) run({ "add", "--force", "--all", "--", "." });
+    const auto tree = trim(run({ "write-tree" })); require(oid(tree), "git_tree", "Git 트리 식별자가 유효하지 않습니다.");
+    std::set<std::string> expected { ".gitattributes", ".gitignore", "project.json" };
+    for (const auto& [name, content] : contents) {
+        expected.insert(name); const auto pointer = run({ "cat-file", "blob", tree + ":" + name });
+        const auto size = fs::file_size(worktree / name);
+        require((size == 0 && pointer.empty()) || pointer == "version https://git-lfs.github.com/spec/v1\noid sha256:" + content.second + "\nsize " + std::to_string(size) + "\n",
+            "lfs_pointer", "음원·플러그인 상태가 올바른 LFS 포인터로 기록되지 않았습니다.");
+    }
+    const auto paths = split(run({ "ls-tree", "-r", "--name-only", "-z", tree }), '\0');
+    require(std::set<std::string>(paths.begin(), paths.end()) == expected
+        && trim(run({ "rev-parse", tree + ":project.json" })) == trim(run({ "hash-object", "--no-filters", "--", utf8(worktree / "project.json") })),
+        "git_snapshot", "Git 트리에 요청한 스냅샷 이외의 파일이 포함되었습니다.");
+    if (observer) observer(CommitStage::prepared);
+    std::vector<std::string> commit { "-c", "user.name=" + author.name, "-c", "user.email=" + author.email, "commit-tree", tree };
+    for (const auto& parent : parents) {
+        require(oid(parent), "git_oid", "커밋 부모의 전체 식별자가 필요합니다.");
+        commit.push_back("-p"); commit.push_back(parent);
+    }
+    commit.push_back("-m"); commit.push_back(message); const auto object = trim(run(commit)); require(oid(object), "git_commit", "Git 커밋 식별자가 유효하지 않습니다.");
+    if (observer) observer(CommitStage::objectWritten);
+    (void) run({ "-c", "lfs.fetchexclude=", "lfs", "fsck", "--objects", "--dry-run", object });
+    return { object, hash(source), index };
+}
+
 storage::StoreResult<CommitResult> GitRepository::commitSaved(const CommitRequest& request, const std::function<bool()>& cancelled,
     const std::function<void(CommitStage)>& observer)
 {
     std::optional<CommitResult> published;
     try {
-        const auto invalidIdentity = [](const std::string& text) { return text.empty() || text.size() > 256 || text.find_first_of("\r\n<>") != std::string::npos || text.find('\0') != std::string::npos; };
-        require(!invalidIdentity(request.author.name) && !invalidIdentity(request.author.email), "git_author", "작성자 이름·이메일을 한 줄로 입력해주세요.");
-        require(!request.message.empty() && request.message.size() <= 16384 && request.message.find('\0') == std::string::npos, "git_message", "커밋 메시지는 비어 있지 않은 16KiB 이하의 글이어야 합니다.");
-        try { (void) Json { request.author.name, request.author.email, request.message }.dump(); }
-        catch (const Json::exception&) { throw Failure("git_text", "작성자와 커밋 메시지는 올바른 UTF-8이어야 합니다."); }
+        validateCommitText(request.author, request.message);
         require(!cancelled || !cancelled(), "cancelled", "Git 커밋을 취소했습니다.");
         storage::ProjectStore store(root_); const auto saved = stored(store.load());
         storage::detail::FileLock lock(root_ / ".local/write.lock");
@@ -252,56 +306,28 @@ storage::StoreResult<CommitResult> GitRepository::commitSaved(const CommitReques
         if (current.head && indexState.exitCode == 1 && indexState.started && indexState.stopped && !indexState.timedOut
             && !indexState.cancelled && !indexState.outputLimited && !indexState.controlFailed) indexClean = false;
         else { const auto output = checked(indexState); indexClean = current.head.has_value() || output.empty(); }
-        std::map<std::string, std::pair<fs::path, std::string>> contents;
-        for (const auto& [digest, asset] : saved.project.assets) { (void) asset; contents.emplace("assets/" + digest + ".wav", std::pair { store.contentPath(storage::ContentKind::audio, digest), digest }); }
-        for (const auto& [id, plugin] : saved.project.plugins) {
-            (void) id; require(plugin.stateHash.has_value(), "plugin_snapshot_required", "플러그인 전체 상태를 수집해 저장한 뒤 커밋해주세요.");
-            const auto& digest = *plugin.stateHash; contents.emplace("plugin-states/" + digest + ".bin", std::pair { store.contentPath(storage::ContentKind::pluginState, digest), digest });
-        }
-        std::uintmax_t bytes = 0;
-        for (const auto& [name, content] : contents) {
-            (void) name; storage::detail::requireRegularFile(content.first); const auto size = fs::file_size(content.first);
-            require(size <= std::numeric_limits<std::uintmax_t>::max() - bytes, "git_disk_space", "미디어 크기 합계를 표현할 수 없습니다."); bytes += size;
-        }
-        require(bytes < std::numeric_limits<std::uintmax_t>::max() / 2 && fs::space(root_).available > bytes * 2 + 256ULL * 1024 * 1024,
-            "git_disk_space", "일관된 후보와 LFS 객체를 만들 디스크 여유가 부족합니다.");
-        const auto stage = temporary(root_ / ".local/git", "commit-"); Cleanup cleanup { stage };
-        const auto worktree = stage / "snapshot", index = stage / "index"; storage::detail::ensureDirectory(worktree);
-        const auto source = canonical(saved.project);
-        storage::detail::atomicWrite(stage, worktree / "project.json", source);
-        storage::detail::atomicWrite(stage, worktree / ".gitattributes", attributes); storage::detail::atomicWrite(stage, worktree / ".gitignore", ignores);
-        for (const auto& [name, content] : contents) copyContent(content.first, worktree / name, content.second, cancelled);
-        const auto run = [&](const std::vector<std::string>& arguments) { return checked(command(arguments, worktree, repository, index, cancelled), &cleanup.preserve); };
-        (void) run({ "read-tree", "--empty" }); (void) run({ "add", "--force", "--all", "--", "." });
-        const auto tree = trim(run({ "write-tree" })); require(oid(tree), "git_tree", "Git 트리 식별자가 유효하지 않습니다.");
-        std::set<std::string> expected { ".gitattributes", ".gitignore", "project.json" };
-        for (const auto& [name, content] : contents) {
-            expected.insert(name); const auto pointer = run({ "cat-file", "blob", tree + ":" + name });
-            const auto size = fs::file_size(worktree / name);
-            require((size == 0 && pointer.empty()) || pointer == "version https://git-lfs.github.com/spec/v1\noid sha256:" + content.second + "\nsize " + std::to_string(size) + "\n",
-                "lfs_pointer", "음원·플러그인 상태가 올바른 LFS 포인터로 기록되지 않았습니다.");
-        }
-        const auto paths = split(run({ "ls-tree", "-r", "--name-only", "-z", tree }), '\0');
-        require(std::set<std::string>(paths.begin(), paths.end()) == expected
-            && trim(run({ "rev-parse", tree + ":project.json" })) == trim(run({ "hash-object", "--no-filters", "--", utf8(worktree / "project.json") })),
-            "git_snapshot", "Git 트리에 요청한 스냅샷 이외의 파일이 포함되었습니다.");
-        if (observer) observer(CommitStage::prepared);
-        require(hash(storage::detail::readText(root_ / "project.json")) == request.expectedDocumentHash, "stale_document", "커밋 준비 중 저장 파일이 바뀌었습니다.");
-        std::vector<std::string> commit { "-c", "user.name=" + request.author.name, "-c", "user.email=" + request.author.email, "commit-tree", tree };
-        if (current.head) { commit.push_back("-p"); commit.push_back(*current.head); }
-        commit.push_back("-m"); commit.push_back(request.message); const auto object = trim(run(commit)); require(oid(object), "git_commit", "Git 커밋 식별자가 유효하지 않습니다.");
-        if (observer) observer(CommitStage::objectWritten);
-        (void) run({ "-c", "lfs.fetchexclude=", "lfs", "fsck", "--objects", "--dry-run", object });
+        const auto stage = temporary(root_ / ".local/git", "commit-");
+        Cleanup cleanup { stage };
+        const auto observe = [&](CommitStage state) {
+            if (observer) observer(state);
+            if (state == CommitStage::prepared)
+                require(hash(storage::detail::readText(root_ / "project.json")) == request.expectedDocumentHash,
+                    "stale_document", "커밋 준비 중 저장 파일이 바뀌었습니다.");
+        };
+        const auto object = writeCommitObject(saved.project, store, stage, repository, request.author, request.message,
+            current.head ? std::vector<std::string> { *current.head } : std::vector<std::string> {}, cancelled, observe, &cleanup.preserve);
+        require(hash(storage::detail::readText(root_ / "project.json")) == request.expectedDocumentHash,
+            "stale_document", "공개 전 저장 파일이 바뀌었습니다.");
         const auto branch = "refs/heads/" + current.branch;
-        const auto update = command({ "update-ref", "-m", "Ayotbi saved snapshot", branch, object, current.head.value_or(std::string(40, '0')) }, worktree, repository, index, cancelled);
+        const auto update = command({ "update-ref", "-m", "Ayotbi saved snapshot", branch, object.commit, current.head.value_or(std::string(40, '0')) }, stage / "snapshot", repository, object.index, cancelled);
         if (!update.succeeded() && update.started && update.stopped && !update.timedOut && !update.cancelled && !update.controlFailed && !update.outputLimited)
             throw Failure("stale_head", "다른 작업이 브랜치를 먼저 갱신하여 후보 커밋을 공개하지 않았습니다.");
-        checked(update, &cleanup.preserve); published = CommitResult { object, current.branch, hash(source), false, {} };
+        checked(update, &cleanup.preserve); published = CommitResult { object.commit, current.branch, object.sourceHash, false, {} };
         if (observer) observer(CommitStage::refUpdated);
         if (!indexClean || fingerprint(repository / "index") != originalIndex) published->notice = "커밋은 기록됐습니다. 별도로 임시 저장한 Git 색인은 변경하지 않았습니다.";
         else {
             const auto indexLock = repository / "index.lock"; std::error_code linkError;
-            fs::create_hard_link(index, indexLock, linkError);
+            fs::create_hard_link(object.index, indexLock, linkError);
             if (linkError) published->notice = "커밋은 기록됐습니다. Git 색인 잠금·파일시스템을 확인해주세요. 기존 색인은 보존했습니다.";
             else {
                 struct IndexLock { fs::path file; ~IndexLock() { std::error_code ignored; fs::remove(file, ignored); } } owned { indexLock };

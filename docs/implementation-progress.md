@@ -22,6 +22,7 @@
 | P18 | 오토메이션 포인트 편집·재생·범위 기록 | [#52](https://github.com/whizzkid1452/Ayotbi/pull/52) | 구현·자동 검사 완료 |
 | P19 | 플러그인 지연 보상·우회·입력 중단 | [#53](https://github.com/whizzkid1452/Ayotbi/pull/53) | 구현·자동 검사 완료 |
 | P20 | 자동 저장·미완료 기록 복구·캐시 수명 | [#54](https://github.com/whizzkid1452/Ayotbi/pull/54) | 구현·자동 검사 완료 |
+| P21 | WAV 내보내기·트랙별 렌더·읽기 전용 청취 | [#55](https://github.com/whizzkid1452/Ayotbi/pull/55) | 구현·자동 검사 완료 |
 
 ## 남은 구현
 
@@ -37,7 +38,7 @@
 - [x] P19 플러그인 지연 보상·우회·모니터링 정책. 코어 19개 확인과 가상 실시간 병렬 정렬·지연 변경·입력 중단·원본 재열기 포함 macOS CTest 25개, headless 13개 통과. 실장치는 별도 보류.
 - [x] P20 SQLite 자동 저장·복구·로컬 캐시 수명 관리. 복구 131개·편집 132개·세션 44개 조건, SIGKILL·진행 중 MIDI 원본·자동 저장·요청 원장 전환 포함 macOS CTest 27개, headless 14개 통과. 전원 차단·실장치는 별도 보류.
 - [x] P21 WAV 내보내기·트랙 렌더·누락 플러그인 청취. 별도 렌더 프로세스·저장 스냅샷·WAV 재읽기·취소·패키지 무결성·읽기 전용 후보를 구현. 범위 41개 조건, macOS CTest 29개·headless 15개 통과. 실제 외부 플러그인·실장치·Windows는 별도 보류. 상세는 [WAV 내보내기](wav-export.md) 참고.
-- [ ] P22 Git·LFS 실행·초기화·커밋·이력
+- [x] P22 Git·LFS 실행·초기화·저장 스냅샷 커밋·이력. 실제 Git·LFS 포인터와 객체 검증, 색인 보존, 브랜치 경합·취소·원본 보존, 네이티브 저장→커밋·독립 Undo 포함 macOS CTest 32개·headless 17개 통과. 상세는 [로컬 버전 이력](local-version-history.md) 참고. Windows·Linux·전원 차단은 별도 보류.
 - [ ] P23 브랜치·후보 공간·안전한 전환
 - [ ] P24 음악 단위 diff
 - [ ] P25 전체 3방향 병합

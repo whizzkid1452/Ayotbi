@@ -64,6 +64,7 @@ void DesktopController::openRenderedProject(const juce::File& folder)
                     [&self](const project::ProjectSnapshot& source) { return self.prepareRuntime(source); });
                 self.stop(); self.session_ = std::move(candidate);
                 self.folder_ = verified.folder; self.renderListening_ = true;
+                self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionStatus_ = juce::String::fromUTF8("렌더 청취는 읽기 전용입니다.");
                 self.saved_ = storage::SavedProjectSnapshot { verified.sourceHash, self.snapshot() }; self.documentHash_.reset(); self.pristine_ = true;
                 self.recoveries_ = {}; self.recoveryIdentity_.reset();
                 self.recoveryStatus_ = juce::String::fromUTF8("렌더 청취 전용 · 원본 편집·플러그인·자동 저장 비활성화");

@@ -5,6 +5,7 @@
 #include "MixerPanel.h"
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
+#include "VersionPanel.h"
 
 #include <cmath>
 
@@ -19,6 +20,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(mixer_); mixer_.onClick = [this] { mixerWindow_ = createMixerWindow(controller_); };
     addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
     addAndMakeVisible(render_); render_.onClick = [this] { renderWindow_ = createRenderWindow(controller_); };
+    addAndMakeVisible(version_); version_.onClick = [this] { versionWindow_ = createVersionWindow(controller_); };
     addAndMakeVisible(recovery_); recovery_.onClick = [this] { recoveryWindow_ = createRecoveryWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
@@ -87,6 +89,7 @@ void Workspace::refresh()
     const bool available = !controller_.busy() && !inputActive;
     import_.setEnabled(available && !editingLocked); open_.setEnabled(available); save_.setEnabled(available && !editingLocked);
     input_.setEnabled(!editingLocked); midi_.setEnabled(!editingLocked); mixer_.setEnabled(!editingLocked);
+    version_.setEnabled(!editingLocked);
     undo_.setEnabled(controller_.canUndo() && !editingLocked); redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
@@ -132,6 +135,7 @@ void Workspace::resized()
     input_.setBounds(getWidth() - 300, 20, 106, 30);
     midi_.setBounds(804, 76, 82, 32); mixer_.setBounds(716, 76, 82, 32);
     render_.setBounds(24, getHeight() - 90, 190, 28);
+    version_.setBounds(220, getHeight() - 90, 102, 28);
     recovery_.setBounds(328, getHeight() - 90, 154, 28); recoveryStatus_.setBounds(500, getHeight() - 90, getWidth() - 524, 28);
     viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
     const int inspectorY = getHeight() - 130;

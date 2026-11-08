@@ -11,6 +11,7 @@
 #include "engine/AutomationRuntime.h"
 #include "storage/RecoveryStore.h"
 #include "project/RenderPlan.h"
+#include "version/GitRepository.h"
 
 #include <atomic>
 
@@ -33,8 +34,8 @@ public:
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
-    [[nodiscard]] bool busy() const { return busy_ || rendering_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
-    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_; }
+    [[nodiscard]] bool busy() const { return busy_ || rendering_ || versionWriting_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
+    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_; }
     [[nodiscard]] bool renderListening() const { return renderListening_; }
     [[nodiscard]] bool rendering() const { return rendering_; }
     [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }
@@ -43,6 +44,12 @@ public:
     void exportWav(const project::RenderSettings&, const juce::File& destinationParent);
     void cancelRender();
     void openRenderedProject(const juce::File& packageFolder);
+    void refreshVersions();
+    void initialiseVersions();
+    void commitVersion(version::Author, std::string message);
+    [[nodiscard]] const std::optional<version::RepositoryStatus>& versionRepository() const { return versionRepository_; }
+    [[nodiscard]] const std::vector<version::HistoryEntry>& versionHistory() const { return versionHistory_; }
+    [[nodiscard]] const juce::String& versionStatus() const { return versionStatus_; }
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] bool canCloseWithoutSaving() const { return !dirty() || pristine_; }
     [[nodiscard]] bool playing() const;
@@ -131,6 +138,7 @@ private:
     void timerCallback() override;
     void startRecoverySave(bool checkpoint, bool manual);
     void failRecovery(const storage::StoreError&);
+    void startVersionJob(bool initialise, std::optional<version::CommitRequest> commit = {});
 
     juce::File folder_;
     std::shared_ptr<storage::ProjectStore> store_;
@@ -167,6 +175,10 @@ private:
     std::shared_ptr<std::atomic<float>> renderProgress_ = std::make_shared<std::atomic<float>>(0);
     juce::String renderStatus_ = juce::String::fromUTF8("프로젝트를 저장한 뒤 WAV로 내보내세요.");
     juce::File lastRenderFolder_;
+    bool versionWriting_ = false;
+    std::optional<version::RepositoryStatus> versionRepository_;
+    std::vector<version::HistoryEntry> versionHistory_;
+    juce::String versionStatus_ = juce::String::fromUTF8("저장한 프로젝트를 버전으로 기록합니다.");
 };
 
 }

@@ -11,6 +11,7 @@
 #include "PdcWorkflow.h"
 #include "RecoveryWorkflow.h"
 #include "RenderWorkflow.h"
+#include "VersionWorkflow.h"
 #include <iostream>
 #endif
 
@@ -59,6 +60,11 @@ public:
     void initialise(const juce::String& commandLine) override
     {
 #if AYOTBI_DESKTOP_TESTING
+        if (commandLine.trim() == "--version-workflow-test") {
+            workflow_ = desktop::testing::startVersionWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            }); return;
+        }
         if (commandLine.startsWith("--render-workflow-test ")) {
             const auto arguments = juce::StringArray::fromTokens(commandLine, true);
             if (arguments.size() != 2) { setApplicationReturnValue(2); quit(); return; }

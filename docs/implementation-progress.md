@@ -35,6 +35,7 @@
 | P31 | 데스크톱 원격 동기화와 독립 작업 공간 | [#65](https://github.com/whizzkid1452/Ayotbi/pull/65) | 구현·전송 코어 통합 검사·macOS 화면 확인 완료 |
 | P32 | 제품 PR·커밋별 비교와 댓글·검증·공유 병합 | [#66](https://github.com/whizzkid1452/Ayotbi/pull/66) | 구현·실제 Git 병합·상태 복구 검사 완료 |
 | P33 | 고정 커밋 리뷰 렌더·비공개 미디어 버전 | [#67](https://github.com/whizzkid1452/Ayotbi/pull/67) | 구현·실제 네이티브 렌더와 해시 검사 완료 |
+| P34 | VS Code 형태 Git 사이드바·웹 음악 리뷰와 WAV A/B | [#68](https://github.com/whizzkid1452/Ayotbi/pull/68) | 구현·macOS·로컬 웹 화면 및 통합 검사 완료 |
 
 ## 남은 구현
 

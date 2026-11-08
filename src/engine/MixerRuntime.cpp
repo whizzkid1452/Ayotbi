@@ -5,30 +5,36 @@
 namespace ayotbi::engine {
 namespace te = tracktion::engine;
 namespace {
-bool onlyMixerChanged(const project::Project& before, const project::Project& after)
+bool onlyControlsChanged(const project::Project& before, const project::Project& after)
 {
     if (before.id != after.id || before.schemaVersion != after.schemaVersion || before.name != after.name
         || before.ticksPerQuarter != after.ticksPerQuarter || before.sampleRateHz != after.sampleRateHz
         || before.tempoMap != after.tempoMap || before.timeSignatures != after.timeSignatures || before.trackOrder != after.trackOrder
         || before.assets != after.assets || before.audioClips != after.audioClips || before.patterns != after.patterns
-        || before.midiClips != after.midiClips || before.plugins != after.plugins || before.routes != after.routes
+        || before.midiClips != after.midiClips || before.plugins.size() != after.plugins.size() || before.routes != after.routes
         || before.automation != after.automation || before.tracks.size() != after.tracks.size()) return false;
     for (const auto& [id, previous] : before.tracks) {
         const auto found = after.tracks.find(id);
         if (found == after.tracks.end() || previous.name != found->second.name || previous.kind != found->second.kind
             || previous.pluginChain != found->second.pluginChain) return false;
     }
+    for (const auto& [id, previous] : before.plugins) {
+        const auto found = after.plugins.find(id);
+        if (found == after.plugins.end() || previous.format != found->second.format || previous.identifier != found->second.identifier
+            || previous.stateHash != found->second.stateHash || previous.parameters != found->second.parameters) return false;
+    }
     return true;
 }
 bool validGain(double gain) { return std::isfinite(gain) && gain >= -60 && gain <= 6; }
 }
 
-class TracktionProjectRuntime::MixerUpdate final : public session::PreparedRuntimeUpdate {
+class TracktionProjectRuntime::ControlsUpdate final : public session::PreparedRuntimeUpdate {
 public:
     struct TrackValue { te::VolumeAndPanPlugin* volume; project::Track model; };
-    MixerUpdate(TracktionProjectRuntime& runtime, project::ProjectSnapshot target, std::vector<TrackValue> values,
-        project::RoutingAudibility audibility, std::vector<RouteControl> routes)
-        : runtime_(runtime), target_(std::move(target)), values_(std::move(values)), audibility_(std::move(audibility)), routes_(std::move(routes)) {}
+    struct PluginValue { te::ExternalPlugin* plugin; bool bypassed; };
+    ControlsUpdate(TracktionProjectRuntime& runtime, project::ProjectSnapshot target, std::vector<TrackValue> values,
+        project::RoutingAudibility audibility, std::vector<RouteControl> routes, std::vector<PluginValue> plugins)
+        : runtime_(runtime), target_(std::move(target)), values_(std::move(values)), audibility_(std::move(audibility)), routes_(std::move(routes)), plugins_(std::move(plugins)) {}
     const project::ProjectSnapshot& target() const override { return target_; }
     void commit() noexcept override
     {
@@ -39,6 +45,7 @@ public:
             value.volume->panParam->setParameter(static_cast<float>(value.model.pan), juce::sendNotification);
         }
         applyRouteControls(routes_); runtime_.audibility_ = std::move(audibility_);
+        for (const auto& value : plugins_) value.plugin->setEnabled(!value.bypassed);
         runtime_.edit_->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(target_.project->masterGainDb));
         runtime_.edit_->state.setProperty("ayotbiRevision", static_cast<juce::int64>(target_.revision), nullptr);
         runtime_.source_ = target_;
@@ -49,11 +56,12 @@ private:
     std::vector<TrackValue> values_;
     project::RoutingAudibility audibility_;
     std::vector<RouteControl> routes_;
+    std::vector<PluginValue> plugins_;
 };
 
 storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionProjectRuntime::prepareUpdate(const project::ProjectSnapshot& target)
 {
-    if (target.generation != source_.generation || !onlyMixerChanged(*source_.project, *target.project))
+    if (target.generation != source_.generation || !onlyControlsChanged(*source_.project, *target.project))
         return std::unique_ptr<session::PreparedRuntimeUpdate> {};
     if (edit_->getTransport().isRecording() || edit_->getTransport().isRecordingStopping())
         return storage::StoreError { "runtime_recording", "Stop recording before changing the mixer", {} };
@@ -61,7 +69,7 @@ storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionP
         return storage::StoreError { "mixer_range", "Mixer gain must be between -60 and +6 dB", {} };
     std::map<project::Id, te::AudioTrack*> tracks;
     for (auto* track : te::getAudioTracks(*edit_)) tracks.emplace(track->state.getProperty("ayotbiId").toString().toStdString(), track);
-    std::vector<MixerUpdate::TrackValue> values;
+    std::vector<ControlsUpdate::TrackValue> values;
     for (const auto& [id, model] : target.project->tracks) {
         if (!validGain(model.gainDb) || !std::isfinite(model.pan) || model.pan < -1 || model.pan > 1)
             return storage::StoreError { "mixer_range", "Track gain/pan is outside the supported range", {} };
@@ -74,7 +82,20 @@ storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionP
     if (!edit_->getMasterVolumePlugin()) return storage::StoreError { "mixer_master_missing", "Runtime master volume is unavailable", {} };
     auto audibility = project::routingAudibility(*target.project);
     auto routes = prepareRouteControls(*edit_, *target.project, audibility);
-    return std::unique_ptr<session::PreparedRuntimeUpdate>(std::make_unique<MixerUpdate>(*this, target, std::move(values), std::move(audibility), std::move(routes)));
+    std::vector<ControlsUpdate::PluginValue> plugins;
+    for (const auto& [id, plugin] : target.project->plugins) {
+        if (source_.project->plugins.at(id).bypassed == plugin.bypassed) continue;
+        te::ExternalPlugin* external = nullptr;
+        for (auto* track : te::getAudioTracks(*edit_)) for (auto* runtimePlugin : track->pluginList) {
+            if (runtimePlugin->state.getProperty("ayotbiId").toString().toStdString() != id) continue;
+            if (external) return storage::StoreError { "ambiguous_runtime_plugin", "Runtime plugin ID is duplicated", {} };
+            external = dynamic_cast<te::ExternalPlugin*>(runtimePlugin);
+            if (!external) return storage::StoreError { "invalid_runtime_plugin", "Runtime plugin type is invalid", {} };
+        }
+        if (!external) return storage::StoreError { "missing_runtime_plugin", "Runtime bypass target is unavailable", {} };
+        plugins.push_back({ external, plugin.bypassed });
+    }
+    return std::unique_ptr<session::PreparedRuntimeUpdate>(std::make_unique<ControlsUpdate>(*this, target, std::move(values), std::move(audibility), std::move(routes), std::move(plugins)));
 }
 
 MeterLevel TracktionProjectRuntime::readLevels(const project::Id& trackId)

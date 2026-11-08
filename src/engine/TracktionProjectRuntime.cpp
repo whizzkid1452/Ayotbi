@@ -1,5 +1,6 @@
 #include "TracktionProjectRuntime.h"
 #include "AutomationRuntime.h"
+#include "PluginLatency.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -85,6 +86,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
                 }
             }
             external->flushPluginStateToValueTree();
+            external->setEnabled(!plugin.bypassed);
         }
     }
     for (const auto& [id, clip] : project.audioClips) {
@@ -137,6 +139,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     }
     configureRouting(*edit, project);
     configureAutomation(*edit, project);
+    const auto latency = model::planLatency(project, pluginLatencyFingerprint(*edit));
+    if (const auto* issues = std::get_if<model::ValidationIssues>(&latency)) throw std::runtime_error(issues->front().message);
     edit->dispatchPendingUpdatesSynchronously();
     edit->getUndoManager().clearUndoHistory();
     return edit;

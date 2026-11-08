@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -68,9 +68,10 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
+        src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
-        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
+        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
         src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -128,7 +129,7 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/LevelTap.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
@@ -136,7 +137,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp tests/PdcWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -147,6 +148,15 @@ if(AYOTBI_BUILD_DESKTOP)
         target_sources(AyotbiTestGain PRIVATE tests/plugins/GainProcessor.cpp)
         target_compile_definitions(AyotbiTestGain PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
         target_link_libraries(AyotbiTestGain PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        juce_add_plugin(AyotbiTestDelay
+            COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-delay"
+            PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atdl
+            FORMATS VST3 PRODUCT_NAME "Ayotbi Test Delay" COPY_PLUGIN_AFTER_BUILD FALSE
+            IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE)
+        target_sources(AyotbiTestDelay PRIVATE tests/plugins/DelayProcessor.cpp)
+        target_compile_definitions(AyotbiTestDelay PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(AyotbiTestDelay PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3)
     endif()
 
     set(AYOTBI_ASIO_SDK_PATH "" CACHE PATH "ASIO SDK directory for Windows audio probes")
@@ -165,6 +175,10 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-latency-plan-tests tests/LatencyPlanTests.cpp)
+    target_link_libraries(ayotbi-latency-plan-tests PRIVATE ayotbi_project)
+    add_test(NAME latency-plan COMMAND ayotbi-latency-plan-tests)
+    set_tests_properties(latency-plan PROPERTIES TIMEOUT 10)
     add_executable(ayotbi-automation-edit-tests tests/AutomationEditTests.cpp)
     target_link_libraries(ayotbi-automation-edit-tests PRIVATE ayotbi_project)
     add_test(NAME automation-edit COMMAND ayotbi-automation-edit-tests)
@@ -233,6 +247,9 @@ if(BUILD_TESTING)
         add_test(NAME desktop-startup COMMAND Ayotbi --smoke-test)
         set_tests_properties(desktop-startup PROPERTIES TIMEOUT 20)
         get_target_property(AYOTBI_TEST_GAIN_BUNDLE AyotbiTestGain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        get_target_property(AYOTBI_TEST_DELAY_BUNDLE AyotbiTestDelay_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        add_test(NAME pdc-workflow COMMAND Ayotbi --pdc-workflow-test "${AYOTBI_TEST_DELAY_BUNDLE}")
+        set_tests_properties(pdc-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME automation-workflow COMMAND Ayotbi --automation-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
         set_tests_properties(automation-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME engine-model-probe

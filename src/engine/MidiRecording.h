@@ -2,6 +2,7 @@
 
 #include "TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
+#include "PluginLatency.h"
 
 namespace ayotbi::engine {
 
@@ -43,6 +44,7 @@ private:
     std::vector<tracktion::engine::Clip::Ptr> captured_;
     struct PendingStart {};
     std::shared_ptr<PendingStart> start_;
+    InputLatencyGuard latencyGuard_;
     JUCE_DECLARE_WEAK_REFERENCEABLE(MidiRecording)
 };
 

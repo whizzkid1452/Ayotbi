@@ -86,6 +86,7 @@ struct Plugin {
     std::string identifier;
     std::optional<std::string> stateHash;
     std::map<std::string, double> parameters;
+    bool bypassed = false;
     bool operator==(const Plugin&) const = default;
 };
 

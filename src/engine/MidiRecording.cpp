@@ -75,7 +75,7 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     for (auto* candidate : te::getAudioTracks(edit))
         if (candidate->state.getProperty("ayotbiId").toString().toStdString() == trackId) target = candidate;
     if (!target) return juce::Result::fail(juce::String::fromUTF8("MIDI 실행 트랙을 찾지 못했습니다."));
-    edit_ = &edit; source_ = source; target_ = trackId; targetItem_ = target->itemID;
+    latencyGuard_.reset(); edit_ = &edit; source_ = source; target_ = trackId; targetItem_ = target->itemID;
     input_ = input; record_ = record; captureStarted_ = false; stopRequested_ = false; pending_.reset();
     for (auto& device : devices.getMidiInDevices()) device->setMonitorMode(te::InputDevice::MonitorMode::off);
     input_->setEnabled(true); input_->setMonitorMode(te::InputDevice::MonitorMode::on);
@@ -102,6 +102,11 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
         weak->start_.reset(); weak->edit_->dispatchPendingUpdatesSynchronously();
         auto& ready = weak->edit_->getTransport(); ready.addListener(weak.get());
         if (weak->record_) ready.record(false); else ready.play(false);
+        try { weak->latencyGuard_.arm(*weak->edit_); }
+        catch (const std::exception&) {
+            weak->latencyGuard_.invalidate();
+            weak->stop();
+        }
         weak->startTimerHz(10);
     });
     return juce::Result::ok();
@@ -125,7 +130,7 @@ void MidiRecording::stop()
 
 void MidiRecording::detach()
 {
-    stopTimer(); start_.reset();
+    stopTimer(); start_.reset(); latencyGuard_.reset();
     if (edit_) {
         edit_->getTransport().stop(false, false); edit_->getTransport().removeListener(this); panic();
         for (auto& clip : captured_) clip->removeFromParent();
@@ -156,6 +161,15 @@ void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditIt
 void MidiRecording::timerCallback()
 {
     if (!edit_) return;
+    if (latencyGuard_.poll(*edit_)) {
+        if (!stopRequested_) stop();
+        if (!pending_ && (!record_ || !captureStarted_)) pending_ = MidiRecordingResult {};
+        if (!pending_) return;
+        pending_->commands.commands.clear(); pending_->interrupted = true;
+        pending_->error = storage::StoreError { "midi_latency_changed", record_
+            ? "플러그인 지연 보고가 바뀌어 녹음을 중단했습니다. MIDI 원본을 보존하며 노트를 자동 등록하지 않습니다."
+            : "플러그인 지연 보고가 바뀌어 MIDI 모니터링을 중단했습니다.", {} };
+    }
     if (pending_) {
         auto result = std::move(*pending_); pending_.reset(); stopTimer();
         if (onFinished) onFinished(std::move(result));

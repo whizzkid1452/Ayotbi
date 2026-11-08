@@ -1,12 +1,13 @@
 #pragma once
 
 #include "TracktionProjectRuntime.h"
+#include "PluginLatency.h"
 
 #include <atomic>
 
 namespace ayotbi::engine {
 
-enum class RecordingFault { none, writeBacklog, diskWrite, engineWarning, deviceLost, deadline, inputOverrun };
+enum class RecordingFault { none, writeBacklog, diskWrite, engineWarning, deviceLost, deadline, inputOverrun, pluginLatencyChanged };
 
 // The pinned engine exposes recording queue/disk failures through its logger.
 // Keep this translation at the engine boundary until a typed failure API exists.
@@ -84,6 +85,7 @@ private:
     std::vector<tracktion::engine::Clip::Ptr> captured_;
     struct PendingStart { bool record = false; };
     std::shared_ptr<PendingStart> pendingStart_;
+    InputLatencyGuard latencyGuard_;
     JUCE_DECLARE_WEAK_REFERENCEABLE(AudioRecording)
 };
 

@@ -107,7 +107,7 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
         assigned = true;
     }
     if (!assigned) return juce::Result::fail(juce::String::fromUTF8("입력을 녹음 트랙으로 보낼 수 없습니다."));
-    diagnostics_.clear(); edit_ = &edit; target_ = target; targetItem_ = track->itemID;
+    diagnostics_.clear(); latencyGuard_.reset(); edit_ = &edit; target_ = target; targetItem_ = track->itemID;
     recording_ = record; finished_ = false; captureStarted_ = false; stopRequested_ = false; pending_.reset();
     initialXruns_ = device->getXRunCount(); audioDeviceName_ = device->getName(); sampleRate_ = device->getCurrentSampleRate();
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
@@ -122,6 +122,8 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
         auto& ready = weak->edit_->getTransport();
         ready.addListener(weak.get());
         if (request->record) ready.record(false); else ready.play(false);
+        try { weak->latencyGuard_.arm(*weak->edit_); }
+        catch (const std::exception&) { weak->latencyGuard_.invalidate(); weak->diagnostics_.report(RecordingFault::pluginLatencyChanged); weak->stop(); }
         weak->startTimerHz(10);
     });
     return juce::Result::ok();
@@ -140,6 +142,7 @@ void AudioRecording::detach()
 {
     stopTimer();
     pendingStart_.reset();
+    latencyGuard_.reset();
     if (!edit_) return;
     edit_->getTransport().stop(false, false);
     edit_->getTransport().removeListener(this);
@@ -175,6 +178,7 @@ void AudioRecording::recordingFinished(te::InputDeviceInstance& input, te::EditI
 void AudioRecording::timerCallback()
 {
     if (!edit_) return;
+    if (latencyGuard_.poll(*edit_) && !stopRequested_) stop();
     if (recording_) {
         auto* device = engine_.getDeviceManager().deviceManager.getCurrentAudioDevice();
         if (!device || device->getActiveInputChannels().isZero() || device->getName() != audioDeviceName_
@@ -188,6 +192,10 @@ void AudioRecording::timerCallback()
         // detach and replace the runtime after importing the completed files.
         auto result = std::move(*pending_); pending_.reset(); stopTimer();
         if (diagnostics_.fault() != RecordingFault::none) result.fault = diagnostics_.fault();
+        if (latencyGuard_.changed()) result.fault = RecordingFault::pluginLatencyChanged;
+        if (result.fault == RecordingFault::pluginLatencyChanged) result.warning = recording_
+            ? juce::String::fromUTF8("플러그인 지연 보고가 바뀌어 녹음을 중단했습니다. 원본은 보존하며 녹음 위치를 자동 등록하지 않습니다.")
+            : juce::String::fromUTF8("플러그인 지연 보고가 바뀌어 입력 모니터링을 중단했습니다.");
         if (result.fault != RecordingFault::none && result.warning.isEmpty()) result.warning = juce::String::fromUTF8("입력·버퍼·디스크 오류로 중단된 부분 녹음입니다. 원본 파일을 보존했습니다.");
         if (onFinished) onFinished(std::move(result));
         return;

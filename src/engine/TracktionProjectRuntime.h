@@ -21,7 +21,7 @@ public:
     [[nodiscard]] tracktion::engine::Edit& edit();
 
 private:
-    class MixerUpdate;
+    class ControlsUpdate;
     project::ProjectSnapshot source_;
     project::RoutingAudibility audibility_;
     std::unique_ptr<tracktion::engine::Edit> edit_;

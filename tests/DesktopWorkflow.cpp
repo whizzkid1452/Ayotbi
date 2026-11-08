@@ -48,6 +48,13 @@ private:
                     verifyMixerControls();
                     verifyRoutingControls();
                     verifyAutomationControls();
+                    {
+                        const auto status = controller_.pluginLatencyStatus();
+                        require(std::holds_alternative<PluginLatencyStatus>(status) && std::get<PluginLatencyStatus>(status).plugins.empty()
+                            && std::get<PluginLatencyStatus>(status).paths.masterSamples == 0 && !controller_.audioDeviceOpen(), "Latency diagnostics opened a device or invented plugin delay");
+                        const auto source = controller_.snapshot();
+                        require(!controller_.setPluginBypassed("absent", true, source) && controller_.snapshot().project == source.project, "Missing bypass target changed the project");
+                    }
                     const auto audio = controller_.audioFile(current.project->assets.begin()->first);
                     storage::ProjectStore other(folder_.getChildFile("cancelled").getFullPathName().toStdString());
                     const auto cancelled = importAudio(audio, folder_.getChildFile("scratch"), other, [] { return true; });

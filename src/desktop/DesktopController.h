@@ -17,6 +17,12 @@ namespace ayotbi::desktop {
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
 struct MixerValues { double gainDb = 0, pan = 0; bool muted = false, solo = false; };
+struct PluginLatencyStatus {
+    std::vector<engine::PluginLatency> plugins;
+    project::LatencyPlan paths;
+    double sampleRateHz = 0;
+    std::optional<int> inputSamples, outputSamples;
+};
 
 class DesktopController {
 public:
@@ -53,6 +59,8 @@ public:
     [[nodiscard]] bool automationRecording() const { return automationTake_ != nullptr; }
     [[nodiscard]] bool automationWriting() const { return automationTake_ && automationTake_->write != nullptr; }
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
+    bool setPluginBypassed(const project::Id&, bool, const project::ProjectSnapshot& expected);
+    [[nodiscard]] storage::StoreResult<PluginLatencyStatus> pluginLatencyStatus() const;
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;
@@ -65,6 +73,9 @@ public:
     [[nodiscard]] std::vector<juce::PluginDescription> instruments() const;
     void scanInstrument(const juce::File&, const project::Id& autoConnect = {});
     void connectInstrument(const project::Id& track, const std::string& identity);
+    [[nodiscard]] std::vector<juce::PluginDescription> effects() const;
+    void scanEffect(const juce::File&, const project::Id& autoConnect = {});
+    void connectEffect(const project::Id& track, const std::string& identity);
     [[nodiscard]] std::vector<MidiDeviceChoice> midiDeviceChoices() const;
     void prepareKeyboard();
     [[nodiscard]] bool midiInputActive() const { return midiRecorder_->active(); }
@@ -91,6 +102,7 @@ private:
     juce::String closeInputDevice();
     bool ensureAudioOutput();
     void registerPlugins(const std::vector<juce::PluginDescription>&);
+    void scanPluginForRole(const juce::File&, const project::Id&, bool instrument);
     void finishMidiInput(engine::MidiRecordingResult);
     [[nodiscard]] engine::TracktionProjectRuntime& runtime() const;
 

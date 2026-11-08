@@ -165,11 +165,14 @@ void to_json(Json& j, const Plugin& v)
 {
     j = { { "format", v.format == PluginFormat::vst3 ? "vst3" : "au" }, { "identifier", v.identifier },
           { "stateHash", v.stateHash ? Json(*v.stateHash) : Json(nullptr) }, { "parameters", v.parameters } };
+    if (v.bypassed) j["bypassed"] = true;
 }
 
 void from_json(const Json& j, Plugin& v)
 {
-    fields(j, { "format", "identifier", "stateHash", "parameters" });
+    if (j.contains("bypassed")) fields(j, { "format", "identifier", "stateHash", "parameters", "bypassed" });
+    else fields(j, { "format", "identifier", "stateHash", "parameters" });
+    v.bypassed = j.contains("bypassed") && j.at("bypassed").get<bool>();
     v.format = enumValue<PluginFormat>(j, "format", { { "vst3", PluginFormat::vst3 }, { "au", PluginFormat::audioUnit } });
     v.identifier = text(j, "identifier"); v.stateHash = optionalText(j, "stateHash");
     if (!j.at("parameters").is_object()) throw std::invalid_argument("Expected parameter object");

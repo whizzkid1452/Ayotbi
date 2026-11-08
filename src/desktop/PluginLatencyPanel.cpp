@@ -1,0 +1,142 @@
+#include "PluginLatencyPanel.h"
+#include <algorithm>
+#include <cmath>
+
+namespace ayotbi::desktop {
+namespace {
+juce::String text(const char* value) { return juce::String::fromUTF8(value); }
+class PluginRow final : public juce::Component {
+public:
+    PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
+    {
+        setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
+        bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
+    }
+    void sync(const project::ProjectSnapshot& source, const engine::PluginLatency& latency)
+    {
+        source_ = source;
+        const auto owner = source.project->tracks.find(latency.trackId);
+        name_ = (owner == source.project->tracks.end() ? juce::String {} : juce::String(owner->second.name) + text(" · ")) + latency.name;
+        delay_ = juce::String(latency.samples) + text(" 샘플");
+        if (latency.sampleRateHz > 0) delay_ += text(" · ") + juce::String(latency.samples * 1000.0 / latency.sampleRateHz, 3) + " ms";
+        else delay_ += text(" · 재생 준비 전 보고값");
+        bypass_.setTitle(name_ + text(" 우회")); bypass_.setToggleState(source.project->plugins.at(id_).bypassed, juce::dontSendNotification);
+        bypass_.setEnabled(!controller_.busy() && !controller_.inputActive()); repaint();
+    }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(0xff222d38)); g.setColour(juce::Colour(0xffd7e5f2)); g.setFont(juce::FontOptions(14.0f));
+        g.drawFittedText(name_, 116, 10, 470, 42, juce::Justification::centredLeft, 2);
+        g.setColour(juce::Colour(0xff9fb9c7)); g.drawText(delay_, 604, 18, 320, 28, juce::Justification::centredLeft);
+    }
+    void resized() override { bypass_.setBounds(14, 16, 86, 32); }
+private:
+    DesktopController& controller_; project::Id id_; project::ProjectSnapshot source_;
+    juce::ToggleButton bypass_; juce::String name_, delay_;
+};
+class PluginPanel final : public juce::Component, private juce::Timer {
+public:
+    explicit PluginPanel(DesktopController& controller) : controller_(controller)
+    {
+        setSize(1000, 650); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&rows_, false);
+        for (auto* label : { &maximum_, &driver_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffadc2d5)); }
+        for (auto* button : { &scan_, &connect_, &undo_, &redo_, &play_, &save_ }) addAndMakeVisible(button);
+        for (auto* combo : { &tracks_, &effects_ }) addAndMakeVisible(combo);
+        tracks_.setTitle(text("오디오 효과를 넣을 트랙")); effects_.setTitle(text("검사된 오디오 효과"));
+        scan_.onClick = [this] {
+            chooser_ = std::make_unique<juce::FileChooser>(text("오디오 효과 VST3 선택"), juce::File {}, "*.vst3");
+            chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectDirectories,
+                [safe = juce::Component::SafePointer<PluginPanel>(this), track = selectedTrack()](const juce::FileChooser& chooser) {
+                    if (safe && chooser.getResult().exists()) safe->controller_.scanEffect(chooser.getResult(), track);
+                });
+        };
+        connect_.onClick = [this] {
+            const int index = effects_.getSelectedId() - 1;
+            if (index >= 0 && index < static_cast<int>(effectIds_.size())) controller_.connectEffect(selectedTrack(), effectIds_[static_cast<std::size_t>(index)]);
+            timerCallback();
+        };
+        undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); }; redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
+        play_.onClick = [this] { controller_.playPause(); timerCallback(); }; save_.onClick = [this] { controller_.save(); timerCallback(); };
+        timerCallback(); startTimerHz(5);
+    }
+    ~PluginPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colour(0xff17212b)); g.setColour(juce::Colour(0xffdce9f4)); g.setFont(juce::FontOptions(22.0f));
+        g.drawText(text("플러그인 · 우회와 지연"), 24, 12, 600, 36, juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xff99afc4)); g.setFont(juce::FontOptions(12.0f));
+        g.drawText(text("우회해도 실시간 경로 지연 유지 · 입력 중 지연 변경 시 중단 · 직접 듣기는 앱 모니터링 끄기"), 24, 120, 952, 24, juce::Justification::centredLeft);
+        g.drawText(text("보고값은 물리적인 왕복 지연 측정이 아닙니다. 효과를 연결하거나 우회할 때 Undo로 복원할 수 있습니다."), 24, 592, 952, 24, juce::Justification::centredLeft);
+    }
+    void resized() override
+    {
+        play_.setBounds(586, 20, 118, 30); undo_.setBounds(720, 20, 118, 30); redo_.setBounds(850, 20, 126, 30);
+        maximum_.setBounds(20, 58, 956, 26); driver_.setBounds(20, 88, 956, 24);
+        tracks_.setBounds(24, 158, 258, 30); effects_.setBounds(296, 158, 396, 30); scan_.setBounds(706, 158, 126, 30); connect_.setBounds(846, 158, 130, 30);
+        viewport_.setBounds(24, 210, 952, 366); status_.setBounds(20, 620, 794, 24); save_.setBounds(846, 618, 130, 28);
+    }
+private:
+    project::Id selectedTrack() const { const int index = tracks_.getSelectedId() - 1; return index >= 0 && index < static_cast<int>(trackIds_.size()) ? trackIds_[static_cast<std::size_t>(index)] : project::Id {}; }
+    void refreshChoices(const project::ProjectSnapshot& source)
+    {
+        if (trackIds_ != source.project->trackOrder || generation_ != source.generation || revision_ != source.revision) {
+            const auto previous = selectedTrack(); trackIds_ = source.project->trackOrder; tracks_.clear(juce::dontSendNotification);
+            for (std::size_t index = 0; index < trackIds_.size(); ++index) {
+                tracks_.addItem(juce::String(source.project->tracks.at(trackIds_[index]).name), static_cast<int>(index) + 1);
+                if (trackIds_[index] == previous) tracks_.setSelectedId(static_cast<int>(index) + 1, juce::dontSendNotification);
+            }
+            if (!tracks_.getSelectedId() && !trackIds_.empty()) tracks_.setSelectedId(1, juce::dontSendNotification);
+        }
+        const auto descriptions = controller_.effects(); std::vector<std::string> ids;
+        for (const auto& description : descriptions) ids.push_back(plugins::pluginIdentity(description));
+        if (ids != effectIds_) {
+            const auto previous = effects_.getSelectedId() > 0 && effects_.getSelectedId() <= static_cast<int>(effectIds_.size()) ? effectIds_[static_cast<std::size_t>(effects_.getSelectedId() - 1)] : std::string {};
+            effectIds_ = std::move(ids); effects_.clear(juce::dontSendNotification);
+            for (std::size_t index = 0; index < descriptions.size(); ++index) { effects_.addItem(descriptions[index].name, static_cast<int>(index) + 1); if (effectIds_[index] == previous) effects_.setSelectedId(static_cast<int>(index) + 1, juce::dontSendNotification); }
+            if (!effects_.getSelectedId() && !effectIds_.empty()) effects_.setSelectedId(1, juce::dontSendNotification);
+        }
+    }
+    void timerCallback() override
+    {
+        const auto source = controller_.snapshot(); refreshChoices(source); const auto result = controller_.pluginLatencyStatus();
+        if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+            maximum_.setText(text("플러그인 지연 보고 실패"), juce::dontSendNotification); driver_.setText({}, juce::dontSendNotification); status_.setText(juce::String(error->message), juce::dontSendNotification); return;
+        }
+        const auto& report = std::get<PluginLatencyStatus>(result); std::vector<project::Id> ids;
+        for (const auto& plugin : report.plugins) ids.push_back(plugin.id);
+        if (ids != pluginIds_ || source.generation != generation_) {
+            pluginRows_.clear(); pluginIds_ = std::move(ids);
+            for (std::size_t index = 0; index < pluginIds_.size(); ++index) {
+                auto row = std::make_unique<PluginRow>(controller_, pluginIds_[index]); rows_.addAndMakeVisible(*row); row->setBounds(0, static_cast<int>(index) * 72, 940, 64); pluginRows_.push_back(std::move(row));
+            }
+            rows_.setSize(940, std::max(366, static_cast<int>(pluginRows_.size()) * 72));
+        }
+        for (std::size_t index = 0; index < pluginRows_.size(); ++index) pluginRows_[index]->sync(source, report.plugins[index]);
+        auto maximum = text("최대 플러그인 경로 추정: ") + juce::String(report.paths.masterSamples) + text(" 샘플");
+        const bool prepared = report.sampleRateHz > 0 && std::all_of(report.plugins.begin(), report.plugins.end(), [&](const auto& plugin) { return std::abs(plugin.sampleRateHz - report.sampleRateHz) < 0.01; });
+        maximum += prepared ? text(" · ") + juce::String(report.paths.masterSamples * 1000.0 / report.sampleRateHz, 3) + " ms" : text(" · 장치 준비 후 ms 표시");
+        maximum_.setText(maximum, juce::dontSendNotification);
+        driver_.setText(report.sampleRateHz > 0 ? text("드라이버 보고 · 입력 ") + (report.inputSamples ? juce::String(*report.inputSamples) : text("보고 없음"))
+            + text(" · 출력 ") + (report.outputSamples ? juce::String(*report.outputSamples) : text("보고 없음")) + text(" 샘플 · ") + juce::String(report.sampleRateHz, 0) + " Hz" : text("드라이버: 장치 닫힘"), juce::dontSendNotification);
+        const bool available = !controller_.busy() && !controller_.inputActive(); scan_.setEnabled(available && !selectedTrack().empty()); connect_.setEnabled(available && !selectedTrack().empty() && !effectIds_.empty());
+        undo_.setEnabled(available && controller_.canUndo()); redo_.setEnabled(available && controller_.canRedo()); status_.setText(controller_.status(), juce::dontSendNotification);
+        play_.setEnabled(available); play_.setButtonText(controller_.playing() ? text("정지") : text("재생")); save_.setEnabled(available);
+        generation_ = source.generation; revision_ = source.revision;
+    }
+    DesktopController& controller_; juce::Viewport viewport_; juce::Component rows_;
+    std::vector<std::unique_ptr<PluginRow>> pluginRows_; std::vector<project::Id> pluginIds_, trackIds_; std::vector<std::string> effectIds_;
+    project::Id generation_; project::Revision revision_ = 0;
+    juce::Label maximum_, driver_, status_; juce::ComboBox tracks_, effects_;
+    juce::TextButton scan_ { text("효과 검사") }, connect_ { text("효과 연결") }, undo_ { text("실행 취소") }, redo_ { text("다시 실행") };
+    juce::TextButton play_ { text("재생") }, save_ { text("저장") };
+    std::unique_ptr<juce::FileChooser> chooser_;
+};
+class PluginWindow final : public juce::DialogWindow {
+public:
+    explicit PluginWindow(DesktopController& controller) : DialogWindow(text("플러그인·지연"), juce::Colour(0xff17212b), true)
+    { setUsingNativeTitleBar(true); setContentOwned(new PluginPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true); }
+    void closeButtonPressed() override { setVisible(false); }
+};
+}
+std::unique_ptr<juce::DialogWindow> createPluginLatencyWindow(DesktopController& controller) { return std::make_unique<PluginWindow>(controller); }
+}

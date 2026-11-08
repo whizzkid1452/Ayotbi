@@ -1,6 +1,7 @@
 #include "MixerPanel.h"
 #include "RoutingPanel.h"
 #include "AutomationPanel.h"
+#include "PluginLatencyPanel.h"
 #include <cmath>
 
 namespace ayotbi::desktop {
@@ -118,9 +119,10 @@ public:
     explicit MixerPanel(DesktopController& controller) : controller_(controller)
     {
         setSize(1000, 622); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(false, true);
-        for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_, &automation_ }) addAndMakeVisible(button);
+        for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_, &automation_, &plugins_ }) addAndMakeVisible(button);
         routing_.onClick = [this] { routingWindow_ = createRoutingWindow(controller_); };
         automation_.onClick = [this] { automationWindow_ = createAutomationWindow(controller_); };
+        plugins_.onClick = [this] { pluginWindow_ = createPluginLatencyWindow(controller_); };
         undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); };
         redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
         play_.onClick = [this] { controller_.playPause(); }; reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
@@ -133,11 +135,12 @@ public:
         g.fillAll(juce::Colour(0xff141b23)); g.setColour(juce::Colour(0xffe2eaf3)); g.setFont(juce::FontOptions(22.0f));
         g.drawText(juce::String::fromUTF8("믹서"), 24, 12, 220, 36, juce::Justification::centredLeft);
         g.setColour(juce::Colour(0xff98a9ba)); g.setFont(juce::FontOptions(12.0f));
-        g.drawText(juce::String::fromUTF8("M: 음소거 · S: 솔로 · 슬라이더 두 번 클릭: 0으로 복원 · 드래그 한 번은 Undo 한 번"), 24, 56, 930, 24, juce::Justification::centredLeft);
+        g.drawText(juce::String::fromUTF8("M: 음소거 · S: 솔로 · 슬라이더 두 번 클릭: 0으로 복원 · 드래그 한 번은 Undo 한 번"), 24, 56, 750, 24, juce::Justification::centredLeft);
     }
     void resized() override
     {
         automation_.setBounds(104, 16, 136, 30); routing_.setBounds(252, 16, 160, 30); reset_.setBounds(428, 16, 144, 30); undo_.setBounds(584, 16, 112, 30); redo_.setBounds(708, 16, 112, 30); play_.setBounds(832, 16, 144, 30);
+        plugins_.setBounds(788, 56, 188, 28);
         viewport_.setBounds(16, 96, 968, 498); status_.setBounds(20, 594, 956, 24);
     }
 private:
@@ -169,8 +172,10 @@ private:
     project::Id generation_;
     std::unique_ptr<juce::DialogWindow> routingWindow_;
     std::unique_ptr<juce::DialogWindow> automationWindow_;
+    std::unique_ptr<juce::DialogWindow> pluginWindow_;
     juce::TextButton routing_ { juce::String::fromUTF8("버스·라우팅") };
     juce::TextButton automation_ { juce::String::fromUTF8("오토메이션") };
+    juce::TextButton plugins_ { juce::String::fromUTF8("플러그인·지연") };
     juce::TextButton reset_ { juce::String::fromUTF8("피크 표시 지우기") }, undo_ { juce::String::fromUTF8("실행 취소") },
         redo_ { juce::String::fromUTF8("다시 실행") }, play_ { juce::String::fromUTF8("재생") };
     juce::Label status_;

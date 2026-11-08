@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include <algorithm>
 #include "storage/FileIO.h"
 #include <cmath>
 
@@ -51,27 +52,41 @@ void DesktopController::addMidiTrack()
 
 void DesktopController::scanInstrument(const juce::File& file, const project::Id& autoConnect)
 {
+    scanPluginForRole(file, autoConnect, true);
+}
+void DesktopController::scanEffect(const juce::File& file, const project::Id& autoConnect)
+{
+    scanPluginForRole(file, autoConnect, false);
+}
+void DesktopController::scanPluginForRole(const juce::File& file, const project::Id& autoConnect, bool instrument)
+{
     if (busy() || inputActive()) return;
-    if (!file.exists()) { changed(juce::String::fromUTF8("악기 파일을 찾지 못했습니다. 기본 악기 빌드 또는 설치 상태를 확인하세요.")); return; }
-    busy_ = true; changed(juce::String::fromUTF8("별도 프로세스에서 악기를 검사하는 중…"));
+    if (!file.exists()) { changed(juce::String::fromUTF8("플러그인 파일을 찾지 못했습니다. 빌드 또는 설치 상태를 확인하세요.")); return; }
+    busy_ = true; changed(juce::String::fromUTF8("별도 프로세스에서 플러그인을 검사하는 중…"));
     const auto generation = snapshot().generation;
     const auto catalogue = catalogueFile_;
-    io_.addJob([owner = std::weak_ptr(completion_), generation, file, catalogue, autoConnect] {
+    io_.addJob([owner = std::weak_ptr(completion_), generation, file, catalogue, autoConnect, instrument] {
         auto scanned = plugins::scanPlugin(file);
         if (const auto* descriptions = std::get_if<std::vector<juce::PluginDescription>>(&scanned)) {
             auto saved = plugins::saveCatalogue(catalogue, *descriptions);
             if (const auto* error = std::get_if<storage::StoreError>(&saved)) scanned = *error;
         }
-        post(owner, [result = std::move(scanned), generation, autoConnect](DesktopController& self) {
+        post(owner, [result = std::move(scanned), generation, autoConnect, instrument](DesktopController& self) {
             self.busy_ = false;
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.changed(error->message); return; }
             const auto& descriptions = std::get<std::vector<juce::PluginDescription>>(result);
             self.registerPlugins(descriptions);
-            if (!autoConnect.empty() && self.snapshot().generation == generation
-                && descriptions.size() == 1 && descriptions.front().isInstrument) {
-                self.connectInstrument(autoConnect, plugins::pluginIdentity(descriptions.front())); return;
+            if (std::none_of(descriptions.begin(), descriptions.end(), [instrument](const auto& description) { return description.isInstrument == instrument; })) {
+                self.changed(instrument ? juce::String::fromUTF8("이 파일에는 연결할 악기가 없습니다. 악기 VST3를 선택해주세요.")
+                    : juce::String::fromUTF8("이 파일에는 연결할 오디오 효과가 없습니다. 효과 VST3를 선택해주세요.")); return;
             }
-            self.changed(juce::String::fromUTF8("검사 완료 · 목록에서 악기를 선택해 연결하세요."));
+            if (!autoConnect.empty() && self.snapshot().generation == generation
+                && descriptions.size() == 1 && descriptions.front().isInstrument == instrument) {
+                const auto identity = plugins::pluginIdentity(descriptions.front());
+                if (instrument) self.connectInstrument(autoConnect, identity); else self.connectEffect(autoConnect, identity);
+                return;
+            }
+            self.changed(juce::String::fromUTF8("검사 완료 · 목록에서 해당 종류의 플러그인을 선택해 연결하세요."));
         });
     });
 }
@@ -86,11 +101,13 @@ void DesktopController::connectInstrument(const project::Id& trackId, const std:
         || description == plugins_.end() || !description->second.isInstrument) {
         changed(juce::String::fromUTF8("MIDI 트랙과 검사된 악기를 선택해주세요.")); return;
     }
-    if (!track->second.pluginChain.empty()) {
+    if (std::any_of(track->second.pluginChain.begin(), track->second.pluginChain.end(), [this, &source](const auto& id) {
+        const auto known = plugins_.find(source.project->plugins.at(id).identifier); return known != plugins_.end() && known->second.isInstrument;
+    })) {
         changed(juce::String::fromUTF8("이미 악기가 연결되어 있습니다. 먼저 실행 취소하거나 새 MIDI 트랙을 만드세요.")); return;
     }
     auto updated = track->second;
-    const auto id = newId(); updated.pluginChain.push_back(id);
+    const auto id = newId(); updated.pluginChain.insert(updated.pluginChain.begin(), id);
     project::Plugin plugin; plugin.identifier = identity;
     if (execute(project::Apply { { project::Put<project::Plugin> { id, plugin },
         project::Put<project::Track> { trackId, updated, project::PutMode::replace } } }))

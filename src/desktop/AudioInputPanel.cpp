@@ -9,7 +9,7 @@ class AudioInputPanel final : public juce::Component, private juce::Timer {
 public:
     explicit AudioInputPanel(DesktopController& controller) : controller_(controller), choices_(controller.audioDeviceChoices())
     {
-        setSize(620, 560);
+        setSize(620, 600);
         for (auto* combo : { &type_, &input_, &output_, &target_, &channels_, &sampleRate_, &blockSize_ }) addAndMakeVisible(combo);
         type_.setTitle(juce::String::fromUTF8("오디오 드라이버")); input_.setTitle(juce::String::fromUTF8("입력 장치"));
         output_.setTitle(juce::String::fromUTF8("출력 장치")); target_.setTitle(juce::String::fromUTF8("녹음 트랙"));
@@ -40,6 +40,7 @@ public:
                 });
         };
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
+        addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
         status_.setFont(juce::Font(juce::FontOptions(13.0f)));
         updateTracks(false); startTimerHz(5);
     }
@@ -53,7 +54,7 @@ public:
             juce::String::fromUTF8("녹음 트랙"), juce::String::fromUTF8("입력 채널"), juce::String::fromUTF8("샘플레이트 / 버퍼"), juce::String::fromUTF8("추가 보정 (ms)") };
         for (int index = 0; index < 7; ++index) g.drawText(labels[index], 24, 68 + index * 42, 145, 30, juce::Justification::centredLeft);
         g.setColour(juce::Colour(0xff92a2b4));
-        g.drawFittedText(juce::String::fromUTF8("장치·그래프 지연은 엔진이 보정합니다. 추가 보정은 루프백 측정값만 입력하세요.\n최대 1시간 녹음 · 정지 후 자산 등록 · 원본 파일 보존"), 24, 368, 570, 42, juce::Justification::centredLeft, 2);
+        g.drawFittedText(juce::String::fromUTF8("앱 듣기는 플러그인 보상 경로를 사용합니다. 직접 듣기는 앱 모니터링을 끄세요.\n추가 보정은 루프백 실측값만 입력 · 최대 1시간 · 정지 후 원본 보존"), 24, 410, 570, 42, juce::Justification::centredLeft, 2);
     }
 
     void resized() override
@@ -62,8 +63,9 @@ public:
         target_.setBounds(180, 194, 294, 30); newTrack_.setBounds(484, 194, 110, 30);
         channels_.setBounds(180, 236, 414, 30); sampleRate_.setBounds(180, 278, 240, 30); blockSize_.setBounds(432, 278, 162, 30);
         adjustment_.setBounds(180, 320, 130, 30); monitor_.setBounds(330, 320, 264, 30);
-        record_.setBounds(24, 426, 174, 36); listen_.setBounds(220, 426, 174, 36); stop_.setBounds(416, 426, 178, 36);
-        recover_.setBounds(24, 482, 174, 32); status_.setBounds(214, 474, 384, 68);
+        latency_.setBounds(20, 366, 574, 34);
+        record_.setBounds(24, 470, 174, 36); listen_.setBounds(220, 470, 174, 36); stop_.setBounds(416, 470, 178, 36);
+        recover_.setBounds(24, 526, 174, 32); status_.setBounds(214, 518, 384, 68);
     }
 
 private:
@@ -114,6 +116,10 @@ private:
         record_.setEnabled(available && !targets_.empty()); listen_.setEnabled(available && !targets_.empty());
         newTrack_.setEnabled(available); stop_.setEnabled(controller_.inputActive());
         recover_.setEnabled(available);
+        const auto report = controller_.pluginLatencyStatus();
+        if (const auto* error = std::get_if<storage::StoreError>(&report)) latency_.setText(juce::String::fromUTF8("플러그인 지연 보고 실패: ") + juce::String(error->message), juce::dontSendNotification);
+        else latency_.setText(juce::String::fromUTF8("최대 플러그인 경로 추정: ") + juce::String(std::get<PluginLatencyStatus>(report).paths.masterSamples)
+            + juce::String::fromUTF8(" 샘플 · 입력 중 지연 변경 시 중단"), juce::dontSendNotification);
         if (observedStatus_ != controller_.status()) {
             observedStatus_ = controller_.status(); status_.setText(observedStatus_, juce::dontSendNotification);
         }
@@ -128,7 +134,7 @@ private:
     juce::ToggleButton monitor_;
     juce::TextButton record_ { juce::String::fromUTF8("녹음 시작") }, listen_ { juce::String::fromUTF8("입력 모니터링") },
         stop_ { juce::String::fromUTF8("입력·녹음 정지") }, newTrack_ { juce::String::fromUTF8("트랙 추가") }, recover_ { juce::String::fromUTF8("중단된 WAV 복구") };
-    juce::Label status_;
+    juce::Label status_, latency_;
     juce::String observedStatus_;
     std::unique_ptr<juce::FileChooser> chooser_;
 };

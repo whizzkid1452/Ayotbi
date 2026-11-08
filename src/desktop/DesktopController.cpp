@@ -12,6 +12,7 @@ class DesktopBehaviour final : public te::EngineBehaviour {
 public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }
+    bool shouldBypassedPluginsBeRemovedFromPlaybackGraph() override { return false; }
 };
 
 class DesktopStorage final : public te::PropertyStorage {
@@ -468,7 +469,10 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
 {
     recorder_->detach();
     const auto closeError = closeInputDevice();
-    if (!recordingSource_) { changed(juce::String::fromUTF8("입력 모니터링 정지됨 ") + closeError); return; }
+    if (!recordingSource_) { changed(juce::String::fromUTF8("입력 모니터링 정지됨 ") + recording.warning + " " + closeError); return; }
+    if (recording.fault == engine::RecordingFault::pluginLatencyChanged) {
+        recordingSource_.reset(); changed(recording.warning + juce::String::fromUTF8(" · 원본 폴더: ") + recordingFolder_.getFullPathName()); return;
+    }
     if (recording.takes.empty()) {
         recordingSource_.reset();
         changed(juce::String::fromUTF8("등록할 녹음이 없습니다. 복구 폴더: ") + recordingFolder_.getFullPathName() + " " + recording.warning + " " + closeError); return;

@@ -52,7 +52,7 @@
 - [x] P26 이력·충돌 해결 UI·병합 커밋. 두 커밋 비교, 기준 커밋에서 새 분기, 문서·미디어·실행 후보 검사와 두 부모의 새 결과 브랜치 공개. 실제 Git 검사 45개 조건, macOS 전체 CTest 37개·헤드리스 20개 통과, 마지막 화면 변경의 네이티브 검사 재통과. [커밋 비교와 병합](local-merge-workflow.md) 참고.
 - [x] P27 Go·PostgreSQL 공용 계정·초대·역할, 브라우저 로그인과 네이티브 PKCE 코드 교환·OS 자격 증명 저장소, 헤드리스 도구 실행 경계. 테스트 OIDC와 PostgreSQL 통합 검사, 실제 헤드리스 도구 호출, macOS 로그인 창 확인. 운영 로그인은 검증 투두에 보류. [협업 계정](collaboration-identity.md) 참고.
 - [x] P28 인증된 Git Smart HTTP. 프로젝트별 private bare 저장소와 실제 Git 복제·가져오기·밀어넣기, 청크 수신, 역할·경로 격리 확인. [협업 Git 전송](collaboration-git-http.md) 참고.
-- [ ] P29 LFS API·S3 미디어
+- [x] P29 Git LFS Batch·검증·S3 저장. 실제 Git LFS로 업로드·복제 복원, 중복 생략, 해시 오류·프로젝트 분리·권한 철회 검사. [협업 미디어](collaboration-lfs.md) 참고.
 - [ ] P30 수신 검증·공유 브랜치 갱신 보호
 - [ ] P31 데스크톱 원격 동기화
 - [ ] P32 PR·댓글·병합 API

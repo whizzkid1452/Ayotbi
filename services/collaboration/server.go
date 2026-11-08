@@ -27,6 +27,7 @@ type Config struct {
 	AllowLoopbackHTTP bool
 	ProjectToolPath   string
 	Git               GitConfig
+	S3                S3Config
 }
 
 type Server struct {
@@ -40,6 +41,8 @@ type Server struct {
 	mux            *http.ServeMux
 	projectTool    ProjectTool
 	git            *GitRepositories
+	blobs          BlobStore
+	lfsSlots       chan struct{}
 }
 
 func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server, error) {
@@ -104,6 +107,15 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server,
 			return nil, err
 		}
 	}
+	if config.S3 != (S3Config{}) {
+		if server.git == nil {
+			return nil, errors.New("object storage requires Git to be configured")
+		}
+		server.blobs, err = newS3Store(ctx, config.S3, config.AllowLoopbackHTTP)
+		if err != nil {
+			return nil, err
+		}
+	}
 	server.routes()
 	return server, nil
 }
@@ -126,6 +138,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) routes() {
+	if s.blobs != nil {
+		s.lfsSlots = make(chan struct{}, 4)
+	}
+
 	if s.git != nil {
 		s.mux.HandleFunc("/git/{repository}/{operation...}", s.withGitSession(s.gitHTTP))
 	}
@@ -176,7 +192,9 @@ func errorType(err error) string {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }

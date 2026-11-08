@@ -51,7 +51,7 @@ func gitClient(t *testing.T, executable, dir, token string, success bool, args .
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), executable, args...)
 	cmd.Dir = dir
-	cmd.Env = []string{"LC_ALL=C", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.test", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.test"}
 	if token != "" {
 		credentials := base64.StdEncoding.EncodeToString([]byte("ayotbi:" + token))

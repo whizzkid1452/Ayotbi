@@ -46,6 +46,11 @@ func (s *Server) gitHTTP(w http.ResponseWriter, r *http.Request, session Session
 		return
 	}
 
+	if strings.HasPrefix(operation, "info/lfs/") {
+		s.lfsHTTP(w, r, session, projectID, operation)
+		return
+	}
+
 	service, ok := requestedGitService(r, operation)
 	if !ok {
 		problem(w, http.StatusNotFound, "git_operation_not_found")
@@ -109,15 +114,8 @@ func (s *Server) gitHTTP(w http.ResponseWriter, r *http.Request, session Session
 		}
 	}
 
-	if service == receivePack && r.Method == http.MethodPost {
-		var current Role
-		err := s.pool.QueryRow(ctx, `SELECT m.role FROM memberships m
-  JOIN sessions s ON s.account_id = m.account_id
-  WHERE m.project_id = $1 AND m.account_id = $2 AND s.token_hash = $3 AND s.kind = 'native' AND s.expires_at > now()`,
-			projectID, session.AccountID, session.tokenHash).Scan(&current)
-		if !requireRole(w, current, err, current.canWrite()) {
-			return
-		}
+	if service == receivePack && r.Method == http.MethodPost && !s.requireGitWrite(w, ctx, projectID, session) {
+		return
 	}
 
 	if _, err := s.git.repository(ctx, projectID); err != nil {
@@ -126,6 +124,15 @@ func (s *Server) gitHTTP(w http.ResponseWriter, r *http.Request, session Session
 	}
 
 	s.git.serveBackend(ctx, w, r, session, "/"+repository+"/"+operation, body, size)
+}
+
+func (s *Server) requireGitWrite(w http.ResponseWriter, ctx context.Context, projectID string, session Session) bool {
+	var role Role
+	err := s.pool.QueryRow(ctx, `SELECT m.role FROM memberships m
+ JOIN sessions s ON s.account_id = m.account_id
+ WHERE m.project_id = $1 AND m.account_id = $2 AND s.token_hash = $3 AND s.kind = 'native' AND s.expires_at > now()`,
+		projectID, session.AccountID, session.tokenHash).Scan(&role)
+	return requireRole(w, role, err, role.canWrite())
 }
 
 func requestedGitService(r *http.Request, operation string) (string, bool) {

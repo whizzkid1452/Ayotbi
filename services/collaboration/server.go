@@ -33,6 +33,7 @@ type Config struct {
 }
 
 type Server struct {
+	metrics        serviceMetrics
 	renderer       *reviewRenderer
 	pool           *pgxpool.Pool
 	config         Config
@@ -165,7 +166,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Robots-Tag", "noindex")
-	s.mux.ServeHTTP(w, r)
+	s.serveObserved(w, r)
 }
 
 func (s *Server) routes() {
@@ -183,6 +184,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("/git/{repository}/{operation...}", s.withGitSession(s.gitHTTP))
 	}
 
+	s.mux.HandleFunc("GET /v1/operations", s.withSession(s.operations))
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.pool.Ping(r.Context()); err != nil {
 			problem(w, http.StatusServiceUnavailable, "database_unavailable")

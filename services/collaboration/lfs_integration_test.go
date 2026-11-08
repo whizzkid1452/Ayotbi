@@ -175,6 +175,25 @@ func TestGitLFSObjectRoundTrip(t *testing.T) {
 		t.Fatal("Git LFS did not materialize the verified media")
 	}
 
+	interrupted, err := http.NewRequestWithContext(t.Context(), http.MethodPut,
+		other+"/objects/"+object.OID+"?size="+strconv.FormatInt(object.Size, 10), bytes.NewReader(media[:32]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted.ContentLength = object.Size
+	interrupted.SetBasicAuth("ayotbi", ownerToken)
+	aborted, err := listener.Client().Do(interrupted)
+	if aborted != nil {
+		aborted.Body.Close()
+	}
+	if err == nil && (aborted == nil || aborted.StatusCode == 200) {
+		t.Fatal("partial LFS upload succeeded")
+	}
+	response(t, listener.Client(), "GET", other+"/objects/"+object.OID, ownerToken, "", nil, 404, nil)
+	if writes() != 1 {
+		t.Fatal("interrupted upload published bytes")
+	}
+
 	corrupt, err := http.NewRequestWithContext(t.Context(), http.MethodPut,
 		other+"/objects/"+object.OID+"?size="+strconv.FormatInt(object.Size, 10), bytes.NewReader(bytes.Repeat([]byte{0}, len(media))))
 	if err != nil {

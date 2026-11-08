@@ -474,6 +474,137 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 					t.Fatalf("unavailable plugin did not mark render incomplete: %+v", missingVersions)
 				}
 				response(t, listener.Client(), "GET", pluginURL+"/media/"+missing.ID+"/wav", reviewerToken, "", nil, 404, nil)
+
+				t.Run("snapshot_restore", func(t *testing.T) {
+					shared, err := AcquireMaintenance(t.Context(), pool, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					exclusive, err := AcquireMaintenance(t.Context(), pool, true)
+					if err == nil {
+						exclusive()
+						shared()
+						t.Fatal("maintenance overlapped the running service")
+					}
+					shared()
+					release, err := AcquireMaintenance(t.Context(), pool, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer release()
+
+					expiry := queue(currentURL, current.BaseOID)
+					if expiry.State != "ready" {
+						t.Fatal("ready render changed on repeat")
+					}
+					var pending reviewMedia
+					response(t, listener.Client(), "POST", currentURL+"/media", editorToken, "",
+						map[string]any{"commit_oid": current.BaseOID, "begin_seconds": 0, "end_seconds": 0.5}, 202, &pending)
+					if _, err := pool.Exec(t.Context(), `UPDATE review_media_versions SET state='running',attempts=1,lease_id=gen_random_uuid(),
+      lease_until=now()-interval '1 second' WHERE id=$1`, pending.ID); err != nil {
+						t.Fatal(err)
+					}
+
+					snapshotFolder := filepath.Join(root, "backup")
+					origin := snapshotState{pool: pool, git: repositories, blobs: blobs}
+					if err := origin.snapshot(t.Context(), snapshotFolder); err != nil {
+						t.Fatal(err)
+					}
+					archive, err := readSnapshot(snapshotFolder)
+					if err != nil || len(archive.Objects) < 2 || len(archive.Repositories) != 1 {
+						t.Fatalf("backup did not contain Git and media: %v", err)
+					}
+
+					restoredPool := integrationPool(t)
+					restoredGit, err := NewGitRepositories(t.Context(), GitConfig{Root: filepath.Join(root, "restored-git"), Executable: git})
+					if err != nil {
+						t.Fatal(err)
+					}
+					restoredBlobs, _ := testObjectStore(t)
+					restored := snapshotState{pool: restoredPool, git: restoredGit, blobs: restoredBlobs}
+					if err := restored.restore(t.Context(), snapshotFolder); err != nil {
+						t.Fatal(err)
+					}
+					if err := restored.restore(t.Context(), snapshotFolder); err == nil {
+						t.Fatal("restore accepted a populated database")
+					}
+
+					bare, err := restoredGit.repository(t.Context(), projectID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					gotRefs, err := snapshotRefs(t.Context(), restoredGit, bare)
+					if err != nil || gotRefs != archive.Repositories[0].Refs {
+						t.Fatal("Git refs differed after restore")
+					}
+
+					restoredServer := &Server{pool: restoredPool, git: restoredGit, blobs: restoredBlobs, renderer: handler.renderer, projectTool: tool, mux: http.NewServeMux()}
+					restoredServer.receive, err = startReceiveGate(hook, 2, restoredServer.validateReceive)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer restoredServer.Close()
+					restoredServer.routes()
+					restarted := httptest.NewServer(restoredServer)
+					defer restarted.Close()
+					response(t, restarted.Client(), "GET", restarted.URL+"/v1/me", reviewerToken, "", nil, 401, nil)
+					afterLogin, err := createSession(t.Context(), restoredPool, reviewer, "native")
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					restoredURL := restarted.URL + "/v1/projects/" + projectID + "/reviews/" + current.ID
+					var rebuilt review
+					response(t, restarted.Client(), "GET", restoredURL, afterLogin, "", nil, 200, &rebuilt)
+					if rebuilt.MergedOID != merged.MergedOID {
+						t.Fatal("review merge was lost")
+					}
+					readback, err := http.NewRequestWithContext(t.Context(), "GET", restoredURL+"/media/"+queued.ID+"/wav", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					readback.Header.Set("Authorization", "Bearer "+afterLogin)
+					result, err := restarted.Client().Do(readback)
+					if err != nil {
+						t.Fatal(err)
+					}
+					waveform, err := io.ReadAll(result.Body)
+					result.Body.Close()
+					if err != nil || result.StatusCode != 200 || !bytes.Equal(waveform, actual) {
+						t.Fatal("restored WAV differs")
+					}
+					response(t, restarted.Client(), "GET", restarted.URL+"/v1/operations", afterLogin, "", nil, 403, nil)
+					if _, err := restoredPool.Exec(t.Context(), `UPDATE accounts SET operator=true WHERE id=$1`, owner); err != nil {
+						t.Fatal(err)
+					}
+					operatorToken, err := createSession(t.Context(), restoredPool, owner, "native")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var metrics map[string]any
+					response(t, restarted.Client(), "GET", restarted.URL+"/v1/operations", operatorToken, "", nil, 200, &metrics)
+					if metrics["lfs_objects"].(float64) < 1 || metrics["requests"] == nil {
+						t.Fatal("restored operation metrics were missing")
+					}
+
+					worked, err := restoredServer.workReviewRender(t.Context())
+					if err != nil || !worked {
+						t.Fatalf("restored renderer did not recover job: %v", err)
+					}
+					var state, reason string
+					if err := restoredPool.QueryRow(t.Context(), `SELECT state,coalesce(reason,'') FROM review_media_versions WHERE id=$1`, pending.ID).Scan(&state, &reason); err != nil || state != "ready" {
+						t.Fatalf("restored render did not complete: %s %s %v", state, reason, err)
+					}
+
+					damaged := filepath.Join(snapshotFolder, archive.Tables[0].Path)
+					if err := os.WriteFile(damaged, []byte("damaged"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := readSnapshot(snapshotFolder); err == nil {
+						t.Fatal("damaged backup passed its checksum")
+					}
+				})
+
 			})
 		}
 

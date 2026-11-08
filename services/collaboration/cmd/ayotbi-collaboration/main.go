@@ -26,10 +26,60 @@ func main() {
 		return
 	}
 
+	if len(os.Args) == 3 && (os.Args[1] == "snapshot" || os.Args[1] == "restore") {
+		if err := maintenance(os.Args[1], os.Args[2]); err != nil {
+			slog.Error("collaboration maintenance failed", "reason", err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: ayotbi-collaboration [snapshot|restore <folder>]")
+		os.Exit(2)
+	}
+
 	if err := run(); err != nil {
 		slog.Error("collaboration service stopped", "reason", err.Error())
 		os.Exit(1)
 	}
+}
+
+func storageSettings() collaboration.MaintenanceConfig {
+	return collaboration.MaintenanceConfig{
+		Git:               collaboration.GitConfig{Root: os.Getenv("AYOTBI_GIT_ROOT"), Executable: os.Getenv("AYOTBI_GIT_EXECUTABLE")},
+		S3:                collaboration.S3Config{Bucket: os.Getenv("AYOTBI_S3_BUCKET"), Region: os.Getenv("AYOTBI_S3_REGION"), Endpoint: os.Getenv("AYOTBI_S3_ENDPOINT")},
+		AllowLoopbackHTTP: os.Getenv("AYOTBI_ALLOW_LOOPBACK_HTTP") == "1",
+	}
+}
+
+func maintenance(action, folder string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	pool, err := openDatabase(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if err := collaboration.RunMaintenance(ctx, pool, storageSettings(), action, folder); err != nil {
+		return err
+	}
+	slog.Info("collaboration maintenance complete", "action", action)
+	return nil
+}
+
+func openDatabase(ctx context.Context) (*pgxpool.Pool, error) {
+	dsn := os.Getenv("AYOTBI_DATABASE_URL")
+	if dsn == "" {
+		return nil, errors.New("AYOTBI_DATABASE_URL is required")
+	}
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, errors.New("invalid database configuration")
+	}
+
+	return pool, nil
 }
 
 func run() error {
@@ -38,15 +88,16 @@ func run() error {
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	dsn := os.Getenv("AYOTBI_DATABASE_URL")
-	if dsn == "" {
-		return errors.New("AYOTBI_DATABASE_URL is required")
-	}
-	pool, err := pgxpool.New(startup, dsn)
+	pool, err := openDatabase(startup)
 	if err != nil {
-		return errors.New("invalid database configuration")
+		return err
 	}
 	defer pool.Close()
+	release, err := collaboration.AcquireMaintenance(startup, pool, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	if err := collaboration.Migrate(startup, pool); err != nil {
 		return errors.New("database migration failed")
@@ -66,15 +117,16 @@ func run() error {
 		return errors.New("service executable path unavailable")
 	}
 
+	storage := storageSettings()
 	handler, err := collaboration.NewServer(startup, pool, collaboration.Config{
 		Origin: os.Getenv("AYOTBI_ORIGIN"), Issuer: os.Getenv("AYOTBI_OIDC_ISSUER"),
 		ClientID: os.Getenv("AYOTBI_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("AYOTBI_OIDC_CLIENT_SECRET"),
-		BootstrapEmail: os.Getenv("AYOTBI_BOOTSTRAP_EMAIL"), AllowLoopbackHTTP: os.Getenv("AYOTBI_ALLOW_LOOPBACK_HTTP") == "1",
+		BootstrapEmail: os.Getenv("AYOTBI_BOOTSTRAP_EMAIL"), AllowLoopbackHTTP: storage.AllowLoopbackHTTP,
 		ProjectToolPath:       os.Getenv("AYOTBI_PROJECT_TOOL"),
 		ReceiveHookExecutable: executable,
 		Renderer:              collaboration.RendererConfig{Executable: os.Getenv("AYOTBI_RENDER_WORKER"), PluginRegistry: os.Getenv("AYOTBI_RENDER_PLUGIN_REGISTRY")},
-		Git:                   collaboration.GitConfig{Root: os.Getenv("AYOTBI_GIT_ROOT"), Executable: os.Getenv("AYOTBI_GIT_EXECUTABLE")},
-		S3:                    collaboration.S3Config{Bucket: os.Getenv("AYOTBI_S3_BUCKET"), Region: os.Getenv("AYOTBI_S3_REGION"), Endpoint: os.Getenv("AYOTBI_S3_ENDPOINT")},
+		Git:                   storage.Git,
+		S3:                    storage.S3,
 	})
 	if err != nil {
 		return err

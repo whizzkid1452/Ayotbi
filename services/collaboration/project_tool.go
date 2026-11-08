@@ -48,6 +48,10 @@ func (tool ProjectTool) Validate(ctx context.Context, project []byte) (ToolResul
 	return tool.run(ctx, "validate", [][]byte{project})
 }
 
+func (tool ProjectTool) VersionManifest(ctx context.Context, project []byte) (ToolResult, error) {
+	return tool.run(ctx, "version-manifest", [][]byte{project})
+}
+
 func (tool ProjectTool) MusicDiff(ctx context.Context, before, after []byte) (ToolResult, error) {
 	return tool.run(ctx, "music-diff", [][]byte{before, after})
 }

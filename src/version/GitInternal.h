@@ -1,12 +1,11 @@
 #pragma once
 
 #include "GitRepository.h"
+#include "VersionFormat.h"
 #include <stdexcept>
 
 namespace ayotbi::version::detail {
 namespace fs = std::filesystem;
-inline constexpr auto attributes = "assets/*.wav filter=lfs diff=lfs merge=lfs -text\nplugin-states/*.bin filter=lfs diff=lfs merge=lfs -text\nproject.json text eol=lf\n";
-inline constexpr auto ignores = "/.local/\n/assets/*\n/plugin-states/*\n/exports/\n.DS_Store\n";
 struct Failure : std::runtime_error {
     std::string code;
     Failure(std::string value, std::string message) : std::runtime_error(std::move(message)), code(std::move(value)) {}

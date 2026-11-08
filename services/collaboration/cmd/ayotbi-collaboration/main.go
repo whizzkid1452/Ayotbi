@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,6 +18,14 @@ import (
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "pre-receive" {
+		if err := collaboration.RunReceiveHook(context.Background(), os.Stdin, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(); err != nil {
 		slog.Error("collaboration service stopped", "reason", err.Error())
 		os.Exit(1)
@@ -51,17 +61,25 @@ func run() error {
 		return errors.New("AYOTBI_LISTEN must bind to a loopback IP behind the TLS proxy")
 	}
 
+	executable, err := os.Executable()
+	if err != nil {
+		return errors.New("service executable path unavailable")
+	}
+
 	handler, err := collaboration.NewServer(startup, pool, collaboration.Config{
 		Origin: os.Getenv("AYOTBI_ORIGIN"), Issuer: os.Getenv("AYOTBI_OIDC_ISSUER"),
 		ClientID: os.Getenv("AYOTBI_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("AYOTBI_OIDC_CLIENT_SECRET"),
 		BootstrapEmail: os.Getenv("AYOTBI_BOOTSTRAP_EMAIL"), AllowLoopbackHTTP: os.Getenv("AYOTBI_ALLOW_LOOPBACK_HTTP") == "1",
-		ProjectToolPath: os.Getenv("AYOTBI_PROJECT_TOOL"),
-		Git:             collaboration.GitConfig{Root: os.Getenv("AYOTBI_GIT_ROOT"), Executable: os.Getenv("AYOTBI_GIT_EXECUTABLE")},
-		S3:              collaboration.S3Config{Bucket: os.Getenv("AYOTBI_S3_BUCKET"), Region: os.Getenv("AYOTBI_S3_REGION"), Endpoint: os.Getenv("AYOTBI_S3_ENDPOINT")},
+		ProjectToolPath:       os.Getenv("AYOTBI_PROJECT_TOOL"),
+		ReceiveHookExecutable: executable,
+		Git:                   collaboration.GitConfig{Root: os.Getenv("AYOTBI_GIT_ROOT"), Executable: os.Getenv("AYOTBI_GIT_EXECUTABLE")},
+		S3:                    collaboration.S3Config{Bucket: os.Getenv("AYOTBI_S3_BUCKET"), Region: os.Getenv("AYOTBI_S3_REGION"), Endpoint: os.Getenv("AYOTBI_S3_ENDPOINT")},
 	})
 	if err != nil {
 		return err
 	}
+
+	defer handler.Close()
 
 	server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
 	done := make(chan error, 1)

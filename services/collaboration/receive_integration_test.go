@@ -1,0 +1,191 @@
+package collaboration
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "pre-receive" {
+		if err := RunReceiveHook(context.Background(), os.Stdin, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+
+	os.Exit(m.Run())
+}
+
+func TestReceiveProtectsSharedVersions(t *testing.T) {
+	pool := integrationPool(t)
+	documentPath := os.Getenv("AYOTBI_TEST_PROJECT_DOCUMENT")
+	executable := os.Getenv("AYOTBI_TEST_PROJECT_TOOL")
+	if documentPath == "" || executable == "" {
+		t.Skip("set AYOTBI_TEST_PROJECT_TOOL and AYOTBI_TEST_PROJECT_DOCUMENT")
+	}
+
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewProjectTool(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	repositories, err := NewGitRepositories(t.Context(), GitConfig{Root: filepath.Join(root, "repos"), Executable: git})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	blobs, _ := testObjectStore(t)
+	listener := httptest.NewUnstartedServer(nil)
+	handler := &Server{pool: pool, origin: "http://" + listener.Listener.Addr().String(), mux: http.NewServeMux(),
+		git: repositories, blobs: blobs, projectTool: tool}
+	handler.receive, err = startReceiveGate(hook, 2, handler.validateReceive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := handler.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	handler.routes()
+	listener.Config.Handler = handler
+	listener.Start()
+	t.Cleanup(listener.Close)
+
+	owner, ownerToken := seedNative(t, pool, "receive-owner")
+	editor, editorToken := seedNative(t, pool, "receive-editor")
+	projectID := seedProject(t, pool, map[string]Role{owner: Owner, editor: Editor})
+	remote := listener.URL + "/git/" + projectID + ".git"
+
+	source := filepath.Join(root, "clone")
+	gitClient(t, git, root, ownerToken, true, "clone", remote, source)
+
+	input, err := os.ReadFile(documentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(input, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["trackOrder"] = []string{}
+	for _, field := range []string{"tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation"} {
+		document[field] = map[string]any{}
+	}
+
+	encode := func() []byte {
+		t.Helper()
+		raw, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	writeFile := func(name string, contents []byte) {
+		t.Helper()
+		path := filepath.Join(source, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(message string) {
+		t.Helper()
+		gitClient(t, git, source, "", true, "add", "-f", ".")
+		gitClient(t, git, source, "", true, "commit", "-m", message)
+	}
+
+	initial := encode()
+	result, err := tool.VersionManifest(t.Context(), initial)
+	if err != nil || !result.OK {
+		t.Fatalf("fixture manifest: %v", err)
+	}
+	var manifest versionManifest
+	if err := json.Unmarshal(result.Document, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range manifest.Metadata {
+		writeFile(path, []byte(contents))
+	}
+	writeFile("project.json", initial)
+	commit("first project")
+	first := strings.TrimSpace(gitClient(t, git, source, "", true, "rev-parse", "HEAD"))
+
+	reject := func(token, ref, reason string) {
+		t.Helper()
+		output := gitClient(t, git, source, token, false, "push", "origin", ref)
+		if !strings.Contains(output, reason) {
+			t.Fatalf("expected %s, got %s", reason, output)
+		}
+	}
+	reject(editorToken, "HEAD:refs/heads/main", "shared_branch_protected")
+	gitClient(t, git, source, ownerToken, true, "push", "origin", "HEAD:refs/heads/main")
+
+	document["name"] = "changed name"
+	writeFile("project.json", encode())
+	commit("edit project")
+	reject(ownerToken, "HEAD:refs/heads/main", "shared_branch_protected")
+	gitClient(t, git, source, editorToken, true, "push", "origin", "HEAD:refs/heads/variation")
+	reject(ownerToken, ":refs/heads/main", "shared_branch_protected")
+
+	writeFile("project.json", []byte("{}"))
+	commit("invalid intermediate")
+	writeFile("project.json", initial)
+	commit("valid tip")
+	reject(editorToken, "HEAD:refs/heads/invalid-ancestry", "invalid_project_version")
+	gitClient(t, git, source, "", true, "reset", "--hard", first)
+
+	media := []byte("RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00")
+	hash := sha256.Sum256(media)
+	oid := hex.EncodeToString(hash[:])
+	document["assets"] = map[string]any{oid: map[string]any{"channels": 1, "lengthSamples": 1, "sampleRateHz": 48000}}
+	writeFile("project.json", encode())
+	writeFile("assets/"+oid+".wav", []byte(fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", oid, len(media))))
+	commit("asset version")
+	reject(editorToken, "HEAD:refs/heads/with-media", "required_lfs_object_missing")
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPut,
+		remote+"/info/lfs/objects/"+oid+"?size="+strconv.Itoa(len(media)), bytes.NewReader(media))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SetBasicAuth("ayotbi", editorToken)
+	stored, err := listener.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Body.Close()
+	if stored.StatusCode != 200 {
+		t.Fatalf("LFS upload status %d", stored.StatusCode)
+	}
+	gitClient(t, git, source, editorToken, true, "push", "origin", "HEAD:refs/heads/with-media")
+
+	refs := gitClient(t, git, source, ownerToken, true, "ls-remote", remote)
+	if !strings.Contains(refs, first+"\trefs/heads/main") || !strings.Contains(refs, "refs/heads/with-media") ||
+		strings.Contains(refs, "refs/heads/invalid-ancestry") {
+		t.Fatalf("unexpected refs: %s", refs)
+	}
+}

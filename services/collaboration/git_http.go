@@ -114,16 +114,24 @@ func (s *Server) gitHTTP(w http.ResponseWriter, r *http.Request, session Session
 		}
 	}
 
-	if service == receivePack && r.Method == http.MethodPost && !s.requireGitWrite(w, ctx, projectID, session) {
-		return
-	}
-
-	if _, err := s.git.repository(ctx, projectID); err != nil {
+	repo, err := s.git.repository(ctx, projectID)
+	if err != nil {
 		internal(w, "prepare_git_repository", err)
 		return
 	}
 
-	s.git.serveBackend(ctx, w, r, session, "/"+repository+"/"+operation, body, size)
+	path := "/" + repository + "/" + operation
+	if service == receivePack && r.Method == http.MethodPost {
+		if s.receive != nil {
+			s.guardedReceive(ctx, w, r, session, projectID, repo, path, body, size)
+			return
+		}
+		if !s.requireGitWrite(w, ctx, projectID, session) {
+			return
+		}
+	}
+
+	s.git.serveBackend(ctx, w, r, session, path, body, size, nil)
 }
 
 func (s *Server) requireGitWrite(w http.ResponseWriter, ctx context.Context, projectID string, session Session) bool {
@@ -152,7 +160,7 @@ func requestedGitService(r *http.Request, operation string) (string, bool) {
 	return "", false
 }
 
-func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWriter, r *http.Request, session Session, path string, body *os.File, size int64) {
+func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWriter, r *http.Request, session Session, path string, body *os.File, size int64, hookEnv []string) bool {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -161,6 +169,7 @@ func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWrite
 		"GIT_EXEC_PATH="+strings.TrimSuffix(g.backend, "/git-http-backend"), "REQUEST_METHOD="+r.Method,
 		"PATH_INFO="+path, "QUERY_STRING="+r.URL.RawQuery, "CONTENT_TYPE="+r.Header.Get("Content-Type"),
 		"CONTENT_LENGTH="+strconv.FormatInt(size, 10))
+	cmd.Env = append(cmd.Env, hookEnv...)
 	if r.Header.Get("Content-Encoding") == "gzip" {
 		cmd.Env = append(cmd.Env, "HTTP_CONTENT_ENCODING=gzip")
 	}
@@ -174,12 +183,12 @@ func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWrite
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		internal(w, "prepare_git_backend", err)
-		return
+		return false
 	}
 	if err := cmd.Start(); err != nil {
 		stdout.Close()
 		internal(w, "start_git_backend", err)
-		return
+		return false
 	}
 
 	reader := bufio.NewReaderSize(stdout, gitHeaderLimit)
@@ -188,7 +197,7 @@ func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWrite
 		cancel()
 		_ = cmd.Wait()
 		problem(w, http.StatusBadGateway, "git_backend_failed")
-		return
+		return false
 	}
 
 	if contentType != "" {
@@ -198,7 +207,7 @@ func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWrite
 	if _, err := io.Copy(w, reader); err != nil {
 		cancel()
 	}
-	_ = cmd.Wait()
+	return cmd.Wait() == nil
 }
 
 func readGitHeaders(reader *bufio.Reader) (int, string, error) {

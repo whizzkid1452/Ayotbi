@@ -2,9 +2,11 @@
 #include "project/MusicDiff.h"
 #include "project/ProjectJson.h"
 #include "storage/FileIO.h"
+#include "version/VersionFormat.h"
 
 #include <nlohmann/json.hpp>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 namespace {
@@ -21,6 +23,25 @@ Json issuesJson(const ValidationIssues& issues)
 Json optionalValue(const std::optional<std::string>& value)
 {
     return { { "present", value.has_value() }, { "value", value ? Json::parse(*value) : Json(nullptr) } };
+}
+
+Json versionManifest(const Project& project)
+{
+    std::map<std::string, std::string> media;
+    for (const auto& [digest, asset] : project.assets) {
+        (void) asset;
+        media.emplace("assets/" + digest + ".wav", digest);
+    }
+    for (const auto& [id, plugin] : project.plugins) {
+        (void) id;
+        if (!plugin.stateHash)
+            return { { "command", "version-manifest" }, { "ok", false }, { "code", "plugin_snapshot_required" } };
+        media.emplace("plugin-states/" + *plugin.stateHash + ".bin", *plugin.stateHash);
+    }
+
+    return { { "command", "version-manifest" }, { "ok", true }, { "projectId", project.id },
+        { "media", media }, { "metadata", { { ".gitattributes", ayotbi::version::detail::attributes },
+            { ".gitignore", ayotbi::version::detail::ignores } } } };
 }
 
 Json musicValue(const MusicValue& value)
@@ -90,10 +111,10 @@ int output(Json result, int code)
 int main(int argc, char* argv[])
 {
     const std::string command = argc >= 2 ? argv[1] : "";
-    const int expected = command == "validate" ? 3 : (command == "diff" || command == "music-diff") ? 4 : command == "merge" ? 5 : 0;
+    const int expected = (command == "validate" || command == "version-manifest") ? 3 : (command == "diff" || command == "music-diff") ? 4 : command == "merge" ? 5 : 0;
     if (expected == 0 || (argc != expected && !(command == "merge" && argc == expected + 1)))
         return output({ { "ok", false }, { "code", "usage" },
-                        { "message", "Usage: ayotbi-project validate <file> | diff/music-diff <before> <after> | merge <base> <left> <right> [resolutions.json]" } }, 2);
+                        { "message", "Usage: ayotbi-project validate/version-manifest <file> | diff/music-diff <before> <after> | merge <base> <left> <right> [resolutions.json]" } }, 2);
     try {
         std::vector<Project> projects;
         for (int i = 2; i < expected; ++i) {
@@ -104,6 +125,11 @@ int main(int argc, char* argv[])
         }
         if (command == "validate")
             return output({ { "command", command }, { "ok", true }, { "projectId", projects[0].id }, { "issues", Json::array() } }, 0);
+        if (command == "version-manifest") {
+            auto manifest = versionManifest(projects[0]);
+            const int status = manifest.at("ok").get<bool>() ? 0 : 1;
+            return output(std::move(manifest), status);
+        }
         if (command == "diff") {
             auto result = diffProjects(projects[0], projects[1]);
             if (const auto* issues = std::get_if<ValidationIssues>(&result))

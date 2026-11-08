@@ -76,16 +76,8 @@ func testS3(t *testing.T) (*httptest.Server, func() int) {
 	}
 }
 
-func TestGitLFSObjectRoundTrip(t *testing.T) {
-	pool := integrationPool(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := exec.LookPath("git-lfs"); err != nil {
-		t.Fatal("install Git LFS to run collaboration integration tests")
-	}
-
+func testObjectStore(t *testing.T) (BlobStore, func() int) {
+	t.Helper()
 	s3server, writes := testS3(t)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test-access")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
@@ -97,6 +89,21 @@ func TestGitLFSObjectRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return blobs, writes
+}
+
+func TestGitLFSObjectRoundTrip(t *testing.T) {
+	pool := integrationPool(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Fatal("install Git LFS to run collaboration integration tests")
+	}
+
+	blobs, writes := testObjectStore(t)
+
 	repositories, err := NewGitRepositories(t.Context(), GitConfig{Root: filepath.Join(t.TempDir(), "repos"), Executable: git})
 	if err != nil {
 		t.Fatal(err)

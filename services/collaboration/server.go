@@ -19,15 +19,16 @@ import (
 )
 
 type Config struct {
-	Origin            string
-	Issuer            string
-	ClientID          string
-	ClientSecret      string
-	BootstrapEmail    string
-	AllowLoopbackHTTP bool
-	ProjectToolPath   string
-	Git               GitConfig
-	S3                S3Config
+	Origin                string
+	Issuer                string
+	ClientID              string
+	ClientSecret          string
+	BootstrapEmail        string
+	AllowLoopbackHTTP     bool
+	ProjectToolPath       string
+	ReceiveHookExecutable string
+	Git                   GitConfig
+	S3                    S3Config
 }
 
 type Server struct {
@@ -43,6 +44,7 @@ type Server struct {
 	git            *GitRepositories
 	blobs          BlobStore
 	lfsSlots       chan struct{}
+	receive        *receiveGate
 }
 
 func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server, error) {
@@ -116,8 +118,25 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server,
 			return nil, err
 		}
 	}
+	if server.git != nil {
+		if server.blobs == nil || server.projectTool.executable == "" {
+			return nil, errors.New("Git receive validation requires S3 and the headless project tool")
+		}
+		server.receive, err = startReceiveGate(config.ReceiveHookExecutable, int(pool.Config().MaxConns)/2, server.validateReceive)
+		if err != nil {
+			return nil, errors.New("could not initialize Git receive validation")
+		}
+	}
 	server.routes()
 	return server, nil
+}
+
+func (s *Server) Close() error {
+	if s.receive == nil {
+		return nil
+	}
+
+	return s.receive.close()
 }
 
 func validEndpoint(endpoint *url.URL, loopbackHTTP bool) bool {

@@ -1,0 +1,44 @@
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+#include <atomic>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace ayotbi::collaboration {
+
+struct AccountError final : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct RemoteProject {
+    juce::String id, title, role;
+};
+
+struct RemoteAccount {
+    juce::String email;
+    std::vector<RemoteProject> projects;
+};
+
+class NativeLogin final {
+public:
+    NativeLogin(juce::String origin, juce::String invitation);
+    [[nodiscard]] juce::URL browserUrl() const;
+    [[nodiscard]] RemoteAccount finish(const std::atomic_bool& cancelled);
+
+private:
+    juce::String origin_, redirect_, verifier_, state_, challenge_, invitation_;
+    juce::StreamingSocket listener_;
+};
+
+[[nodiscard]] bool validOrigin(const juce::String&);
+[[nodiscard]] juce::String readCredential(const juce::String& origin);
+void writeCredential(const juce::String& origin, const juce::String& token);
+void eraseCredential(const juce::String& origin);
+
+[[nodiscard]] RemoteAccount readAccount(const juce::String& origin);
+void revokeAccount(const juce::String& origin);
+
+}

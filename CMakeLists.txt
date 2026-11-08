@@ -117,6 +117,12 @@ if(AYOTBI_BUILD_DESKTOP)
     target_sources(Ayotbi PRIVATE src/render/RenderJob.cpp src/desktop/RenderController.cpp src/desktop/RenderPanel.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/VersionController.cpp src/desktop/VersionPanel.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/BranchController.cpp src/desktop/BranchPanel.cpp src/desktop/VersionReviewController.cpp src/desktop/VersionReviewPanel.cpp)
+    target_sources(Ayotbi PRIVATE src/desktop/CollaborationPanel.cpp src/collaboration/NativeAccount.cpp src/collaboration/CredentialStore.cpp)
+    if(APPLE)
+        target_link_libraries(Ayotbi PRIVATE "-framework Security")
+    elseif(WIN32)
+        target_link_libraries(Ayotbi PRIVATE bcrypt advapi32)
+    endif()
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0

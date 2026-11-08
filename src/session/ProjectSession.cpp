@@ -95,4 +95,24 @@ storage::StoreResult<std::monostate> ProjectSession::open(project::Project proje
         return storage::StoreError { "project_open_failed", error.what(), {} };
     }
 }
+
+storage::StoreResult<std::monostate> ProjectSession::checkpoint(const project::ProjectSnapshot& persisted, project::Id generation)
+{
+    if (preparing_) return storage::StoreError { "session_busy", "An engine transition is already being prepared", {} };
+    const auto current = editor_->snapshot();
+    if (persisted.project != current.project || persisted.generation != current.generation || persisted.revision != current.revision)
+        return storage::StoreError { "stale_checkpoint", "Project changed before the persisted checkpoint was activated", {} };
+    PreparingScope scope(preparing_);
+    try {
+        auto candidate = std::make_unique<project::Editor>(editor_->checkpointed(std::move(generation)));
+        auto prepared = runtime_->prepareUpdate(candidate->snapshot());
+        if (const auto* error = std::get_if<storage::StoreError>(&prepared)) return *error;
+        auto update = std::get<std::unique_ptr<PreparedRuntimeUpdate>>(std::move(prepared));
+        if (!update) return storage::StoreError { "checkpoint_unsupported", "Runtime cannot rebind the same project without rebuilding live plugin state", {} };
+        const auto target = update->target(); const auto expected = candidate->snapshot();
+        if (target.project != expected.project || target.generation != expected.generation || target.revision != expected.revision)
+            return storage::StoreError { "runtime_update_mismatch", "Checkpoint runtime does not target the candidate identity", {} };
+        editor_.swap(candidate); update->commit(); return std::monostate {};
+    } catch (const std::exception& error) { return storage::StoreError { "checkpoint_failed", error.what(), {} }; }
+}
 }

@@ -9,6 +9,7 @@
 #include "RoutingWorkflow.h"
 #include "AutomationWorkflow.h"
 #include "PdcWorkflow.h"
+#include "RecoveryWorkflow.h"
 #include <iostream>
 #endif
 
@@ -57,6 +58,11 @@ public:
     void initialise(const juce::String& commandLine) override
     {
 #if AYOTBI_DESKTOP_TESTING
+        if (commandLine.trim() == "--recovery-workflow-test") {
+            workflow_ = desktop::testing::startRecoveryWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            }); return;
+        }
         if (commandLine.startsWith("--pdc-workflow-test ")) {
             const auto arguments = juce::StringArray::fromTokens(commandLine, true);
             if (arguments.size() != 2) { setApplicationReturnValue(2); quit(); return; }

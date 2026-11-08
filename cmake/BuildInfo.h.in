@@ -7,4 +7,6 @@ inline constexpr std::string_view version = "@PROJECT_VERSION@";
 inline constexpr std::string_view juceRevision = "@AYOTBI_JUCE_REVISION@";
 inline constexpr std::string_view tracktionRevision = "@AYOTBI_TRACKTION_REVISION@";
 inline constexpr std::string_view tracktionPatchSha256 = "@AYOTBI_TRACKTION_PATCH_SHA256@";
+inline constexpr std::string_view sqliteVersion = "@AYOTBI_SQLITE_VERSION@";
+inline constexpr std::string_view sqliteArchiveSha256 = "@AYOTBI_SQLITE_SHA256@";
 }

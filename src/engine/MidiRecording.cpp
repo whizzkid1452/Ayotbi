@@ -1,5 +1,6 @@
 #include "MidiRecording.h"
 #include "DeviceUpdates.h"
+#include "MidiRecoveryCapture.h"
 
 #include <cmath>
 
@@ -130,7 +131,7 @@ void MidiRecording::stop()
 
 void MidiRecording::detach()
 {
-    stopTimer(); start_.reset(); latencyGuard_.reset();
+    stopTimer(); start_.reset(); latencyGuard_.reset(); recovery_.reset(); recoveryError_.reset();
     if (edit_) {
         edit_->getTransport().stop(false, false); edit_->getTransport().removeListener(this); panic();
         for (auto& clip : captured_) clip->removeFromParent();
@@ -141,7 +142,16 @@ void MidiRecording::detach()
 
 void MidiRecording::recordingAboutToStart(te::InputDeviceInstance& input, te::EditItemID target)
 {
-    if (input_ && target == targetItem_ && input.getInputDevice().getDeviceID() == input_->getDeviceID()) captureStarted_ = true;
+    if (input_ && target == targetItem_ && input.getInputDevice().getDeviceID() == input_->getDeviceID()) {
+        captureStarted_ = true;
+        if (record_) {
+            try {
+                const auto origin = project::ticksAtSeconds(*source_.project, edit_->getTransport().getPosition().inSeconds());
+                if (!origin) throw std::runtime_error("MIDI 복구 시작 위치가 유효하지 않습니다.");
+                recovery_ = std::make_unique<MidiRecoveryCapture>(input, source_, *origin);
+            } catch (const std::exception& error) { recoveryError_ = storage::StoreError { "midi_recovery_capture", error.what(), {} }; }
+        }
+    }
 }
 
 void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
@@ -161,6 +171,17 @@ void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditIt
 void MidiRecording::timerCallback()
 {
     if (!edit_) return;
+    if (recovery_) {
+        try { recovery_->drain(); }
+        catch (const std::exception& error) { recoveryError_ = storage::StoreError { "midi_recovery_capture", error.what(), {} }; }
+        if (recovery_->failed()) {
+            recoveryError_ = storage::StoreError { "midi_recovery_overflow", "MIDI 복구 버퍼의 크기·이벤트·시간 조건을 벗어나 녹음을 중단했습니다. 완료된 원본 MIDI 백업을 확인하세요.", {} };
+        }
+    }
+    if (recoveryError_) {
+        if (!stopRequested_) stop();
+        if (pending_) { pending_->commands.commands.clear(); pending_->interrupted = true; pending_->error = recoveryError_; }
+    }
     if (latencyGuard_.poll(*edit_)) {
         if (!stopRequested_) stop();
         if (!pending_ && (!record_ || !captureStarted_)) pending_ = MidiRecordingResult {};
@@ -184,5 +205,9 @@ void MidiRecording::timerCallback()
         pending_ = MidiRecordingResult { {}, {}, storage::StoreError { "midi_not_recording", "MIDI 녹음을 시작하지 못했습니다.", {} }, false };
     }
 }
+
+storage::StoreResult<std::optional<MidiBackup>> MidiRecording::recoveryBackup()
+{ return recovery_ ? recovery_->snapshot() : storage::StoreResult<std::optional<MidiBackup>> { std::optional<MidiBackup> {} }; }
+project::Ticks MidiRecording::recoveryPosition() const { return recovery_ ? recovery_->origin() : project::Ticks {}; }
 
 }

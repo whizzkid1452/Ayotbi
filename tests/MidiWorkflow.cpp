@@ -1,8 +1,10 @@
 #include "MidiWorkflow.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
+#include "storage/RecoveryStore.h"
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -158,10 +160,27 @@ private:
             if (phase_ == 3) {
                 if (blocks_.load() - stoppedAt_ < 20) return;
                 require(lastPeak_.load() < 0.00001f, "Held MIDI note remained audible after disconnect/panic");
-                stopAudio(); stopTimer(); completion_(true, "Isolated synth scan, portable catalogue, sample-offset MIDI recording, velocity, Undo, saved-state playback, CC backup and disconnect panic passed"); return;
+                phase_ = 4; startTake(true); return;
             }
             if (injection_.load() == -1 && edit().getTransport().isPlaying()) injection_.store(phase_);
             if (!stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
+                if (phase_ == 0 || phase_ == 1) {
+                    const auto progress = stored(recorder_->recoveryBackup()); require(progress.has_value(), "Ongoing MIDI recovery is missing");
+                    storage::RecoveryRecord checkpoint; checkpoint.source = session_->editor().snapshot(); checkpoint.kind = storage::RecoveryKind::midiTake;
+                    checkpoint.midi = storage::RecoveryMidi { progress->id, "midi", recorder_->recoveryPosition(), progress->bytes };
+                    storage::RecoveryStore recovery(folder_.getChildFile("song").getFullPathName().toStdString());
+                    const auto restored = stored(recovery.midi(stored(recovery.save(checkpoint)).sequence));
+                    require(restored.bytes == progress->bytes && restored.trackId == "midi", "SQLite recovery changed ongoing MIDI bytes");
+                    juce::MemoryInputStream stream(restored.bytes.data(), restored.bytes.size(), false); juce::MidiFile file;
+                    require(file.readFrom(stream) && file.getNumTracks() == 1, "Ongoing MIDI recovery cannot be reopened");
+                    bool note = false, pedal = false, sysex = false;
+                    for (int index = 0; index < file.getTrack(0)->getNumEvents(); ++index) {
+                        const auto& message = file.getTrack(0)->getEventPointer(index)->message;
+                        note |= message.isNoteOn() && message.getNoteNumber() == 60 && message.getVelocity() == 83;
+                        pedal |= message.isController() && message.getControllerNumber() == 64; sysex |= message.isSysEx();
+                    }
+                    require(note && (phase_ == 0 || (pedal && sysex)), "Ongoing MIDI recovery dropped note/CC/SysEx input");
+                }
                 stopped_ = true;
                 if (phase_ == 2) engine_->getDeviceManager().findMidiInputDeviceForID(inputId_)->setEnabled(false);
                 else recorder_->stop();
@@ -184,6 +203,15 @@ private:
                     sustain |= message.isController() && message.getControllerNumber() == 64 && message.getControllerValue() == 127;
                 }
                 require(sustain, "Full MIDI backup lost pedal events"); phase_ = 2; startTake(false);
+            } else if (phase_ == 4) {
+                require(result.error && result.error->code == "midi_recovery_overflow" && result.commands.commands.empty() && !result.backups.empty(), "Oversized MIDI input was silently lost or published");
+                const auto& bytes = result.backups.front().bytes; juce::MemoryInputStream stream(bytes.data(), bytes.size(), false); juce::MidiFile file;
+                require(file.readFrom(stream), "Oversized MIDI original backup is unreadable"); bool retained = false;
+                for (int index = 0; index < file.getTrack(0)->getNumEvents(); ++index) {
+                    const auto& message = file.getTrack(0)->getEventPointer(index)->message; retained |= message.isSysEx() && message.getSysExDataSize() == 1500;
+                }
+                require(retained, "Bounded recovery failure discarded the native original SysEx");
+                stopAudio(); stopTimer(); completion_(true, "Synth scan/state, sample-offset recording, ongoing MIDI SQLite recovery with note/CC/SysEx, oversized-input stop/original backup, Undo and disconnect panic passed"); return;
             } else {
                 require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
                 phase_ = 3; stoppedAt_ = blocks_.load();
@@ -202,6 +230,8 @@ private:
                 if (injection >= 0) {
                     if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);
                     if (frame == 40 && injection == 1) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 100);
+                    if (frame == 45 && injection == 1) { const unsigned char data[] { 0x7d, 1, 2 }; midi.addEvent(juce::MidiMessage::createSysExMessage(data, 3), 80); }
+                    if (frame == 40 && injection == 4) { std::array<unsigned char, 1500> data {}; data[0] = 0x7d; midi.addEvent(juce::MidiMessage::createSysExMessage(data.data(), static_cast<int>(data.size())), 80); }
                     if (frame == 60 && injection != 2) midi.addEvent(juce::MidiMessage::noteOff(1, 60), 231);
                 }
                 hosted.processBlock(audio, midi); outputPeak_.store(std::max(outputPeak_.load(), audio.getMagnitude(0, 256)));

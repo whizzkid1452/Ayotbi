@@ -1,4 +1,5 @@
 #include "PdcWorkflow.h"
+#include "storage/RecoveryStore.h"
 #include "engine/TracktionProjectRuntime.h"
 #include "engine/AudioRecording.h"
 #include "engine/MidiRecording.h"
@@ -163,9 +164,13 @@ private:
     void offlineAndReopen()
     {
         const auto source = session_->editor().snapshot(); auto captured = stored(storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots()));
+        storage::RecoveryStore recovery(folder_.getChildFile("song").getFullPathName().toStdString()); storage::RecoveryRecord checkpoint;
+        checkpoint.source = stored(storage::materialiseProjectSnapshot(captured, source, store_)); checkpoint.kind = storage::RecoveryKind::pluginSnapshot;
+        const auto recoveryRecord = stored(recovery.read(stored(recovery.save(checkpoint)).sequence));
         stored(storage::saveProjectSnapshot(captured, source, store_, {})); const auto saved = stored(store_.load());
+        require(*recoveryRecord.source.project == saved.project, "SQLite recovery differs from the exact captured plugin snapshot");
         require(saved.project.plugins.at("a-delay").bypassed && saved.project.plugins.at("fx-delay").bypassed, "Bypass state was not saved");
-        stored(session_->open(saved.project, "pdc-reopened")); require(engine::pluginLatencyFingerprint(runtime().edit()).at("a-delay") == 1024, "Snapshot/reopen lost live latency state");
+        stored(session_->open(*recoveryRecord.source.project, "pdc-reopened")); require(engine::pluginLatencyFingerprint(runtime().edit()).at("a-delay") == 1024, "Snapshot/reopen lost live latency state");
         auto& edit = runtime().edit(); const auto file = folder_.getChildFile("bypassed.wav"); te::Renderer::Parameters settings(edit);
         settings.destFile = file; settings.audioFormat = edit.engine.getAudioFileFormatManager().getWavFormat(); settings.bitDepth = 24; settings.sampleRateForAudio = 48000; settings.blockSizeForAudio = 128;
         settings.time = { tracktion::TimePosition::fromSeconds(0), tracktion::TimePosition::fromSeconds(2) }; settings.tracksToDo = te::toBitSet(te::getAllTracks(edit));
@@ -213,7 +218,17 @@ private:
                 case 2:
                     require(std::abs(plugin("a-delay").getLatencySeconds() - 1024.0 / 48000) < 0.000001, "Native latency notification did not update the plugin graph");
                     checkLive(1.5); bypass("a-delay"); ++phase_; break;
-                case 3: checkLive(1.5); bypass("fx-delay"); ++phase_; break;
+                case 3: {
+                    checkLive(1.5); bypass("fx-delay"); const auto source = session_->editor().snapshot(); auto* processor = plugin("a-delay").getAudioPluginInstance();
+                    const auto* context = runtime().edit().getTransport().getCurrentPlaybackContext();
+                    storage::RecoveryRecord checkpoint; checkpoint.source = source;
+                    (void)stored(storage::RecoveryStore(folder_.getChildFile("song").getFullPathName().toStdString()).save(checkpoint));
+                    stored(session_->checkpoint(source, "pdc-checkpoint"));
+                    require(preparations_ == 1 && processor == plugin("a-delay").getAudioPluginInstance()
+                        && context == runtime().edit().getTransport().getCurrentPlaybackContext() && runtime().edit().getTransport().isPlaying()
+                        && runtime().pluginSnapshots().runtime().identity.generation == "pdc-checkpoint", "Checkpoint interrupted/recreated live runtime or mismatched plugin capture identity");
+                    ++phase_; break;
+                }
                 case 4: checkLive(2); runtime().stop(); ++phase_; break;
                 case 5:
                     if (runtime().edit().getTransport().isPlaying() || runtime().edit().getTransport().isStopping()) return;

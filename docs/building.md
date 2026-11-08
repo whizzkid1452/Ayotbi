@@ -11,6 +11,7 @@
 | --- | --- | --- |
 | Tracktion Engine | v3.2.0 | 0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6 |
 | JUCE | 8.0.6, 위 Tracktion 릴리스의 하위 모듈 | 19edd538429c93d277bf95b55aaa7e3eb545f951 |
+| SQLite | 3.54.1 공식 amalgamation, 정적 링크 | 아카이브 SHA-256은 `cmake/Dependencies.cmake`에서 검증 |
 
 의존성 revision과 아카이브 해시는 `cmake/Dependencies.cmake`에서 관리한다. 개발 브랜치의 최신 코드를 자동으로 가져오지 않는다. 현재 앱 시작 검사와 별도 진단 도구에서 장치 연결·플러그인 복원·프로젝트 모델의 렌더 반영을 검증한다. 다른 컴퓨터에서 같은 코드와 검사 결과를 남기는 방법은 [다른 컴퓨터 검증 안내](other-machine-validation.md)를 따른다.
 
@@ -40,7 +41,7 @@ build\windows-debug\Ayotbi_artefacts\Debug\Ayotbi.exe
 
 ## 장치와 GUI 의존성 없는 도구 빌드
 
-이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. 프로젝트 코어의 JSON 라이브러리인 nlohmann/json과 SHA-256 라이브러리인 PicoSHA2를 고정 revision과 해시로 가져온다. Linux 서버에서도 같은 코어를 검증할 수 있는 빌드 경로다.
+이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. 프로젝트 코어의 nlohmann/json·PicoSHA2와 복구 저장소의 SQLite를 고정 버전·해시로 가져온다. 별도의 SQLite 개발 패키지는 필요하지 않다. Linux 서버에서도 같은 코어를 검증할 수 있는 빌드 경로다.
 
 ```sh
 cmake --preset headless-debug
@@ -57,6 +58,8 @@ Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존�
 - `project-model`: 프로젝트 데이터의 왕복·정규화·무결성과 잘못된 입력의 거절을 확인한다.
 - `project-editor`: 편집 명령·Undo/Redo·요청 중복 처리와 revision 검사를 확인한다.
 - `project-storage`: 내용 해시 저장·문서 교체·저장 중단 후 복구를 확인한다.
+- `project-recovery`: SQLite 복구 후보·미완료 기록·기존 파일과 Undo 보존·캐시 보호·잘못된 데이터와 링크 거절·SIGKILL 복구를 확인한다. 실제 연결 SQLite 버전도 검사한다.
+- `recovery-workflow`: 수동·주기 자동 저장, 앱 제어기 재생성 후 복구, 후보 실패 시 세션 보존, 오토메이션 Undo, 요청 원장 전환·닫기 방지, MIDI 내보내기를 확인한다.
 - `project-diff`, `project-cli`: 속성 변경·3방향 병합과 실제 명령줄 입출력을 확인한다.
 - `desktop-startup`: JUCE 초기화·작업 공간 생성·종료를 검사한다. 오디오 장치나 마이크를 열지 않는다.
 - `midi-edit`: 노트 생성·다중 편집·공유 패턴·퀀타이즈·범위·정수 경계·Undo를 검사한다.

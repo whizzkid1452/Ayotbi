@@ -100,14 +100,15 @@ DesktopController::DesktopController(juce::File folder)
     else registerPlugins(std::get<std::vector<juce::PluginDescription>>(catalogue));
     session_ = std::make_unique<session::ProjectSession>(newProject(), newId(), [this](const model::ProjectSnapshot& snapshot)
         -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
-        try {
-            return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, plugins_));
-        } catch (const std::exception& error) { return storage::StoreError { "engine_prepare", error.what(), {} }; }
+        return prepareRuntime(snapshot);
     });
+    startTimer(10000);
+    if (!folder_.getChildFile("project.json").existsAsFile()) refreshRecoveries();
 }
 
 DesktopController::~DesktopController()
 {
+    stopTimer();
     automationTake_.reset();
     cancelled_->store(true);
     completion_->owner = nullptr;
@@ -140,8 +141,11 @@ void DesktopController::changed(juce::String status) { status_ = std::move(statu
 
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
+    if (preparingRecovery_) { changed(juce::String::fromUTF8("복구 상태를 준비한 뒤 편집해주세요.")); return false; }
+    if (checkpointPending_) { changed(juce::String::fromUTF8("요청 기록 전환 중입니다. 완료 후 편집을 다시 시도해주세요.")); return false; }
     if (automationRecording()) { changed(juce::String::fromUTF8("오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요.")); return false; }
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return false; }
+    if (session_->editor().requestCapacityReached()) { startRecoverySave(true, true); return false; }
     const auto current = snapshot();
     const auto position = positionSeconds();
     const bool wasPlaying = playing();
@@ -152,6 +156,7 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
         return false;
     }
     const bool replaced = &session_->runtime() != previousRuntime;
+    if (!result.changedPaths.empty()) pristine_ = false;
     if (replaced) {
         seek(position);
     }
@@ -280,7 +285,7 @@ void DesktopController::open(const juce::File& folder)
     if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return; }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
-    if (dirty() && snapshot().revision != 0) { changed(juce::String::fromUTF8("현재 프로젝트를 먼저 저장한 뒤 열어주세요.")); return; }
+    if (!canCloseWithoutSaving()) { changed(juce::String::fromUTF8("현재 프로젝트를 먼저 저장한 뒤 열어주세요.")); return; }
     busy_ = true;
     changed(juce::String::fromUTF8("프로젝트 읽는 중…"));
     const auto dispatch = snapshot();
@@ -304,6 +309,8 @@ void DesktopController::open(const juce::File& folder)
             self.folder_ = folder;
             self.documentHash_ = loaded.documentHash;
             self.saved_ = storage::SavedProjectSnapshot { loaded.documentHash, self.snapshot() };
+            self.pristine_ = true;
+            self.recoveryIdentity_.reset(); self.recoveryFailed_ = false; self.recoveries_ = {}; self.refreshRecoveries();
             self.changed(loaded.recovered ? juce::String::fromUTF8("이전 정상 저장에서 복구했습니다.") : juce::String::fromUTF8("프로젝트 열기 완료"));
         });
     });

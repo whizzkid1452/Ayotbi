@@ -53,4 +53,4 @@ macOS arm64에서 정규 저장·재저장·비ASCII 경로, 자산 누락·손�
 
 POSIX는 파일 fsync와 디렉터리 fsync, macOS는 파일 F_FULLFSYNC도 호출한다. Windows는 FlushFileBuffers와 MoveFileExW WRITE_THROUGH를 사용한다. Windows·Linux 실행, 네트워크 파일시스템, 물리적 전원 차단 내구성은 미검증이다.
 
-문서 크기는 64MiB로 제한한다. 전체 내용 해시 검증 비용과 대형 프로젝트 저장 성능은 아직 측정하지 않았다. 준비 사본과 중단된 staging 파일의 수명 관리, SQLite 자동 저장, Undo·요청 원장 영속화는 후속 계층의 범위다. 플러그인 상태를 같은 revision에서 수집하는 동작은 [스냅샷 저장 계층](plugin-snapshots.md)이 담당한다. `.local`은 Git에 포함하지 않으며 Git 초기화 계층에서 제외 규칙을 구성한다.
+문서 크기는 64MiB로 제한한다. 전체 내용 해시 검증 비용과 대형 프로젝트 저장 성능은 아직 측정하지 않았다. 준비 사본·중단 staging 파일의 수명과 SQLite 복구 후보는 [자동 저장 계층](auto-recovery.md)이 관리한다. 재시작 후 전체 Undo·요청 원장의 복원은 제공하지 않는다. 플러그인 상태를 같은 revision에서 수집하는 동작은 [스냅샷 저장 계층](plugin-snapshots.md)이 담당한다. `.local`은 Git에 포함하지 않으며 Git 초기화 계층에서 제외 규칙을 구성한다.

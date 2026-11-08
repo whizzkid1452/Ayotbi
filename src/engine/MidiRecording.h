@@ -5,6 +5,7 @@
 #include "PluginLatency.h"
 
 namespace ayotbi::engine {
+class MidiRecoveryCapture;
 
 struct MidiBackup { std::string id; std::vector<char> bytes; };
 struct MidiRecordingResult {
@@ -24,6 +25,9 @@ public:
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }
     [[nodiscard]] bool recording() const { return record_; }
+    [[nodiscard]] storage::StoreResult<std::optional<MidiBackup>> recoveryBackup();
+    [[nodiscard]] const project::Id& recoveryTrack() const { return target_; }
+    [[nodiscard]] project::Ticks recoveryPosition() const;
     std::function<void(MidiRecordingResult)> onFinished;
 
 private:
@@ -45,6 +49,8 @@ private:
     struct PendingStart {};
     std::shared_ptr<PendingStart> start_;
     InputLatencyGuard latencyGuard_;
+    std::unique_ptr<MidiRecoveryCapture> recovery_;
+    std::optional<storage::StoreError> recoveryError_;
     JUCE_DECLARE_WEAK_REFERENCEABLE(MidiRecording)
 };
 

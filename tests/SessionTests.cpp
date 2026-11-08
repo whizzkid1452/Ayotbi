@@ -156,6 +156,26 @@ void testPreparedUpdates()
     require(song.editor().canUndo() && !song.editor().canRedo() && preparations == 1, "Update failures changed history or fell back to a full engine");
 }
 
+void testCheckpoint()
+{
+    session::ProjectSession song(fixture(), "old", [](const project::ProjectSnapshot& source) -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
+        auto runtime = std::make_unique<Runtime>(source); runtime->allowUpdate = true; return std::unique_ptr<session::ProjectRuntime>(std::move(runtime));
+    });
+    const auto original = song.editor().snapshot();
+    require(song.execute(edit("rename", "old", 0, project::Apply { { project::SetSettings { "checkpoint" } } })).accepted, "Checkpoint edit rejected");
+    auto& runtime = dynamic_cast<Runtime&>(song.runtime()); const auto persisted = song.editor().snapshot();
+    require(std::holds_alternative<storage::StoreError>(song.checkpoint(original, "new")), "Stale persisted checkpoint accepted");
+    runtime.wrongUpdate = true;
+    require(std::holds_alternative<storage::StoreError>(song.checkpoint(persisted, "new")) && song.editor().snapshot().generation == "old", "Invalid runtime checkpoint changed identity");
+    runtime.wrongUpdate = false;
+    require(std::holds_alternative<std::monostate>(song.checkpoint(persisted, "new")), "Valid persisted checkpoint rejected");
+    require(&song.runtime() == &runtime && !runtime.stopped && song.editor().snapshot().project == persisted.project
+        && song.editor().snapshot().revision == 0 && song.editor().snapshot().generation == "new"
+        && runtime.source.state.identity.generation == "new" && runtime.source.state.identity.revision == 0, "Checkpoint rebuilt runtime, changed music, or mismatched identity");
+    require(!song.execute(edit("rename", "old", 1, project::Undo {})).accepted, "Checkpoint accepted an old-generation request");
+    require(song.execute(edit("undo", "new", 0, project::Undo {})).accepted && *song.editor().snapshot().project == *original.project && song.editor().canRedo(), "Checkpoint lost Undo/Redo");
+}
+
 void testReentrantPreparation()
 {
     session::ProjectSession* current = nullptr;
@@ -182,6 +202,7 @@ int main()
         testAtomicRuntimeAndHistory();
         testReentrantPreparation();
         testPreparedUpdates();
+        testCheckpoint();
         std::cout << checks << " session checks passed\n";
         return 0;
     } catch (const std::exception& error) {

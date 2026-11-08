@@ -13,6 +13,7 @@ void to_json(nlohmann::json&, const MidiClip&);
 void to_json(nlohmann::json&, const Plugin&);
 void to_json(nlohmann::json&, const Route&);
 void to_json(nlohmann::json&, const AutomationLane&);
+void from_json(const nlohmann::json&, AutomationLane&);
 void to_json(nlohmann::json&, const TempoPoint&);
 void to_json(nlohmann::json&, const TimeSignature&);
 }

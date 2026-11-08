@@ -27,9 +27,10 @@ else()
 endif()
 
 ayotbi_load_hash_dependency()
-add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp)
+ayotbi_load_sqlite_dependency()
+add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp src/storage/RecoveryStore.cpp src/storage/LocalCache.cpp)
 target_include_directories(ayotbi_storage PUBLIC src)
-target_link_libraries(ayotbi_storage PUBLIC ayotbi_project PRIVATE nlohmann_json::nlohmann_json picosha2)
+target_link_libraries(ayotbi_storage PUBLIC ayotbi_project PRIVATE nlohmann_json::nlohmann_json picosha2 SQLite::SQLite3)
 if(MSVC)
     target_compile_options(ayotbi_storage PRIVATE /W4 /WX)
 else()
@@ -68,10 +69,10 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
-        src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp
+        src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
-        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp
+        src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp
         src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -137,7 +138,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp tests/PdcWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp tests/PdcWorkflow.cpp tests/RecoveryWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -175,6 +176,11 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-recovery-tests tests/RecoveryTests.cpp)
+    target_link_libraries(ayotbi-recovery-tests PRIVATE ayotbi_storage SQLite::SQLite3)
+    target_compile_definitions(ayotbi-recovery-tests PRIVATE AYOTBI_EXPECTED_SQLITE_VERSION="${AYOTBI_SQLITE_VERSION}")
+    add_test(NAME project-recovery COMMAND ayotbi-recovery-tests)
+    set_tests_properties(project-recovery PROPERTIES TIMEOUT 30)
     add_executable(ayotbi-latency-plan-tests tests/LatencyPlanTests.cpp)
     target_link_libraries(ayotbi-latency-plan-tests PRIVATE ayotbi_project)
     add_test(NAME latency-plan COMMAND ayotbi-latency-plan-tests)
@@ -231,9 +237,12 @@ if(BUILD_TESTING)
             "-DEXPECTED_JUCE_REVISION=${AYOTBI_JUCE_REVISION}"
             "-DEXPECTED_TRACKTION_REVISION=${AYOTBI_TRACKTION_REVISION}"
             "-DEXPECTED_TRACKTION_PATCH_SHA256=${AYOTBI_TRACKTION_PATCH_SHA256}"
+            "-DEXPECTED_SQLITE_VERSION=${AYOTBI_SQLITE_VERSION}" "-DEXPECTED_SQLITE_SHA256=${AYOTBI_SQLITE_SHA256}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/VerifyBuildInfo.cmake")
     set_tests_properties(build-info PROPERTIES TIMEOUT 10)
     if(TARGET Ayotbi)
+        add_test(NAME recovery-workflow COMMAND Ayotbi --recovery-workflow-test)
+        set_tests_properties(recovery-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME routing-workflow COMMAND Ayotbi --routing-workflow-test)
         set_tests_properties(routing-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME mixer-workflow COMMAND Ayotbi --mixer-workflow-test)

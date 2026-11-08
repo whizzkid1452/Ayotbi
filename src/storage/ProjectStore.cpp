@@ -63,6 +63,17 @@ StoreError ioError(const std::exception& error) { return { "storage_io", error.w
 
 ProjectStore::ProjectStore(fs::path root) : root_(std::move(root)) {}
 
+StoreResult<std::monostate> ProjectStore::validateContent(const project::Project& project, bool verifyHashes) const
+{
+    try {
+        const auto document = project::writeProjectJson(project);
+        if (const auto* errors = std::get_if<project::ValidationIssues>(&document)) return StoreError { "invalid_project", "Invalid project", *errors };
+        const auto validated = validateDocument(std::get<std::string>(document), verifyHashes);
+        if (const auto* error = std::get_if<StoreError>(&validated)) return *error;
+        return std::monostate {};
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
 void ProjectStore::prepare() const
 {
     if (root_.empty()) throw std::invalid_argument("Project root is required");
@@ -135,7 +146,7 @@ StoreResult<std::string> ProjectStore::importPluginState(std::span<const char> b
     } catch (const std::exception& error) { return ioError(error); }
 }
 
-StoreResult<project::Project> ProjectStore::validateDocument(const std::string& text) const
+StoreResult<project::Project> ProjectStore::validateDocument(const std::string& text, bool verifyHashes) const
 {
     auto parsed = project::readProjectJson(text);
     if (auto* issues = std::get_if<project::ValidationIssues>(&parsed)) {
@@ -147,7 +158,8 @@ StoreResult<project::Project> ProjectStore::validateDocument(const std::string& 
         const auto path = contentPath(kind, hash);
         rejectSymlink(path);
         if (!fs::exists(path)) return StoreError { "missing_content", "A referenced content file is missing: " + hash, {} };
-        if (hashFile(path) != hash) return StoreError { "content_hash_mismatch", "Content does not match its hash: " + hash, {} };
+        requireRegularFile(path);
+        if (verifyHashes && hashFile(path) != hash) return StoreError { "content_hash_mismatch", "Content does not match its hash: " + hash, {} };
         return std::nullopt;
     };
     for (const auto& [hash, asset] : candidate.assets) {

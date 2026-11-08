@@ -38,6 +38,11 @@ public:
     const project::ProjectSnapshot& target() const override { return target_; }
     void commit() noexcept override
     {
+        if (target_.project == runtime_.source_.project) {
+            runtime_.edit_->state.setProperty("ayotbiGeneration", juce::String(target_.generation), nullptr);
+            runtime_.edit_->state.setProperty("ayotbiRevision", static_cast<juce::int64>(target_.revision), nullptr);
+            runtime_.source_ = target_; return;
+        }
         for (const auto& value : values_) {
             value.volume->setVolumeDb(static_cast<float>(value.model.gainDb));
             // setPan adds a GUI dead zone around zero. The model stores the
@@ -48,6 +53,7 @@ public:
         for (const auto& value : plugins_) value.plugin->setEnabled(!value.bypassed);
         runtime_.edit_->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(target_.project->masterGainDb));
         runtime_.edit_->state.setProperty("ayotbiRevision", static_cast<juce::int64>(target_.revision), nullptr);
+        runtime_.edit_->state.setProperty("ayotbiGeneration", juce::String(target_.generation), nullptr);
         runtime_.source_ = target_;
     }
 private:
@@ -61,7 +67,8 @@ private:
 
 storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionProjectRuntime::prepareUpdate(const project::ProjectSnapshot& target)
 {
-    if (target.generation != source_.generation || !onlyControlsChanged(*source_.project, *target.project))
+    if ((target.generation != source_.generation && (target.project != source_.project || target.revision != 0))
+        || !onlyControlsChanged(*source_.project, *target.project))
         return std::unique_ptr<session::PreparedRuntimeUpdate> {};
     if (edit_->getTransport().isRecording() || edit_->getTransport().isRecordingStopping())
         return storage::StoreError { "runtime_recording", "Stop recording before changing the mixer", {} };

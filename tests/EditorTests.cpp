@@ -210,6 +210,19 @@ void testLimitsAndGenerations()
     require(result.accepted, "First request accepted at capacity one");
     expectError(limited.execute(request("two", 1, Undo {})), "request_capacity");
     require(limited.execute(r) == result, "Ledger never evicts a retry result to admit another request");
+    auto checkpoint = limited.checkpointed("activation-b");
+    require(checkpoint.snapshot().project == limited.snapshot().project && checkpoint.snapshot().revision == 0
+        && checkpoint.canUndo() && checkpoint.requestCount() == 0 && !checkpoint.requestCapacityReached(), "Checkpoint lost model/Undo or kept the full request ledger");
+    expectError(checkpoint.execute(r), "wrong_generation");
+    require(checkpoint.execute({ "undo-after-checkpoint", "activation-b", 0, Undo {} }).accepted
+        && *checkpoint.snapshot().project == emptyProject(), "Undo across a checkpoint did not preserve the original model");
+    bool reused = false; try { (void)limited.checkpointed("activation-a"); } catch (const std::invalid_argument&) { reused = true; }
+    require(reused && limited.execute(r) == result, "Checkpoint reused a generation or modified the original ledger");
+    Editor grouped(emptyProject(), "g1");
+    require(grouped.execute({ "g-first", "g1", 0, Apply { { SetSettings { "first" } } }, 1, "gesture" }).accepted, "Cannot prepare checkpoint group");
+    auto groupCheckpoint = grouped.checkpointed("g2");
+    require(groupCheckpoint.execute({ "g-last", "g2", 0, Apply { { SetSettings { "last" } } }, 1, "gesture" }).accepted, "Cannot continue group after checkpoint");
+    require(groupCheckpoint.execute({ "g-undo", "g2", 1, Undo {} }).accepted && *groupCheckpoint.snapshot().project == emptyProject(), "Checkpoint split a continuous Undo group");
     Editor replacement(*editor.snapshot().project, "activation-b");
     expectError(replacement.execute(request("late", 0, Apply {})), "wrong_generation");
 }

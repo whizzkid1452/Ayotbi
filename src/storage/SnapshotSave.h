@@ -46,6 +46,8 @@ struct SavedProjectSnapshot {
 
 [[nodiscard]] StoreResult<CapturedProjectSnapshot> captureProjectSnapshot(
     const project::Editor&, PluginSnapshotSource&);
+[[nodiscard]] StoreResult<project::ProjectSnapshot> materialiseProjectSnapshot(
+    const CapturedProjectSnapshot&, const project::ProjectSnapshot& activeAtDispatch, ProjectStore&);
 
 // Pass a fresh control-thread snapshot when dispatching the save. Immutable input
 // allows blocking file I/O on a worker without accessing the live editor.

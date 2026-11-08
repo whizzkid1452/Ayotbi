@@ -9,6 +9,7 @@
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
 #include "engine/AutomationRuntime.h"
+#include "storage/RecoveryStore.h"
 
 #include <atomic>
 
@@ -24,15 +25,16 @@ struct PluginLatencyStatus {
     std::optional<int> inputSamples, outputSamples;
 };
 
-class DesktopController {
+class DesktopController : private juce::Timer {
 public:
     explicit DesktopController(juce::File workspaceFolder);
-    ~DesktopController();
+    ~DesktopController() override;
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
-    [[nodiscard]] bool busy() const { return busy_ || playbackRequest_.has_value() || automationRecording(); }
+    [[nodiscard]] bool busy() const { return busy_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
     [[nodiscard]] bool dirty() const;
+    [[nodiscard]] bool canCloseWithoutSaving() const { return !dirty() || pristine_; }
     [[nodiscard]] bool playing() const;
     [[nodiscard]] bool audioDeviceOpen() const;
     [[nodiscard]] double positionSeconds() const;
@@ -83,6 +85,16 @@ public:
     void startMidiInput(const juce::String& input, const project::Id& target, bool record);
     void exportMidiBackups(const juce::File& folder);
     [[nodiscard]] bool hasPendingMidiBackup() const { return !midiBackups_.empty(); }
+    void saveRecovery();
+    void refreshRecoveries();
+    void restoreRecovery(std::int64_t sequence);
+    void exportRecoveryMidi(std::int64_t sequence, const juce::File& destination);
+    void collectLocalCache();
+    [[nodiscard]] bool recoveryWriting() const { return recoveryWriting_; }
+    [[nodiscard]] bool canRestoreRecovery() const;
+    [[nodiscard]] const storage::RecoveryListing& recoveries() const { return recoveries_; }
+    [[nodiscard]] const juce::String& recoveryStatus() const { return recoveryStatus_; }
+    [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
 
 private:
@@ -105,6 +117,10 @@ private:
     void scanPluginForRole(const juce::File&, const project::Id&, bool instrument);
     void finishMidiInput(engine::MidiRecordingResult);
     [[nodiscard]] engine::TracktionProjectRuntime& runtime() const;
+    [[nodiscard]] storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> prepareRuntime(const project::ProjectSnapshot&);
+    void timerCallback() override;
+    void startRecoverySave(bool checkpoint, bool manual);
+    void failRecovery(const storage::StoreError&);
 
     juce::File folder_;
     std::shared_ptr<storage::ProjectStore> store_;
@@ -122,8 +138,14 @@ private:
     juce::String keyboardId_;
     std::vector<engine::MidiBackup> midiBackups_;
     bool busy_ = false;
+    bool pristine_ = true;
     bool devicesReady_ = false;
     std::optional<project::Id> playbackRequest_;
+    storage::RecoveryListing recoveries_;
+    juce::String recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
+    bool recoveryWriting_ = false, checkpointPending_ = false, recoveryFailed_ = false, preparingRecovery_ = false;
+    std::optional<storage::SnapshotIdentity> recoveryIdentity_;
+    storage::RecoveryKind recoveryKind_ = storage::RecoveryKind::modelDraft;
     std::unique_ptr<AutomationRecordingState> automationTake_;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");
     std::shared_ptr<Completion> completion_;

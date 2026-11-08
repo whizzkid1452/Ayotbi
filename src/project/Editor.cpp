@@ -170,6 +170,14 @@ ProjectSnapshot Editor::snapshot() const { return { history_[cursor_], generatio
 bool Editor::canUndo() const { return cursor_ != 0; }
 bool Editor::canRedo() const { return cursor_ + 1 < history_.size(); }
 
+Editor Editor::checkpointed(Id newGeneration) const
+{
+    if (newGeneration == generation_) throw std::invalid_argument("Checkpoint requires a fresh generation");
+    Editor result(*history_[cursor_], std::move(newGeneration), undoLimit_, requestLimit_);
+    result.history_ = history_; result.cursor_ = cursor_; result.undoGroup_ = undoGroup_;
+    return result;
+}
+
 EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& prepare)
 {
     const auto reject = [&](std::string code, std::string message) {

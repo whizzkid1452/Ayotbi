@@ -3,6 +3,7 @@
 #include "MidiInputPanel.h"
 #include "PianoRollPanel.h"
 #include "MixerPanel.h"
+#include "RecoveryPanel.h"
 
 #include <cmath>
 
@@ -16,6 +17,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };
     addAndMakeVisible(mixer_); mixer_.onClick = [this] { mixerWindow_ = createMixerWindow(controller_); };
     addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
+    addAndMakeVisible(recovery_); recovery_.onClick = [this] { recoveryWindow_ = createRecoveryWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff29343f));
@@ -65,6 +67,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     zoom_.setSliderStyle(juce::Slider::LinearHorizontal); zoom_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     zoom_.setTitle(juce::String::fromUTF8("타임라인 확대")); zoom_.onValueChange = [this] { timeline_.setZoom(zoom_.getValue()); refresh(); };
     addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xff9baabd));
+    addAndMakeVisible(recoveryStatus_); recoveryStatus_.setColour(juce::Label::textColourId, juce::Colour(0xff9baabd));
     addAndMakeVisible(position_); position_.setFont(juce::Font(juce::FontOptions(20.0f)));
     position_.setColour(juce::Label::textColourId, juce::Colour(0xffe9eff4));
     controller_.onChange = [this] { refresh(); };
@@ -98,6 +101,7 @@ void Workspace::timerCallback()
     play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
     stop_.setButtonText(controller_.inputActive() ? juce::String::fromUTF8("입력 정지") : juce::String::fromUTF8("처음으로"));
     timeline_.repaint();
+    recoveryStatus_.setText(controller_.recoveryStatus(), juce::dontSendNotification);
 }
 
 void Workspace::paint(juce::Graphics& g)
@@ -124,6 +128,7 @@ void Workspace::resized()
     position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
     input_.setBounds(getWidth() - 300, 20, 106, 30);
     midi_.setBounds(804, 76, 82, 32); mixer_.setBounds(716, 76, 82, 32);
+    recovery_.setBounds(328, getHeight() - 90, 154, 28); recoveryStatus_.setBounds(500, getHeight() - 90, getWidth() - 524, 28);
     viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
     const int inspectorY = getHeight() - 130;
     clipSelector_.setBounds(20, inspectorY - 8, 288, 27); clipInfo_.setBounds(18, inspectorY + 20, 300, 24);

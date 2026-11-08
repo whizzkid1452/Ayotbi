@@ -3,6 +3,8 @@ include_guard(GLOBAL)
 # Tracktion v3.2.0 and the exact JUCE submodule recorded by that release.
 set(AYOTBI_TRACKTION_REVISION "0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6")
 set(AYOTBI_JUCE_REVISION "19edd538429c93d277bf95b55aaa7e3eb545f951")
+set(AYOTBI_SQLITE_VERSION "3.54.1")
+set(AYOTBI_SQLITE_SHA256 "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9")
 set(AYOTBI_TRACKTION_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-midi-device-flush.patch")
 set(AYOTBI_TRACKTION_MIDI_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-hosted-midi-offset.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AYOTBI_TRACKTION_PATCH}" "${AYOTBI_TRACKTION_MIDI_PATCH}")
@@ -37,6 +39,23 @@ function(ayotbi_load_json_dependency)
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     )
     FetchContent_MakeAvailable(nlohmann_json)
+endfunction()
+
+function(ayotbi_load_sqlite_dependency)
+    include(FetchContent)
+    FetchContent_Declare(sqlite_amalgamation
+        URL "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip"
+        URL_HASH "SHA256=${AYOTBI_SQLITE_SHA256}"
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    )
+    FetchContent_MakeAvailable(sqlite_amalgamation)
+    find_package(Threads REQUIRED)
+    add_library(ayotbi_sqlite STATIC "${sqlite_amalgamation_SOURCE_DIR}/sqlite3.c")
+    target_include_directories(ayotbi_sqlite SYSTEM PUBLIC "${sqlite_amalgamation_SOURCE_DIR}")
+    target_compile_definitions(ayotbi_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_DQS=0)
+    target_link_libraries(ayotbi_sqlite PUBLIC Threads::Threads)
+    set_target_properties(ayotbi_sqlite PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    add_library(SQLite::SQLite3 ALIAS ayotbi_sqlite)
 endfunction()
 
 function(ayotbi_load_audio_dependencies)

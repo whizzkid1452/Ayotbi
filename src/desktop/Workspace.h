@@ -13,7 +13,7 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
-    [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && (!controller_.dirty() || controller_.snapshot().revision == 0); }
+    [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
     void save() { controller_.save(); }
 
 private:
@@ -29,7 +29,7 @@ private:
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     juce::Slider zoom_;
-    juce::Label status_, position_;
+    juce::Label status_, position_, recoveryStatus_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_;
     juce::ComboBox clipSelector_;
     std::vector<project::Id> clipOptions_;
@@ -40,7 +40,8 @@ private:
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
-    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_;
+    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_, recoveryWindow_;
+    juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
     juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") }, mixer_ { juce::String::fromUTF8("믹서") };
 };
 

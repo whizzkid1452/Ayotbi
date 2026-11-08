@@ -92,8 +92,8 @@ StoreResult<CapturedProjectSnapshot> captureProjectSnapshot(const project::Edito
     }
 }
 
-StoreResult<SavedProjectSnapshot> saveProjectSnapshot(const CapturedProjectSnapshot& captured,
-    const project::ProjectSnapshot& activeAtDispatch, ProjectStore& store, std::optional<std::string> expectedDocumentHash)
+StoreResult<project::ProjectSnapshot> materialiseProjectSnapshot(const CapturedProjectSnapshot& captured,
+    const project::ProjectSnapshot& activeAtDispatch, ProjectStore& store)
 {
     if (!sameSnapshot(captured.source, activeAtDispatch)) return stale();
     if (const auto error = validateCapture(captured)) return *error;
@@ -106,9 +106,15 @@ StoreResult<SavedProjectSnapshot> saveProjectSnapshot(const CapturedProjectSnaps
         plugin.parameters = state.parameters;
     }
     // The persisted representation gains content references without creating an edit.
-    const project::ProjectSnapshot prepared { std::make_shared<const project::Project>(std::move(document)),
+    return project::ProjectSnapshot { std::make_shared<const project::Project>(std::move(document)),
         captured.source.generation, captured.source.revision };
-    auto saved = store.save(prepared, std::move(expectedDocumentHash));
+}
+StoreResult<SavedProjectSnapshot> saveProjectSnapshot(const CapturedProjectSnapshot& captured,
+    const project::ProjectSnapshot& activeAtDispatch, ProjectStore& store, std::optional<std::string> expectedDocumentHash)
+{
+    auto prepared = materialiseProjectSnapshot(captured, activeAtDispatch, store);
+    if (const auto* error = std::get_if<StoreError>(&prepared)) return *error;
+    auto saved = store.save(std::get<project::ProjectSnapshot>(prepared), std::move(expectedDocumentHash));
     if (const auto* error = std::get_if<StoreError>(&saved)) return *error;
     return SavedProjectSnapshot { std::get<SaveResult>(std::move(saved)).documentHash, captured.source };
 }

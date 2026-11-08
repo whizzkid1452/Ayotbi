@@ -77,6 +77,12 @@ public:
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
     [[nodiscard]] std::set<std::string> referencedContent() const;
+    [[nodiscard]] std::vector<std::shared_ptr<const Project>> retainedProjects() const { return history_; }
+    [[nodiscard]] std::size_t requestCount() const { return requests_.size(); }
+    [[nodiscard]] bool requestCapacityReached() const { return requests_.size() >= requestLimit_; }
+    // Caller first persists the exact current snapshot. A fresh activation
+    // invalidates old-generation requests while preserving all Undo/Redo states.
+    [[nodiscard]] Editor checkpointed(Id newGeneration) const;
 
 private:
     struct CachedRequest { std::string fingerprint; EditResult result; };

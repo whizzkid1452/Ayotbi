@@ -24,6 +24,7 @@ struct StoredProject {
     bool recovered = false;
 };
 struct SaveResult { std::string documentHash; };
+struct CacheCollection { std::size_t files = 0; std::uintmax_t bytes = 0; };
 
 // Blocking filesystem work for a worker/control thread. Each operation obtains
 // a process-wide advisory lock shared by all cooperating project store writers.
@@ -34,13 +35,16 @@ public:
         const std::function<bool()>& cancelled = {});
     [[nodiscard]] StoreResult<std::string> importPluginState(std::span<const char> bytes);
     [[nodiscard]] StoreResult<StoredProject> load();
+    [[nodiscard]] StoreResult<std::monostate> validateContent(const project::Project&, bool verifyHashes = true) const;
+    [[nodiscard]] StoreResult<CacheCollection> collectLocalCache(const std::set<std::string>& protectedSnapshots,
+        const std::vector<std::shared_ptr<const project::Project>>& protectedProjects = {});
     [[nodiscard]] StoreResult<SaveResult> save(const project::ProjectSnapshot&,
         std::optional<std::string> expectedDocumentHash,
         const std::function<void(SaveStage)>& observer = {});
     [[nodiscard]] std::filesystem::path contentPath(ContentKind, const std::string& hash) const;
 private:
     void prepare() const;
-    [[nodiscard]] StoreResult<project::Project> validateDocument(const std::string&) const;
+    [[nodiscard]] StoreResult<project::Project> validateDocument(const std::string&, bool verifyHashes = true) const;
     std::filesystem::path root_;
 };
 }

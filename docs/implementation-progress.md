@@ -32,6 +32,7 @@
 | P28 | 인증된 Git Smart HTTP·프로젝트별 bare 저장소 | [#62](https://github.com/whizzkid1452/Ayotbi/pull/62) | 구현·실제 Git 통합 검사 완료 |
 | P29 | Git LFS Batch·해시 검증·프로젝트별 S3 객체 | [#63](https://github.com/whizzkid1452/Ayotbi/pull/63) | 구현·실제 Git LFS와 로컬 S3 계약 검사 완료 |
 | P30 | 격리 수신 검증·공유 브랜치 보호 | [#64](https://github.com/whizzkid1452/Ayotbi/pull/64) | 구현·실제 Git 훅·헤드리스 검사 완료 |
+| P31 | 데스크톱 원격 동기화와 독립 작업 공간 | [#65](https://github.com/whizzkid1452/Ayotbi/pull/65) | 구현·전송 코어 통합 검사·macOS 화면 확인 완료 |
 
 ## 남은 구현
 

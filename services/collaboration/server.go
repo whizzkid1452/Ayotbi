@@ -157,6 +157,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) routes() {
+	if s.receive != nil {
+		s.reviewRoutes()
+	}
+
 	if s.blobs != nil {
 		s.lfsSlots = make(chan struct{}, 4)
 	}

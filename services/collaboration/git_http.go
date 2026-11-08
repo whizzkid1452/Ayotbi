@@ -169,6 +169,7 @@ func (g *GitRepositories) serveBackend(ctx context.Context, w http.ResponseWrite
 		"GIT_EXEC_PATH="+strings.TrimSuffix(g.backend, "/git-http-backend"), "REQUEST_METHOD="+r.Method,
 		"PATH_INFO="+path, "QUERY_STRING="+r.URL.RawQuery, "CONTENT_TYPE="+r.Header.Get("Content-Type"),
 		"CONTENT_LENGTH="+strconv.FormatInt(size, 10))
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=transfer.hideRefs", "GIT_CONFIG_VALUE_0=refs/ayotbi/")
 	cmd.Env = append(cmd.Env, hookEnv...)
 	if r.Header.Get("Content-Encoding") == "gzip" {
 		cmd.Env = append(cmd.Env, "HTTP_CONTENT_ENCODING=gzip")

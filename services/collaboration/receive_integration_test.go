@@ -229,4 +229,92 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 		})
 	}
 
+	t.Run("pinned_reviews", func(t *testing.T) {
+		reviewer, reviewerToken := seedNative(t, pool, "receive-reviewer")
+		if _, err := pool.Exec(t.Context(), `INSERT INTO memberships VALUES ($1,$2,'reviewer')`, projectID, reviewer); err != nil {
+			t.Fatal(err)
+		}
+		_, outsiderToken := seedNative(t, pool, "review-outsider")
+
+		endpoint := listener.URL + "/v1/projects/" + projectID + "/reviews"
+		newReview := func(branch string) review {
+			t.Helper()
+			var target review
+			response(t, listener.Client(), "POST", endpoint, editorToken, "", map[string]string{"title": "테스트 리뷰", "source_branch": branch}, 201, &target)
+			return target
+		}
+		old := newReview("variation")
+		if old.BaseOID != first || old.HeadOID == first || old.State != "open" {
+			t.Fatal("review did not pin two commits")
+		}
+		reviewURL := endpoint + "/" + old.ID
+
+		response(t, listener.Client(), "GET", reviewURL, outsiderToken, "", nil, 404, nil)
+		var comment reviewComment
+		response(t, listener.Client(), "POST", reviewURL+"/comments", reviewerToken, "",
+			map[string]any{"body": "리뷰 댓글", "commit_oid": old.HeadOID, "position_ticks": 480}, 201, &comment)
+		response(t, listener.Client(), "POST", reviewURL+"/comments", reviewerToken, "",
+			map[string]any{"body": "wrong commit", "commit_oid": zeroCommit}, 400, nil)
+		if comment.CommitOID != old.HeadOID || comment.PositionTicks == nil || *comment.PositionTicks != 480 {
+			t.Fatal("comment lost pinned location")
+		}
+
+		gitClient(t, git, source, editorToken, true, "push", "origin", ":refs/heads/variation")
+		response(t, listener.Client(), "GET", reviewURL, reviewerToken, "", nil, 200, &old)
+		if old.State != "stale" {
+			t.Fatal("deleted branch review did not become stale")
+		}
+		response(t, listener.Client(), "POST", reviewURL+"/merge", ownerToken, "", nil, 409, nil)
+		var diff struct {
+			HeadOID string     `json:"head_oid"`
+			Diff    ToolResult `json:"diff"`
+		}
+		response(t, listener.Client(), "GET", reviewURL+"/diff", reviewerToken, "", nil, 200, &diff)
+		if diff.HeadOID != comment.CommitOID || !diff.Diff.OK {
+			t.Fatal("pinned diff was lost after deletion")
+		}
+		var comments []reviewComment
+		response(t, listener.Client(), "GET", reviewURL+"/comments", reviewerToken, "", nil, 200, &comments)
+		if len(comments) != 1 || comments[0].ID != comment.ID {
+			t.Fatal("older comment was lost")
+		}
+
+		current := newReview("with-media")
+		currentURL := endpoint + "/" + current.ID
+		var preview struct {
+			Validation string `json:"validation"`
+		}
+		response(t, listener.Client(), "POST", currentURL+"/validate", editorToken, "", nil, 200, &preview)
+		if preview.Validation != "clean" {
+			t.Fatal("unexpected merge validation status")
+		}
+		response(t, listener.Client(), "POST", currentURL+"/merge", editorToken, "", nil, 403, nil)
+		var merged review
+		response(t, listener.Client(), "POST", currentURL+"/merge", ownerToken, "", nil, 200, &merged)
+		if merged.State != "merged" || !gitOID.MatchString(merged.MergedOID) {
+			t.Fatal("merge was not recorded")
+		}
+		bare, err := repositories.repository(t.Context(), projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parents := strings.Fields(gitClient(t, git, bare, "", true, "rev-list", "--parents", "-n", "1", sharedBranch))
+		if len(parents) != 3 || parents[0] != merged.MergedOID || parents[1] != first || parents[2] != current.HeadOID {
+			t.Fatal("shared merge has incorrect parents")
+		}
+		if _, err := pool.Exec(t.Context(), `UPDATE reviews SET merged_oid = NULL WHERE id = $1`, current.ID); err != nil {
+			t.Fatal(err)
+		}
+		var recovered review
+		response(t, listener.Client(), "GET", currentURL, reviewerToken, "", nil, 200, &recovered)
+		if recovered.State != "merged" || recovered.MergedOID != merged.MergedOID {
+			t.Fatal("persisted intent did not reconcile")
+		}
+
+		refs := gitClient(t, git, source, reviewerToken, true, "ls-remote", remote)
+		if strings.Contains(refs, "refs/ayotbi/") {
+			t.Fatal("private review refs were advertised")
+		}
+	})
+
 }

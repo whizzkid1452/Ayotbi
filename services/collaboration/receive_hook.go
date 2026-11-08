@@ -99,7 +99,7 @@ func (gate *receiveGate) issue(scope receiveScope) (string, []string, error) {
 	gate.mutex.Unlock()
 
 	return token, []string{
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + gate.folder,
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=" + gate.folder,
 		"AYOTBI_HOOK_SOCKET=" + gate.socket, "AYOTBI_HOOK_TOKEN=" + token,
 	}, nil
 }

@@ -2,7 +2,7 @@
 
 C++20·JUCE 기반 데스크톱 DAW와 Git 협업 프로젝트.
 
-현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·미터·버스·센드·라우팅, 오토메이션 편집·재생·기록, 플러그인 지연 보상·우회, 자동 저장·복구·캐시 수명 관리, 장치·플러그인 진단, 프로젝트 모델과 헤드리스 검증·초기 병합을 구현했다. 내보내기·Git 협업 연결은 [개발 계획](docs/development-plan.md)에 따라 이어간다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에서 구분한다.
+현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·라우팅·오토메이션, 플러그인 지연 보상·우회, 자동 저장·복구를 구현했다. 저장한 곡을 WAV로 내보내고 Git·LFS 버전으로 기록할 수 있다. 브랜치마다 미커밋 작업을 보존하고 두 버전을 음악 객체와 속성으로 비교한다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에 구분한다.
 
 ```sh
 cmake --preset macos-debug
@@ -45,6 +45,8 @@ ctest --preset macos-debug
 후속 실장치·출시 검증은 [검증 투두](docs/validation-todo.md)에 기록한다.
 
 화면 없는 문서 검증·비교·병합은 [프로젝트 도구](docs/project-tools.md)를 참고한다.
+
+저장본의 [Git 버전 기록](docs/local-version-history.md), [브랜치별 작업 공간](docs/project-branches.md), [음악 객체 비교](docs/music-diff.md)의 계약을 구분한다.
 
 Tracktion 장치 연결과 처리 시간 측정은 [오디오 진단 도구](docs/audio-probe.md)로 수행한다. 입력 장치를 명시하지 않으면 마이크를 열지 않는다.
 

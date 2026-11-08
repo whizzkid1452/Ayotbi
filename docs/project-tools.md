@@ -5,6 +5,7 @@
 ```sh
 build/headless-debug/ayotbi-project validate song/project.json
 build/headless-debug/ayotbi-project diff before.json after.json
+build/headless-debug/ayotbi-project music-diff before.json after.json
 build/headless-debug/ayotbi-project merge base.json left.json right.json
 ```
 
@@ -17,6 +18,8 @@ build/headless-debug/ayotbi-project merge base.json left.json right.json
 `diff`는 같은 프로젝트 ID의 두 문서를 비교한다. 객체 맵은 안정적인 ID와 속성 경로로 비교하고, 트랙·플러그인 순서 같은 배열은 의미 있는 순서를 유지한 하나의 값으로 취급한다. 경로는 JSON Pointer이며 파라미터 이름의 `/`와 `~`를 각각 `~1`, `~0`으로 표현한다.
 
 변경 값은 `{"present": true, "value": ...}`로 반환한다. 속성이 없어진 경우 `present: false`이며, 실제 null 값은 `present: true, value: null`이다. C++ 호출자는 `project/ProjectDiff.h`의 타입 API를 사용한다.
+
+`music-diff`는 같은 문서를 객체 종류·ID·속성 단위로 비교하고 전후 단위와 연결 정보를 추가한다. [음악 객체 비교](music-diff.md)에 결과 계약과 실제 명령 예제가 있다. `diff`의 기존 응답은 그대로 사용할 수 있다.
 
 ## 초기 3방향 병합 정책
 

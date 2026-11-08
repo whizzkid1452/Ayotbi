@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -272,6 +272,9 @@ if(BUILD_TESTING)
     target_link_libraries(ayotbi-diff-tests PRIVATE ayotbi_project)
     add_test(NAME project-diff COMMAND ayotbi-diff-tests)
     set_tests_properties(project-diff PROPERTIES TIMEOUT 10)
+    add_executable(ayotbi-music-diff-tests tests/MusicDiffTests.cpp)
+    target_link_libraries(ayotbi-music-diff-tests PRIVATE ayotbi_project)
+    add_test(NAME music-diff COMMAND ayotbi-music-diff-tests)
     add_test(NAME project-cli COMMAND "${CMAKE_COMMAND}"
         "-DPROGRAM=$<TARGET_FILE:ayotbi-project>"
         "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/project-tools"

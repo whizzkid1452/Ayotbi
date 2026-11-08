@@ -22,6 +22,12 @@ struct RemoteAccount {
     std::vector<RemoteProject> projects;
 };
 
+struct ReviewSummary {
+    juce::String id, title, state, branch, base, head;
+};
+
+[[nodiscard]] std::vector<ReviewSummary> readReviewSummaries(const juce::String& origin, const juce::String& projectId);
+
 class NativeLogin final {
 public:
     NativeLogin(juce::String origin, juce::String invitation);

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -34,6 +35,7 @@ type BlobStore interface {
 	Put(ctx context.Context, key string, metadata BlobMetadata, content io.ReadSeeker) error
 	Head(ctx context.Context, key string) (BlobMetadata, error)
 	Open(ctx context.Context, key string) (io.ReadCloser, BlobMetadata, error)
+	OpenRange(ctx context.Context, key string, first, last int64) (io.ReadCloser, BlobMetadata, error)
 }
 
 type s3Store struct {
@@ -107,6 +109,24 @@ func (store *s3Store) Open(ctx context.Context, key string) (io.ReadCloser, Blob
 	}
 
 	return result.Body, BlobMetadata{Size: *result.ContentLength, SHA256: result.Metadata["sha256"]}, nil
+}
+
+func (store *s3Store) OpenRange(ctx context.Context, key string, first, last int64) (io.ReadCloser, BlobMetadata, error) {
+	requested := fmt.Sprintf("bytes=%d-%d", first, last)
+	result, err := store.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &store.bucket, Key: &key, Range: &requested})
+	if err != nil {
+		return nil, BlobMetadata{}, objectStorageError(err)
+	}
+
+	var begin, end, total int64
+	read, err := fmt.Sscanf(aws.ToString(result.ContentRange), "bytes %d-%d/%d", &begin, &end, &total)
+	if err != nil || read != 3 || begin != first || end != last || total <= last ||
+		aws.ToInt64(result.ContentLength) != last-first+1 {
+		result.Body.Close()
+		return nil, BlobMetadata{}, errors.New("invalid object storage byte range")
+	}
+
+	return result.Body, BlobMetadata{Size: total, SHA256: result.Metadata["sha256"]}, nil
 }
 
 func objectStorageError(err error) error {

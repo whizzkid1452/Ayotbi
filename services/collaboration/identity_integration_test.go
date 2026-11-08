@@ -256,6 +256,12 @@ func TestSharedIdentityAndNativeExchange(t *testing.T) {
 	response(t, owner, "GET", login, "", "", nil, 303, nil)
 	response(t, owner, "GET", login, "", "", nil, 400, nil)
 
+	response(t, owner, "GET", origin+"/v1/auth/login?return_to=https://unrelated.example", "", "", nil, 400, nil)
+	reviewLogin := loginThroughProvider(t, owner, origin+"/v1/auth/login?return_to=%2Freview")
+	if target := response(t, owner, "GET", reviewLogin, "", "", nil, 303, nil); target != "/review" {
+		t.Fatal("web login did not preserve its safe review destination")
+	}
+
 	var ownerSession Session
 	response(t, owner, "GET", origin+"/v1/me", "", "", nil, 200, &ownerSession)
 	if ownerSession.Kind != "web" || ownerSession.Email != ownerIdentity.email {

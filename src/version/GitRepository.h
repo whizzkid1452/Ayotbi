@@ -51,6 +51,11 @@ struct HistoryEntry {
     Author author;
     std::vector<std::string> parents;
 };
+struct GraphEntry {
+    std::string commit, subject, author, references;
+    std::vector<std::string> parents;
+    bool operator==(const GraphEntry&) const = default;
+};
 enum class CommitStage { prepared, objectWritten, refUpdated, indexPublished };
 
 struct BranchRef { std::string name, commit; };
@@ -97,6 +102,7 @@ public:
     [[nodiscard]] storage::StoreResult<CommitResult> commitSaved(const CommitRequest&, const std::function<bool()>& cancelled = {},
         const std::function<void(CommitStage)>& observer = {});
     [[nodiscard]] storage::StoreResult<std::vector<HistoryEntry>> history(int limit = 25) const;
+    [[nodiscard]] storage::StoreResult<std::vector<GraphEntry>> graphHistory(int limit = 80) const;
     [[nodiscard]] storage::StoreResult<RepositoryLayout> layout() const;
     [[nodiscard]] storage::StoreResult<std::vector<BranchInfo>> branches(int limit = 100) const;
     [[nodiscard]] storage::StoreResult<std::string> branchHead(const std::string&) const;

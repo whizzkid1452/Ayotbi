@@ -131,6 +131,7 @@ void DesktopController::startRemoteTransfer(RemoteOperation operation, version::
             }
 
             self.changed(self.remoteStatus_);
+            if (!error && operation == RemoteOperation::fetch) self.refreshVersions();
         });
     });
 }

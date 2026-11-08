@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Timeline.h"
+#include "SourceControlPanel.h"
 
 namespace ayotbi::desktop {
 
@@ -25,6 +26,7 @@ private:
     void applyFades();
     DesktopController controller_;
     Timeline timeline_;
+    SourceControlPanel sourceControl_;
     juce::Viewport viewport_;
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
@@ -40,8 +42,7 @@ private:
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
-    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_, recoveryWindow_, renderWindow_, versionWindow_;
-    juce::TextButton version_ { juce::String::fromUTF8("버전·이력") };
+    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_, recoveryWindow_, renderWindow_;
     juce::TextButton render_ { juce::String::fromUTF8("WAV 내보내기·청취") };
     juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
     juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") }, mixer_ { juce::String::fromUTF8("믹서") };

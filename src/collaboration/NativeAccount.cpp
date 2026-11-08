@@ -7,6 +7,7 @@
 
 #include <array>
 #include <chrono>
+#include <regex>
 
 #if JUCE_MAC
 #include <Security/Security.h>
@@ -250,6 +251,33 @@ RemoteAccount readAccount(const juce::String& origin)
             eraseCredential(origin);
         throw;
     }
+}
+
+std::vector<ReviewSummary> readReviewSummaries(const juce::String& origin, const juce::String& projectId)
+{
+    static const std::regex uuid(R"(^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)");
+    if (!validOrigin(origin) || !std::regex_match(projectId.toStdString(), uuid))
+        throw AccountError("invalid_login_settings");
+
+    const auto token = readCredential(origin);
+    if (!tokenFormat(token)) throw AccountError("no_session");
+    const auto json = request(origin, "/v1/projects/" + projectId + "/reviews", token);
+    if (!json.is_array()) throw AccountError("invalid_response");
+
+    std::vector<ReviewSummary> summaries;
+    try {
+        for (const auto& item : json) {
+            const auto id = item.at("id").get<std::string>();
+            if (!std::regex_match(id, uuid)) throw AccountError("invalid_response");
+            summaries.push_back({ juce::String(id), juce::String(item.at("title").get<std::string>()),
+                juce::String(item.at("state").get<std::string>()), juce::String(item.at("source_ref").get<std::string>()),
+                juce::String(item.at("base_oid").get<std::string>()), juce::String(item.at("head_oid").get<std::string>()) });
+        }
+    } catch (const Json::exception&) {
+        throw AccountError("invalid_response");
+    }
+
+    return summaries;
 }
 
 void revokeAccount(const juce::String& origin)

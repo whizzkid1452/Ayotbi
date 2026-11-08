@@ -172,6 +172,7 @@ func (s *Server) routes() {
 	if s.receive != nil {
 		s.reviewRoutes()
 		s.reviewMediaRoutes()
+		s.reviewWebRoutes()
 	}
 
 	if s.blobs != nil {

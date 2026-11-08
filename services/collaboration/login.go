@@ -58,11 +58,19 @@ type loginAttempt struct {
 	Redirect   string
 	State      string
 	Challenge  string
+	WebReturn  string
 }
 
 func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	attempt := loginAttempt{Nonce: randomToken(), Verifier: oauth2.GenerateVerifier()}
+	if r.URL.Path == "/v1/auth/login" {
+		attempt.WebReturn = query.Get("return_to")
+		if attempt.WebReturn != "" && !safeReviewReturn(attempt.WebReturn) {
+			problem(w, http.StatusBadRequest, "invalid_return_path")
+			return
+		}
+	}
 	if r.URL.Path == "/v1/native/authorize" {
 		attempt.Redirect = query.Get("redirect_uri")
 		attempt.State = query.Get("state")
@@ -89,10 +97,10 @@ func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
 
 	state := randomToken()
 	_, err := s.pool.Exec(r.Context(), `INSERT INTO login_attempts
- (state_hash, browser_hash, nonce, verifier, invite_hash, native_redirect, native_state, native_challenge)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+ (state_hash, browser_hash, nonce, verifier, invite_hash, native_redirect, native_state, native_challenge, web_return)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		tokenHash(state), tokenHash(browser), attempt.Nonce, attempt.Verifier,
-		attempt.InviteHash, attempt.Redirect, attempt.State, attempt.Challenge)
+		attempt.InviteHash, attempt.Redirect, attempt.State, attempt.Challenge, attempt.WebReturn)
 	if err != nil {
 		internal(w, "begin_login", err)
 		return
@@ -114,9 +122,9 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request) {
 	var attempt loginAttempt
 	err = s.pool.QueryRow(r.Context(), `DELETE FROM login_attempts
  WHERE state_hash = $1 AND browser_hash = $2 AND expires_at > now()
- RETURNING nonce, verifier, invite_hash, native_redirect, native_state, native_challenge`,
+ RETURNING nonce, verifier, invite_hash, native_redirect, native_state, native_challenge, web_return`,
 		tokenHash(state), tokenHash(browser.Value)).
-		Scan(&attempt.Nonce, &attempt.Verifier, &attempt.InviteHash, &attempt.Redirect, &attempt.State, &attempt.Challenge)
+		Scan(&attempt.Nonce, &attempt.Verifier, &attempt.InviteHash, &attempt.Redirect, &attempt.State, &attempt.Challenge, &attempt.WebReturn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		problem(w, http.StatusBadRequest, "invalid_login_state")
 		return
@@ -176,7 +184,11 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.SetCookie(w, s.cookie(webSessionCookie, token, sessionDuration))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	target := attempt.WebReturn
+	if target == "" {
+		target = "/"
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 type identity struct {

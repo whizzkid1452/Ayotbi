@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -62,6 +63,18 @@ func testS3(t *testing.T) (*httptest.Server, func() int) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(blob.bytes)))
 		w.Header().Set("X-Amz-Meta-Sha256", blob.oid)
 		if r.Method == http.MethodGet {
+			if raw := r.Header.Get("Range"); raw != "" {
+				first, last, ok := parseAudioRange(raw, int64(len(blob.bytes)))
+				if !ok {
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				w.Header().Set("Content-Length", strconv.FormatInt(last-first+1, 10))
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, len(blob.bytes)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(blob.bytes[first : last+1])
+				return
+			}
 			digest := sha256.Sum256(blob.bytes)
 			w.Header().Set("X-Amz-Checksum-Sha256", base64.StdEncoding.EncodeToString(digest[:]))
 			_, _ = w.Write(blob.bytes)

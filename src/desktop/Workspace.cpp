@@ -5,22 +5,22 @@
 #include "MixerPanel.h"
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
-#include "VersionPanel.h"
 
 #include <cmath>
 
 namespace ayotbi::desktop {
 
-Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_)
+Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_), sourceControl_(controller_)
 {
-    setSize(1100, 720);
+    setSize(1460, 760);
     setWantsKeyboardFocus(true);
     import_.setButtonText(juce::String::fromUTF8("오디오 가져오기"));
     addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };
     addAndMakeVisible(mixer_); mixer_.onClick = [this] { mixerWindow_ = createMixerWindow(controller_); };
     addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
     addAndMakeVisible(render_); render_.onClick = [this] { renderWindow_ = createRenderWindow(controller_); };
-    addAndMakeVisible(version_); version_.onClick = [this] { versionWindow_ = createVersionWindow(controller_); };
+    addAndMakeVisible(sourceControl_);
+    sourceControl_.onToggle = [this] { resized(); repaint(); };
     addAndMakeVisible(recovery_); recovery_.onClick = [this] { recoveryWindow_ = createRecoveryWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
@@ -89,7 +89,6 @@ void Workspace::refresh()
     const bool available = !controller_.busy() && !inputActive;
     import_.setEnabled(available && !editingLocked); open_.setEnabled(available); save_.setEnabled(available && !editingLocked);
     input_.setEnabled(!editingLocked); midi_.setEnabled(!editingLocked); mixer_.setEnabled(!editingLocked);
-    version_.setEnabled(!editingLocked);
     undo_.setEnabled(controller_.canUndo() && !editingLocked); redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
@@ -112,39 +111,75 @@ void Workspace::timerCallback()
 
 void Workspace::paint(juce::Graphics& g)
 {
+    const auto left = sourceControl_.desiredWidth();
+    const auto width = std::max(1, getWidth() - left);
+    const auto scale = std::min(1.0, width / 1100.0);
+    const auto x = [&](int value) { return left + static_cast<int>(std::lround(value * scale)); };
+    const auto w = [&](int value) { return static_cast<int>(std::lround(value * scale)); };
+
     g.fillAll(juce::Colour(0xff141920));
-    g.setColour(juce::Colour(0xff1c232c)); g.fillRect(0, 0, getWidth(), 128);
-    g.setColour(juce::Colour(0xff5dd6c5)); g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
-    g.drawText("ayotbi", 24, 16, 116, 36, juce::Justification::centredLeft);
-    g.setColour(juce::Colour(0xffe9eff4)); g.setFont(juce::FontOptions(16.0f));
-    g.drawText(juce::String(controller_.snapshot().project->name) + (controller_.dirty() ? juce::String::fromUTF8("  •") : ""), 158, 17, 370, 34, juce::Justification::centredLeft);
-    g.setColour(juce::Colour(0xff8797a9)); g.setFont(juce::FontOptions(11.0f));
+    g.setColour(juce::Colour(0xff1c232c));
+    g.fillRect(left, 0, width, 128);
+    g.setColour(juce::Colour(0xff5dd6c5));
+    g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
+    g.drawText("ayotbi", x(24), 16, w(116), 36, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xffe9eff4));
+    g.setFont(juce::FontOptions(16.0f));
+    g.drawText(juce::String(controller_.snapshot().project->name) + (controller_.dirty() ? juce::String::fromUTF8("  •") : ""),
+        x(158), 17, w(370), 34, juce::Justification::centredLeft, true);
+
+    g.setColour(juce::Colour(0xff8797a9));
+    g.setFont(juce::FontOptions(11.0f));
     g.drawText(juce::String(controller_.snapshot().project->tempoMap.front().bpm, 1) + " BPM   /   4:4   /   "
-        + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz", 548, 20, 230, 28, juce::Justification::centredLeft);
-    g.drawText(juce::String::fromUTF8("축소"), getWidth() - 212, 78, 35, 28, juce::Justification::centredLeft);
-    g.drawText(juce::String::fromUTF8("확대"), getWidth() - 49, 78, 35, 28, juce::Justification::centredLeft);
-    g.drawText(juce::String::fromUTF8("프로젝트 폴더: ") + controller_.folder().getFullPathName(), 24, getHeight() - 58, getWidth() - 48, 20, juce::Justification::centredLeft);
+        + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz", x(548), 20, w(230), 28, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("축소"), getWidth() - w(212), 78, w(35), 28, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("확대"), getWidth() - w(49), 78, w(35), 28, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("프로젝트 폴더: ") + controller_.folder().getFullPathName(), x(24),
+        getHeight() - 58, width - w(48), 20, juce::Justification::centredLeft, true);
 }
 
 void Workspace::resized()
 {
-    open_.setBounds(24, 76, 64, 32); save_.setBounds(94, 76, 64, 32); import_.setBounds(172, 76, 132, 32);
-    undo_.setBounds(328, 76, 88, 32); redo_.setBounds(422, 76, 88, 32);
-    play_.setBounds(536, 76, 72, 32); stop_.setBounds(614, 76, 88, 32); demo_.setBounds(716, 76, 82, 32);
-    position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
-    input_.setBounds(getWidth() - 300, 20, 106, 30);
-    midi_.setBounds(804, 76, 82, 32); mixer_.setBounds(716, 76, 82, 32);
-    render_.setBounds(24, getHeight() - 90, 190, 28);
-    version_.setBounds(220, getHeight() - 90, 102, 28);
-    recovery_.setBounds(328, getHeight() - 90, 154, 28); recoveryStatus_.setBounds(500, getHeight() - 90, getWidth() - 524, 28);
-    viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
+    const auto left = sourceControl_.desiredWidth();
+    const auto width = std::max(1, getWidth() - left);
+    const auto scale = std::min(1.0, width / 1100.0);
+    const auto w = [&](int value) { return static_cast<int>(std::lround(value * scale)); };
+    const auto place = [&](juce::Component& component, int x, int y, int size, int height) {
+        component.setBounds(left + w(x), y, w(size), height);
+    };
+
+    sourceControl_.setBounds(0, 0, left, getHeight());
+    place(open_, 24, 76, 64, 32);
+    place(save_, 94, 76, 64, 32);
+    place(import_, 172, 76, 132, 32);
+    place(undo_, 328, 76, 88, 32);
+    place(redo_, 422, 76, 88, 32);
+    place(play_, 536, 76, 72, 32);
+    place(stop_, 614, 76, 88, 32);
+    place(demo_, 716, 76, 82, 32);
+    place(mixer_, 716, 76, 82, 32);
+    place(midi_, 804, 76, 82, 32);
+    position_.setBounds(getWidth() - w(180), 19, w(155), 30);
+    zoom_.setBounds(getWidth() - w(177), 77, w(120), 30);
+    input_.setBounds(getWidth() - w(300), 20, w(106), 30);
+
+    place(render_, 24, getHeight() - 90, 190, 28);
+    place(recovery_, 220, getHeight() - 90, 154, 28);
+    recoveryStatus_.setBounds(left + w(390), getHeight() - 90, width - w(414), 28);
+    viewport_.setBounds(left, 128, width, getHeight() - 268);
+
     const int inspectorY = getHeight() - 130;
-    clipSelector_.setBounds(20, inspectorY - 8, 288, 27); clipInfo_.setBounds(18, inspectorY + 20, 300, 24);
-    split_.setBounds(328, inspectorY, 158, 32);
-    fadeInLabel_.setBounds(500, inspectorY, 56, 32); fadeIn_.setBounds(556, inspectorY, 70, 32);
-    fadeOutLabel_.setBounds(638, inspectorY, 70, 32); fadeOut_.setBounds(708, inspectorY, 70, 32);
-    fades_.setBounds(794, inspectorY, 108, 32); erase_.setBounds(918, inspectorY, 104, 32);
-    status_.setBounds(20, getHeight() - 34, getWidth() - 40, 24);
+    place(clipSelector_, 20, inspectorY - 8, 288, 27);
+    place(clipInfo_, 18, inspectorY + 20, 300, 24);
+    place(split_, 328, inspectorY, 158, 32);
+    place(fadeInLabel_, 500, inspectorY, 56, 32);
+    place(fadeIn_, 556, inspectorY, 70, 32);
+    place(fadeOutLabel_, 638, inspectorY, 70, 32);
+    place(fadeOut_, 708, inspectorY, 70, 32);
+    place(fades_, 794, inspectorY, 108, 32);
+    place(erase_, 918, inspectorY, 104, 32);
+    status_.setBounds(left + w(20), getHeight() - 34, width - w(40), 24);
+
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
 }
 
@@ -218,6 +253,12 @@ void Workspace::chooseProject()
 
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
+    if (key.getModifiers().isCtrlDown() && key.getModifiers().isShiftDown() &&
+        juce::CharacterFunctions::toLowerCase(key.getTextCharacter()) == 'g') {
+        sourceControl_.toggle();
+        return true;
+    }
+
     if (key == juce::KeyPress::spaceKey) { controller_.playPause(); return true; }
     if (key.getModifiers().isCommandDown()) {
         if (key.getKeyCode() == 'S') { controller_.save(); return true; }

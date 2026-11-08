@@ -61,6 +61,8 @@ public:
     void commitVersion(version::Author, std::string message);
     [[nodiscard]] const std::optional<version::RepositoryStatus>& versionRepository() const { return versionRepository_; }
     [[nodiscard]] const std::vector<version::HistoryEntry>& versionHistory() const { return versionHistory_; }
+    [[nodiscard]] const std::vector<version::GraphEntry>& versionGraph() const { return versionGraph_; }
+    [[nodiscard]] const std::optional<std::string>& storedDocumentHash() const { return documentHash_; }
     [[nodiscard]] const juce::String& versionStatus() const { return versionStatus_; }
     void refreshBranches();
     void createBranch(std::string name);
@@ -222,6 +224,7 @@ private:
     bool versionWriting_ = false;
     std::optional<version::RepositoryStatus> versionRepository_;
     std::vector<version::HistoryEntry> versionHistory_;
+    std::vector<version::GraphEntry> versionGraph_;
     juce::String versionStatus_ = juce::String::fromUTF8("저장한 프로젝트를 버전으로 기록합니다.");
     std::vector<version::BranchInfo> branches_;
     juce::String branchStatus_ = juce::String::fromUTF8("브랜치를 열기 전에 재생·입력을 정지해주세요.");

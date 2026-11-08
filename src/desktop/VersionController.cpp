@@ -5,6 +5,7 @@ namespace {
 struct VersionUpdate {
     std::optional<version::RepositoryStatus> repository;
     std::vector<version::HistoryEntry> history;
+    std::vector<version::GraphEntry> graph;
     std::optional<version::CommitResult> commit;
     std::optional<storage::StoreError> error;
 };
@@ -45,6 +46,7 @@ void DesktopController::startVersionJob(bool initialise, std::optional<version::
             if (commit) result.commit = value(repository.commitSaved(*commit, [lifetime] { return lifetime->load(); }));
             result.repository = value(repository.status());
             if (result.repository->initialised) result.history = value(repository.history());
+            if (result.repository->head) result.graph = value(repository.graphHistory());
         } catch (const storage::StoreError& error) { result.error = error; }
         catch (const std::exception& error) { result.error = storage::StoreError { "git_job", error.what(), {} }; }
         post(target, [source, folder, result = std::move(result)](DesktopController& self) {
@@ -53,6 +55,7 @@ void DesktopController::startVersionJob(bool initialise, std::optional<version::
             if (result.repository) self.versionRepository_ = result.repository;
             else if (result.error) self.versionRepository_.reset();
             self.versionHistory_ = result.history;
+            self.versionGraph_ = result.graph;
             if (result.commit) {
                 self.versionStatus_ = juce::String::fromUTF8("저장 버전 기록 완료 · ") + juce::String(result.commit->commit.substr(0, 12));
                 if (!result.commit->notice.empty()) self.versionStatus_ += "\n" + juce::String::fromUTF8(result.commit->notice.c_str());

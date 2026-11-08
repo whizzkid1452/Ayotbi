@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -159,7 +161,30 @@ func (s *Server) reviewWAV(w http.ResponseWriter, r *http.Request, _ Session, pr
 		return
 	}
 
-	stream, metadata, err := s.blobs.Open(r.Context(), reviewMediaKey(project.id, reviewID, digest))
+	key := reviewMediaKey(project.id, reviewID, digest)
+	status := http.StatusOK
+	length := size
+	var metadata BlobMetadata
+	var stream io.ReadCloser
+	if r.Method == http.MethodHead {
+		metadata, err = s.blobs.Head(r.Context(), key)
+	} else if requested := r.Header.Get("Range"); requested != "" {
+		start, end, ok := parseAudioRange(requested, size)
+		if !ok {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			problem(w, http.StatusRequestedRangeNotSatisfiable, "invalid_wav_range")
+			return
+		}
+
+		stream, metadata, err = s.blobs.OpenRange(r.Context(), key, start, end)
+		status = http.StatusPartialContent
+		length = end - start + 1
+		if err == nil {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+		}
+	} else {
+		stream, metadata, err = s.blobs.Open(r.Context(), key)
+	}
 	if errors.Is(err, errBlobMissing) {
 		problem(w, http.StatusNotFound, "review_wav_unavailable")
 		return
@@ -168,19 +193,57 @@ func (s *Server) reviewWAV(w http.ResponseWriter, r *http.Request, _ Session, pr
 		internal(w, "open_review_wav", err)
 		return
 	}
-	defer stream.Close()
+	if stream != nil {
+		defer stream.Close()
+	}
 	if metadata.Size != size || metadata.SHA256 != digest {
+		w.Header().Del("Content-Range")
 		problem(w, http.StatusConflict, "review_wav_mismatch")
 		return
 	}
 
+	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Type", "audio/wav")
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	w.Header().Set("Content-Disposition", `inline; filename="review.wav"`)
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = io.CopyN(w, stream, size)
+	w.WriteHeader(status)
+	if stream != nil {
+		_, _ = io.CopyN(w, stream, length)
 	}
+}
+
+func parseAudioRange(input string, size int64) (int64, int64, bool) {
+	raw, ok := strings.CutPrefix(input, "bytes=")
+	if !ok || strings.Contains(raw, ",") || size <= 0 {
+		return 0, 0, false
+	}
+
+	first, last, ok := strings.Cut(raw, "-")
+	if !ok {
+		return 0, 0, false
+	}
+	if first == "" {
+		suffix, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || suffix <= 0 {
+			return 0, 0, false
+		}
+		return max(0, size-suffix), size - 1, true
+	}
+
+	start, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || start < 0 || start >= size {
+		return 0, 0, false
+	}
+	if last == "" {
+		return start, size - 1, true
+	}
+
+	end, err := strconv.ParseInt(last, 10, 64)
+	if err != nil || end < start {
+		return 0, 0, false
+	}
+
+	return start, min(end, size-1), true
 }
 
 func readMediaQueue(ctx context.Context, s *Server) (reviewMedia, string, string, error) {

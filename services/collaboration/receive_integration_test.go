@@ -10,12 +10,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -76,6 +78,19 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 		}
 	}
 	handler.routes()
+	previewDestination := os.Getenv("AYOTBI_TEST_WEB_PREVIEW")
+	if previewDestination != "" {
+		handler.mux.HandleFunc("GET /test-preview/{session}", func(w http.ResponseWriter, r *http.Request) {
+			token := r.PathValue("session")
+			if !tokenPattern.MatchString(token) || !safeReviewReturn(r.URL.Query().Get("target")) {
+				http.NotFound(w, r)
+				return
+			}
+			http.SetCookie(w, handler.cookie(webSessionCookie, token, time.Hour))
+			http.Redirect(w, r, r.URL.Query().Get("target"), http.StatusSeeOther)
+		})
+	}
+
 	listener.Config.Handler = handler
 	listener.Start()
 	t.Cleanup(listener.Close)
@@ -364,6 +379,81 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 					hex.EncodeToString(digest[:]) != versions[0].MixOID {
 					t.Fatal("review WAV bytes do not match media version")
 				}
+
+				ranged, err := http.NewRequestWithContext(t.Context(), "GET", currentURL+"/media/"+queued.ID+"/wav", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ranged.Header.Set("Authorization", "Bearer "+reviewerToken)
+				ranged.Header.Set("Range", "bytes=0-11")
+				part, err := listener.Client().Do(ranged)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prefix, err := io.ReadAll(part.Body)
+				part.Body.Close()
+				if err != nil || part.StatusCode != 206 || !bytes.Equal(prefix, actual[:12]) {
+					t.Fatal("authorized audio byte range did not match WAV")
+				}
+
+				queue(currentURL, current.BaseOID)
+				pair := finish(currentURL)
+				if len(pair) != 2 || pair[0].State != "ready" || pair[1].State != "ready" {
+					t.Fatal("two sides did not render")
+				}
+
+				webToken, err := createSession(t.Context(), pool, owner, "web")
+				if err != nil {
+					t.Fatal(err)
+				}
+				webPath := "/review/" + projectID + "/" + current.ID
+				browser := newBrowser(t)
+				if next := response(t, browser, "GET", listener.URL+webPath, "", "", nil, 303, nil); !strings.Contains(next, "return_to=") {
+					t.Fatal("unauthenticated review did not redirect to login")
+				}
+				endpointURL, err := url.Parse(listener.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				browser.Jar.SetCookies(endpointURL, []*http.Cookie{handler.cookie(webSessionCookie, webToken, time.Hour)})
+				page, err := browser.Get(listener.URL + webPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				html, err := io.ReadAll(page.Body)
+				page.Body.Close()
+				if err != nil || page.StatusCode != 200 || !bytes.Contains(html, []byte("WAV 비교")) ||
+					!strings.Contains(page.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+					t.Fatal("authorized review page did not render")
+				}
+
+				if previewDestination != "" {
+					var createdComment reviewComment
+					response(t, listener.Client(), "POST", currentURL+"/comments", reviewerToken, "",
+						map[string]any{"commit_oid": current.HeadOID, "body": "변경 버전의 음원 참조를 확인했습니다.", "position_ticks": 480}, 201, &createdComment)
+					previewURL := listener.URL + "/test-preview/" + webToken + "?" + url.Values{"target": {webPath}}.Encode()
+					record := map[string]string{"entry": previewURL, "page": listener.URL + webPath, "baseline": currentURL}
+					raw, _ := json.Marshal(record)
+					if err := os.WriteFile(previewDestination, raw, 0600); err != nil {
+						t.Fatal(err)
+					}
+
+					ticker := time.NewTicker(300 * time.Millisecond)
+					defer ticker.Stop()
+					expires := time.After(3 * time.Minute)
+				preview:
+					for {
+						select {
+						case <-expires:
+							break preview
+						case <-ticker.C:
+							if _, err := os.Stat(previewDestination + ".done"); err == nil {
+								break preview
+							}
+						}
+					}
+				}
+
 				response(t, listener.Client(), "GET", currentURL+"/media/"+queued.ID+"/wav", outsiderToken, "", nil, 404, nil)
 
 				document["trackOrder"] = []string{"review-midi"}

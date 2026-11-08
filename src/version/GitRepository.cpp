@@ -361,4 +361,26 @@ storage::StoreResult<std::vector<HistoryEntry>> GitRepository::history(int limit
     } catch (const std::exception& value) { return error(value); }
 }
 
+storage::StoreResult<std::vector<GraphEntry>> GitRepository::graphHistory(int limit) const
+{
+    try {
+        require(limit >= 1 && limit <= 100, "history_limit", "그래프는 한 번에 1~100개까지 조회합니다.");
+        const auto layout = readLayout();
+        const auto raw = checked(command({ "log", "--branches", "--remotes", "--topo-order", "--decorate=short",
+            "--max-count=" + std::to_string(limit), "-z", "--format=%H%x00%P%x00%D%x00%an%x00%s" }, root_, layout.adminDirectory));
+        const auto fields = split(raw, '\0');
+        require(fields.size() % 5 == 0, "git_graph", "Git 그래프의 커밋 메타데이터가 유효하지 않습니다.");
+
+        std::vector<GraphEntry> rows;
+        for (std::size_t index = 0; index < fields.size(); index += 5) {
+            const auto parents = split(fields[index + 1], ' ');
+            require(oid(fields[index]) && std::all_of(parents.begin(), parents.end(), oid),
+                "git_graph", "Git 그래프의 커밋 식별자가 유효하지 않습니다.");
+            rows.push_back({ fields[index], fields[index + 4], fields[index + 3], fields[index + 2], parents });
+        }
+
+        return rows;
+    } catch (const std::exception& failure) { return detail::error(failure); }
+}
+
 }

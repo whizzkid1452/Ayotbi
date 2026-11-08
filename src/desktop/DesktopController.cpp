@@ -109,6 +109,7 @@ DesktopController::DesktopController(juce::File folder)
 DesktopController::~DesktopController()
 {
     stopTimer();
+    renderCancelled_->store(true);
     automationTake_.reset();
     cancelled_->store(true);
     completion_->owner = nullptr;
@@ -141,6 +142,7 @@ void DesktopController::changed(juce::String status) { status_ = std::move(statu
 
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
+    if (editingLocked()) { changed(juce::String::fromUTF8("렌더 중이거나 렌더 청취 모드에서는 편집할 수 없습니다.")); return false; }
     if (preparingRecovery_) { changed(juce::String::fromUTF8("복구 상태를 준비한 뒤 편집해주세요.")); return false; }
     if (checkpointPending_) { changed(juce::String::fromUTF8("요청 기록 전환 중입니다. 완료 후 편집을 다시 시도해주세요.")); return false; }
     if (automationRecording()) { changed(juce::String::fromUTF8("오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요.")); return false; }
@@ -214,6 +216,7 @@ void DesktopController::recoverRecording(const juce::File& file)
 
 void DesktopController::startAudioImport(const juce::File& file, bool recover)
 {
+    if (editingLocked()) { changed(juce::String::fromUTF8("렌더 중이거나 렌더 청취 모드입니다.")); return; }
     if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return; }
     busy_ = true;
@@ -236,6 +239,7 @@ void DesktopController::startAudioImport(const juce::File& file, bool recover)
 
 void DesktopController::createDemo()
 {
+    if (editingLocked()) { changed(juce::String::fromUTF8("렌더 중이거나 렌더 청취 모드입니다.")); return; }
     if (busy() || !snapshot().project->tracks.empty()) return;
     busy_ = true;
     changed(juce::String::fromUTF8("데모 오디오 생성 중…"));
@@ -256,6 +260,7 @@ void DesktopController::createDemo()
 
 void DesktopController::save()
 {
+    if (editingLocked()) { changed(juce::String::fromUTF8("렌더 중이거나 렌더 청취 모드입니다.")); return; }
     if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지한 뒤 저장해주세요.")); return; }
     stop();
@@ -302,10 +307,14 @@ void DesktopController::open(const juce::File& folder)
             const auto previous = self.store_;
             self.store_ = store;
             auto& loaded = std::get<storage::StoredProject>(result);
+            const auto previousPlayback = self.renderedPlayback_;
+            self.renderedPlayback_.reset();
             auto opened = self.session_->open(std::move(loaded.project), newId());
             if (const auto* error = std::get_if<storage::StoreError>(&opened)) {
-                self.store_ = previous; self.changed(error->message); return;
+                self.store_ = previous; self.renderedPlayback_ = previousPlayback; self.changed(juce::String(error->message) + juce::String::fromUTF8(" · 플러그인이 없다면 WAV 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
             }
+            self.renderListening_ = false;
+            self.recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
             self.folder_ = folder;
             self.documentHash_ = loaded.documentHash;
             self.saved_ = storage::SavedProjectSnapshot { loaded.documentHash, self.snapshot() };
@@ -318,6 +327,7 @@ void DesktopController::open(const juce::File& folder)
 
 void DesktopController::playPause()
 {
+    if (rendering_) return;
     if (automationRecording()) { finishAutomationRecording(); return; }
     if (playbackRequest_) { stop(); return; }
     if (inputActive()) { stopInput(); return; }
@@ -400,6 +410,7 @@ void DesktopController::addAudioTrack()
 
 void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, model::Id target, bool record, bool monitor)
 {
+    if (editingLocked()) { changed(juce::String::fromUTF8("렌더 중이거나 렌더 청취 모드입니다.")); return; }
     if (busy() || inputActive()) return;
     if (const auto valid = engine::validateAudioDeviceConfiguration(configuration); valid.failed()) { changed(valid.getErrorMessage()); return; }
     const auto current = snapshot();

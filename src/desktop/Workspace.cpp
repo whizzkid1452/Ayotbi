@@ -4,6 +4,7 @@
 #include "PianoRollPanel.h"
 #include "MixerPanel.h"
 #include "RecoveryPanel.h"
+#include "RenderPanel.h"
 
 #include <cmath>
 
@@ -17,6 +18,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };
     addAndMakeVisible(mixer_); mixer_.onClick = [this] { mixerWindow_ = createMixerWindow(controller_); };
     addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
+    addAndMakeVisible(render_); render_.onClick = [this] { renderWindow_ = createRenderWindow(controller_); };
     addAndMakeVisible(recovery_); recovery_.onClick = [this] { recoveryWindow_ = createRecoveryWindow(controller_); };
     for (auto* button : { &import_, &open_, &save_, &play_, &stop_, &undo_, &redo_, &demo_ }) {
         addAndMakeVisible(button);
@@ -81,9 +83,10 @@ Workspace::~Workspace() { stopTimer(); controller_.onChange = {}; viewport_.setV
 void Workspace::refresh()
 {
     const bool inputActive = controller_.inputActive();
-    const bool editingLocked = inputActive || controller_.automationRecording();
+    const bool editingLocked = inputActive || controller_.automationRecording() || controller_.editingLocked();
     const bool available = !controller_.busy() && !inputActive;
-    import_.setEnabled(available); open_.setEnabled(available); save_.setEnabled(available);
+    import_.setEnabled(available && !editingLocked); open_.setEnabled(available); save_.setEnabled(available && !editingLocked);
+    input_.setEnabled(!editingLocked); midi_.setEnabled(!editingLocked); mixer_.setEnabled(!editingLocked);
     undo_.setEnabled(controller_.canUndo() && !editingLocked); redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
@@ -128,6 +131,7 @@ void Workspace::resized()
     position_.setBounds(getWidth() - 180, 19, 155, 30); zoom_.setBounds(getWidth() - 177, 77, 120, 30);
     input_.setBounds(getWidth() - 300, 20, 106, 30);
     midi_.setBounds(804, 76, 82, 32); mixer_.setBounds(716, 76, 82, 32);
+    render_.setBounds(24, getHeight() - 90, 190, 28);
     recovery_.setBounds(328, getHeight() - 90, 154, 28); recoveryStatus_.setBounds(500, getHeight() - 90, getWidth() - 524, 28);
     viewport_.setBounds(0, 128, getWidth(), getHeight() - 268);
     const int inspectorY = getHeight() - 130;
@@ -152,7 +156,7 @@ void Workspace::refreshClipInspector()
     }
     const auto selected = snapshot.project->audioClips.find(timeline_.selectedClip());
     const bool enabled = selected != snapshot.project->audioClips.end();
-    const bool available = enabled && !controller_.inputActive() && !controller_.automationRecording();
+    const bool available = enabled && !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
     for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(available);
     fadeIn_.setEnabled(available); fadeOut_.setEnabled(available);
     if (!enabled) {

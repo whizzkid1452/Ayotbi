@@ -1,4 +1,5 @@
 #include "ChildRunner.h"
+#include <chrono>
 
 #if !JUCE_WINDOWS
 #include <cerrno>
@@ -17,21 +18,33 @@ extern char** environ;
 #endif
 
 namespace ayotbi::plugins {
-ChildResult runChildProcess(const juce::StringArray& arguments, int timeoutMs)
+ChildResult runChildProcess(const juce::StringArray& arguments, int timeoutMs,
+    const std::function<bool()>& cancelled, const std::function<void()>& poll)
 {
     ChildResult result;
+    const auto shouldStop = [&] {
+        try {
+            if (cancelled && cancelled()) { result.cancelled = true; return true; }
+            if (poll) poll();
+        } catch (...) { result.controlFailed = true; return true; }
+        return false;
+    };
 #if JUCE_WINDOWS
     juce::ChildProcess process;
     result.started = process.start(arguments, 0);
     if (!result.started) return result;
-    if (!process.waitForProcessToFinish(timeoutMs)) {
-        result.timedOut = true;
-        process.kill();
-        result.stopped = process.waitForProcessToFinish(2000);
-    } else {
-        result.stopped = true;
-        result.exitCode = static_cast<int>(process.getExitCode());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!process.waitForProcessToFinish(10)) {
+        const bool requested = shouldStop();
+        if (requested || std::chrono::steady_clock::now() >= deadline) {
+            result.timedOut = !requested;
+            process.kill();
+            result.stopped = process.waitForProcessToFinish(2000);
+            return result;
+        }
     }
+    result.stopped = true;
+    result.exitCode = static_cast<int>(process.getExitCode());
 #else
     if (arguments.isEmpty()) return result;
     std::vector<std::string> strings;
@@ -65,9 +78,11 @@ ChildResult runChildProcess(const juce::StringArray& arguments, int timeoutMs)
             return result;
         }
         if (waited < 0 && errno != EINTR) return result;
-        if (std::chrono::steady_clock::now() >= deadline) {
-            if (result.timedOut) return result;
-            result.timedOut = true;
+        const bool stopping = result.timedOut || result.cancelled || result.controlFailed;
+        const bool requested = !stopping && shouldStop();
+        if (requested || std::chrono::steady_clock::now() >= deadline) {
+            if (stopping) return result;
+            result.timedOut = !requested;
             if (::kill(pid, SIGKILL) != 0 && errno != ESRCH) return result;
             deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         }

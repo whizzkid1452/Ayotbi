@@ -10,6 +10,7 @@
 #include "plugins/PluginCatalogue.h"
 #include "engine/AutomationRuntime.h"
 #include "storage/RecoveryStore.h"
+#include "project/RenderPlan.h"
 
 #include <atomic>
 
@@ -32,7 +33,16 @@ public:
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
-    [[nodiscard]] bool busy() const { return busy_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
+    [[nodiscard]] bool busy() const { return busy_ || rendering_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
+    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_; }
+    [[nodiscard]] bool renderListening() const { return renderListening_; }
+    [[nodiscard]] bool rendering() const { return rendering_; }
+    [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }
+    [[nodiscard]] const juce::String& renderStatus() const { return renderStatus_; }
+    [[nodiscard]] const juce::File& lastRenderFolder() const { return lastRenderFolder_; }
+    void exportWav(const project::RenderSettings&, const juce::File& destinationParent);
+    void cancelRender();
+    void openRenderedProject(const juce::File& packageFolder);
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] bool canCloseWithoutSaving() const { return !dirty() || pristine_; }
     [[nodiscard]] bool playing() const;
@@ -151,6 +161,12 @@ private:
     std::shared_ptr<Completion> completion_;
     std::shared_ptr<std::atomic_bool> cancelled_ = std::make_shared<std::atomic_bool>(false);
     juce::ThreadPool io_ { 1 };
+    bool rendering_ = false, renderListening_ = false;
+    std::optional<project::Project> renderedPlayback_;
+    std::shared_ptr<std::atomic_bool> renderCancelled_ = std::make_shared<std::atomic_bool>(false);
+    std::shared_ptr<std::atomic<float>> renderProgress_ = std::make_shared<std::atomic<float>>(0);
+    juce::String renderStatus_ = juce::String::fromUTF8("프로젝트를 저장한 뒤 WAV로 내보내세요.");
+    juce::File lastRenderFolder_;
 };
 
 }

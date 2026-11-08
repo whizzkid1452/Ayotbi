@@ -60,7 +60,7 @@ void DesktopController::scanEffect(const juce::File& file, const project::Id& au
 }
 void DesktopController::scanPluginForRole(const juce::File& file, const project::Id& autoConnect, bool instrument)
 {
-    if (busy() || inputActive()) return;
+    if (editingLocked() || busy() || inputActive()) return;
     if (!file.exists()) { changed(juce::String::fromUTF8("플러그인 파일을 찾지 못했습니다. 빌드 또는 설치 상태를 확인하세요.")); return; }
     busy_ = true; changed(juce::String::fromUTF8("별도 프로세스에서 플러그인을 검사하는 중…"));
     const auto generation = snapshot().generation;
@@ -93,7 +93,7 @@ void DesktopController::scanPluginForRole(const juce::File& file, const project:
 
 void DesktopController::connectInstrument(const project::Id& trackId, const std::string& identity)
 {
-    if (busy() || inputActive()) return;
+    if (editingLocked() || busy() || inputActive()) return;
     const auto source = snapshot();
     const auto track = source.project->tracks.find(trackId);
     const auto description = plugins_.find(identity);
@@ -124,7 +124,7 @@ std::vector<MidiDeviceChoice> DesktopController::midiDeviceChoices() const
 
 void DesktopController::prepareKeyboard()
 {
-    if (busy() || inputActive() || keyboardId_.isNotEmpty()) return;
+    if (editingLocked() || busy() || inputActive() || keyboardId_.isNotEmpty()) return;
     auto& devices = engine_->getDeviceManager();
     devices.dispatchPendingMidiUpdates();
     for (const auto& device : devices.getMidiInDevices())
@@ -139,6 +139,7 @@ void DesktopController::prepareKeyboard()
 
 void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on)
 {
+    if (editingLocked()) return;
     if (!midiRecorder_->active() || pitch < 0 || pitch > 127 || !std::isfinite(velocity)) return;
     const auto input = engine_->getDeviceManager().findMidiInputDeviceForID(keyboardId_);
     if (!input || !input->isEnabled()) return;
@@ -149,7 +150,7 @@ void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on)
 
 void DesktopController::startMidiInput(const juce::String& input, const project::Id& target, bool record)
 {
-    if (busy() || inputActive()) return;
+    if (editingLocked() || busy() || inputActive()) return;
     const auto source = snapshot();
     const auto track = source.project->tracks.find(target);
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || track->second.pluginChain.empty()) {

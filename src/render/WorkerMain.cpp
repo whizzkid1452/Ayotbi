@@ -1,0 +1,137 @@
+#include "RenderJob.h"
+#include "storage/FileIO.h"
+#include <ayotbi/BuildInfo.h>
+
+namespace ayotbi::render {
+namespace {
+namespace te = tracktion::engine;
+using Json = nlohmann::json;
+std::filesystem::path path(const juce::File& file) { return std::filesystem::u8path(file.getFullPathName().toStdString()); }
+void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+class Behaviour final : public te::EngineBehaviour {
+public:
+    bool autoInitialiseDeviceManager() override { return false; }
+    bool shouldOpenAudioInputByDefault() override { return false; }
+    bool addSystemAudioIODeviceTypes() override { return false; }
+    bool shouldBypassedPluginsBeRemovedFromPlaybackGraph() override { return false; }
+};
+class Properties final : public te::PropertyStorage {
+public:
+    explicit Properties(juce::File folder) : PropertyStorage("AyotbiRender"), folder_(std::move(folder)) {}
+    juce::File getAppCacheFolder() override { return folder_; }
+    juce::File getAppPrefsFolder() override { return folder_; }
+private:
+    juce::File folder_;
+};
+
+class Application final : public juce::JUCEApplication, private juce::AsyncUpdater {
+public:
+    const juce::String getApplicationName() override { return "Ayotbi Render Worker"; }
+    const juce::String getApplicationVersion() override { return juce::String(build::version.data()); }
+    bool moreThanOneInstanceAllowed() override { return true; }
+    void initialise(const juce::String& commandLine) override
+    {
+        const auto args = juce::StringArray::fromTokens(commandLine, true);
+        if (args.size() != 2 || args[0] != "--job") { setApplicationReturnValue(2); quit(); return; }
+        folder_ = juce::File(args[1].unquoted());
+        try {
+            const auto job = Json::parse(storage::detail::readText(path(folder_.getChildFile("job.json")), 8 * 1024 * 1024));
+            require(job.at("version") == 1, "지원하지 않는 렌더 작업입니다.");
+            store_ = std::make_unique<storage::ProjectStore>(std::filesystem::u8path(job.at("projectFolder").get<std::string>()));
+            auto loaded = store_->load();
+            if (const auto* error = std::get_if<storage::StoreError>(&loaded)) throw std::runtime_error(error->message);
+            const auto saved = std::get<storage::StoredProject>(std::move(loaded));
+            require(saved.documentHash == job.at("documentHash"), "렌더 준비 중 저장 파일이 변경되었습니다.");
+            source_ = saved.project; sourceHash_ = textHash(canonicalProject(source_));
+            for (const auto& [id, plugin] : source_.plugins) {
+                (void) id;
+                require(plugin.stateHash.has_value(), "플러그인 전체 상태가 없는 저장본입니다. 프로젝트를 다시 저장해주세요.");
+            }
+            require(sourceHash_ == job.at("sourceHash"), "렌더 원본 해시가 다릅니다.");
+            const auto planned = project::planRender(source_, readSettings(job.at("settings")));
+            require(std::holds_alternative<project::RenderPlan>(planned), "렌더 범위·설정이 유효하지 않습니다."); plan_ = std::get<project::RenderPlan>(planned);
+            require(job.at("plugins").is_array() && job.at("plugins").size() <= 4096, "플러그인 목록이 유효하지 않습니다.");
+            for (const auto& plugin : job.at("plugins")) {
+                auto xml = juce::XmlDocument::parse(juce::String(plugin.at("xml").get<std::string>())); juce::PluginDescription description;
+                require(xml && description.loadFromXml(*xml) && description.pluginFormatName == "VST3", "플러그인 설명이 유효하지 않습니다.");
+                require(registry_.emplace(plugin.at("identity").get<std::string>(), std::move(description)).second, "플러그인 식별자가 중복되었습니다.");
+            }
+            engine_ = std::make_unique<te::Engine>(std::make_unique<Properties>(folder_.getChildFile("worker-cache")), nullptr, std::make_unique<Behaviour>());
+            for (const auto& [identity, description] : registry_) { (void) identity; engine_->getPluginManager().knownPluginList.addType(description); }
+            storage::detail::atomicWrite(path(folder_), path(folder_.getChildFile("source.json")), canonicalProject(source_));
+            triggerAsyncUpdate();
+        } catch (const std::exception& error) { fail(error.what()); }
+    }
+    void shutdown() override
+    {
+        cancelPendingUpdate(); task_.reset(); rendering_.reset(); runtime_.reset(); engine_.reset();
+        if (folder_.isDirectory()) folder_.getChildFile("worker-cache").deleteRecursively();
+    }
+private:
+    void json(const char* name, const Json& value) { storage::detail::atomicWrite(path(folder_), path(folder_.getChildFile(name)), value.dump(2)); }
+    void fail(const std::string& message)
+    {
+        try { json("error.json", { { "error", message } }); } catch (const std::exception& error) { juce::Logger::writeToLog(juce::String::fromUTF8(error.what())); }
+        setApplicationReturnValue(1); quit();
+    }
+    void prepareOutput()
+    {
+        auto model = output_ == 0 ? source_ : project::isolateRenderTrack(source_, plan_.settings.stems.at(output_ - 1));
+        project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(std::move(model)), "render", 0 };
+        runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_);
+        auto& edit = runtime_->edit(); const auto& settings = plan_.settings;
+        require(engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() == nullptr, "오프라인 렌더에서 장치가 열렸습니다.");
+        name_ = output_ == 0 ? "mix.wav" : "stem-" + settings.stems.at(output_ - 1) + ".wav";
+        te::Renderer::Parameters parameters(edit); parameters.destFile = folder_.getChildFile(name_);
+        parameters.audioFormat = engine_->getAudioFileFormatManager().getWavFormat(); parameters.bitDepth = settings.bitDepth;
+        parameters.sampleRateForAudio = settings.sampleRateHz; parameters.blockSizeForAudio = settings.blockSize;
+        parameters.time = { tracktion::TimePosition::fromSeconds(settings.beginSeconds), tracktion::TimePosition::fromSeconds(settings.endSeconds) };
+        parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit)); parameters.usePlugins = true; parameters.useMasterPlugins = true;
+        parameters.canRenderInMono = settings.channels == 1; parameters.mustRenderInMono = settings.channels == 1;
+        parameters.checkNodesForAudio = false;
+        rendering_ = std::make_unique<te::Edit::ScopedRenderStatus>(edit, true);
+        task_ = std::make_unique<te::Renderer::RenderTask>("WAV export", parameters, nullptr, nullptr);
+    }
+    void handleAsyncUpdate() override
+    {
+        try {
+            if (!task_) prepareOutput();
+            const auto status = task_->runJob();
+            require(task_->errorMessage.isEmpty(), task_->errorMessage.toRawUTF8());
+            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / (1 + plan_.settings.stems.size()));
+            if (percent != percent_) { percent_ = percent; json("progress.json", { { "progress", percent / 100.0 } }); }
+            if (status == juce::ThreadPoolJob::jobNeedsRunningAgain) { triggerAsyncUpdate(); return; }
+            task_.reset(); rendering_.reset(); runtime_.reset();
+            outputs_.push_back(inspectWav(folder_.getChildFile(name_), plan_));
+            if (++output_ <= plan_.settings.stems.size()) { triggerAsyncUpdate(); return; }
+            Json plugins = Json::array();
+            for (const auto& [id, plugin] : source_.plugins) {
+                const auto& description = registry_.at(plugin.identifier);
+                plugins.push_back({ { "id", id }, { "identity", plugin.identifier }, { "version", description.version.toStdString() },
+                    { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) }, { "bypassed", plugin.bypassed } });
+            }
+            json("render.json", { { "version", 1 }, { "complete", true }, { "sourceHash", sourceHash_ }, { "settings", settingsJson(plan_.settings) },
+                { "outputs", outputs_ }, { "plugins", plugins }, { "environment", { { "appVersion", build::version }, { "juce", build::juceRevision },
+                    { "tracktion", build::tracktionRevision }, { "patch", build::tracktionPatchSha256 },
+                    { "os", juce::SystemStats::getOperatingSystemName().toStdString() }, { "cpu", juce::SystemStats::getCpuVendor().toStdString() },
+                    { "pointerBits", static_cast<int>(sizeof(void*) * 8) } } } });
+            quit();
+        } catch (const std::exception& error) { fail(error.what()); }
+    }
+    juce::File folder_;
+    project::Project source_;
+    project::RenderPlan plan_;
+    std::string sourceHash_, name_;
+    engine::PluginRegistry registry_;
+    std::unique_ptr<storage::ProjectStore> store_;
+    std::unique_ptr<te::Engine> engine_;
+    std::unique_ptr<engine::TracktionProjectRuntime> runtime_;
+    std::unique_ptr<te::Edit::ScopedRenderStatus> rendering_;
+    std::unique_ptr<te::Renderer::RenderTask> task_;
+    Json outputs_ = Json::array();
+    std::size_t output_ = 0;
+    int percent_ = -1;
+};
+}
+}
+START_JUCE_APPLICATION(ayotbi::render::Application)

@@ -21,7 +21,7 @@ bool transportStopped(te::Edit& edit)
 }
 }
 
-TracktionPluginStateSource::TracktionPluginStateSource(te::Edit& edit) : edit_(edit) {}
+TracktionPluginStateSource::TracktionPluginStateSource(te::Edit& edit, bool captureAllowed) : edit_(edit), captureAllowed_(captureAllowed) {}
 
 storage::SnapshotRuntime TracktionPluginStateSource::runtime() const
 {
@@ -41,6 +41,7 @@ storage::PluginSavePolicy TracktionPluginStateSource::savePolicy(const project::
 storage::StoreResult<storage::CapturedPluginState> TracktionPluginStateSource::capture(const project::Id& id)
 {
     requireMessageThread();
+    if (!captureAllowed_) return storage::StoreError { "render_read_only", "렌더 청취에서는 원본 플러그인 상태를 캡처할 수 없습니다.", {} };
     if (!transportStopped(edit_))
         return storage::StoreError { "transport_not_stopped", "Stop transport before collecting plugin state", {} };
 

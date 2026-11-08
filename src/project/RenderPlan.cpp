@@ -1,0 +1,70 @@
+#include "RenderPlan.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+#include <stdexcept>
+
+namespace ayotbi::project {
+
+double projectEndSeconds(const Project& model)
+{
+    double end = 0;
+    for (const auto& [id, clip] : model.audioClips) {
+        (void) id;
+        end = std::max(end, secondsAtTicks(model, clip.position)
+            + static_cast<double>(clip.sourceLength.value) / model.assets.at(clip.assetHash).sampleRateHz);
+    }
+    for (const auto& [id, clip] : model.midiClips) {
+        (void) id;
+        end = std::max(end, secondsAtTicks(model, { clip.position.value + clip.length.value }));
+    }
+    return end;
+}
+
+std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, const RenderSettings& input)
+{
+    auto issues = validateProject(model);
+    const auto reject = [&](const char* path, const char* message) { issues.push_back({ path, "render_settings", message }); };
+    if (input.sampleRateHz != 44100 && input.sampleRateHz != 48000 && input.sampleRateHz != 96000)
+        reject("sampleRateHz", "샘플레이트는 44100, 48000, 96000 Hz 중 선택해주세요.");
+    if (input.bitDepth != 16 && input.bitDepth != 24 && input.bitDepth != 32)
+        reject("bitDepth", "WAV는 16·24비트 PCM 또는 32비트 실수를 지원합니다.");
+    if (input.channels != 1 && input.channels != 2) reject("channels", "모노 또는 스테레오를 선택해주세요.");
+    if (input.blockSize != 128 && input.blockSize != 256 && input.blockSize != 512 && input.blockSize != 1024)
+        reject("blockSize", "블록 크기는 128, 256, 512, 1024 중 선택해주세요.");
+    if (!std::isfinite(input.beginSeconds) || !std::isfinite(input.endSeconds)
+        || input.beginSeconds < 0 || input.endSeconds <= input.beginSeconds || input.endSeconds > 86400)
+        reject("range", "출력 범위는 0초 이상, 24시간 이하이며 끝이 시작보다 커야 합니다.");
+    if (input.timeoutSeconds < 1 || input.timeoutSeconds > 21600)
+        reject("timeoutSeconds", "작업 제한 시간은 1초부터 6시간까지 설정할 수 있습니다.");
+    if (model.tempoMap.size() != 1 || model.timeSignatures.size() != 1
+        || model.timeSignatures.front().numerator != 4 || model.timeSignatures.front().denominator != 4)
+        reject("tempoMap", "현재 재생 엔진은 고정 템포와 4/4 박자만 렌더합니다.");
+    if (input.stems.size() > 64) reject("stems", "한 번에 최대 64개 트랙을 렌더할 수 있습니다.");
+    std::set<Id> tracks;
+    for (const auto& id : input.stems)
+        if (!model.tracks.contains(id) || !tracks.insert(id).second) reject("stems", "트랙이 없거나 중복 선택되었습니다.");
+    if (!issues.empty()) return issues;
+
+    RenderPlan result; result.settings = input;
+    result.firstFrame = std::llround(input.beginSeconds * input.sampleRateHz);
+    result.frames = std::llround(input.endSeconds * input.sampleRateHz) - result.firstFrame;
+    constexpr std::uintmax_t headerAllowance = 65536;
+    const auto bytes = static_cast<std::uintmax_t>(result.frames) * input.channels * (input.bitDepth / 8) + headerAllowance;
+    if (result.frames <= 0 || bytes >= 0xffffffffULL) return ValidationIssues { { "range", "render_size", "샘플 단위로 유효한 범위와 4GiB 미만의 WAV를 선택해주세요." } };
+    result.estimatedBytes = bytes * (1 + input.stems.size());
+    result.settings.beginSeconds = static_cast<double>(result.firstFrame) / input.sampleRateHz;
+    result.settings.endSeconds = static_cast<double>(result.firstFrame + result.frames) / input.sampleRateHz;
+    return result;
+}
+
+Project isolateRenderTrack(const Project& model, const Id& id)
+{
+    if (!model.tracks.contains(id)) throw std::invalid_argument("렌더할 트랙이 없습니다.");
+    auto isolated = model;
+    for (auto& [trackId, track] : isolated.tracks) track.solo = trackId == id;
+    return isolated;
+}
+
+}

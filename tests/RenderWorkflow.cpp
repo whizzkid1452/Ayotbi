@@ -1,0 +1,181 @@
+#include "RenderWorkflow.h"
+#include "desktop/DesktopController.h"
+#include "render/RenderJob.h"
+#include "plugin_probe/ChildRunner.h"
+#include "storage/FileIO.h"
+#include <cmath>
+
+namespace ayotbi::desktop::testing {
+namespace {
+namespace te = tracktion::engine;
+int checks = 0;
+void require(bool value, const std::string& message) { ++checks; if (!value) throw std::runtime_error(message); }
+template <typename T> T stored(storage::StoreResult<T> value)
+{
+    if (const auto* error = std::get_if<storage::StoreError>(&value)) throw std::runtime_error(error->code + ": " + error->message);
+    return std::get<T>(std::move(value));
+}
+class Behaviour final : public te::EngineBehaviour {
+public:
+    bool autoInitialiseDeviceManager() override { return false; }
+    bool shouldOpenAudioInputByDefault() override { return false; }
+    bool addSystemAudioIODeviceTypes() override { return false; }
+};
+class Properties final : public te::PropertyStorage {
+public:
+    explicit Properties(juce::File folder) : PropertyStorage("AyotbiRenderTest"), folder_(folder) {}
+    juce::File getAppCacheFolder() override { return folder_; }
+    juce::File getAppPrefsFolder() override { return folder_; }
+private:
+    juce::File folder_;
+};
+class Workflow final : public juce::Timer {
+public:
+    Workflow(juce::File plugin, std::function<void(bool, juce::String)> completion) : plugin_(plugin), completion_(std::move(completion)) { startTimerHz(50); }
+    ~Workflow() override { stopTimer(); controller_.reset(); session_.reset(); engine_.reset(); root_.deleteRecursively(); }
+private:
+    void prepare()
+    {
+        require(root_.createDirectory().wasOk(), "Cannot create render test folder");
+        auto descriptions = stored(plugins::scanPlugin(plugin_)); require(descriptions.size() == 1, "Test plugin scan differs");
+        registry_.emplace(plugins::pluginIdentity(descriptions.front()), descriptions.front());
+        engine_ = std::make_unique<te::Engine>(std::make_unique<Properties>(root_.getChildFile("engine")), nullptr, std::make_unique<Behaviour>());
+        for (const auto& [identity, description] : registry_) { (void) identity; engine_->getPluginManager().knownPluginList.addType(description); }
+        const auto source = root_.getChildFile("source.wav"); juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(source.createOutputStream().release(), 48000, 2, 24, {}, 0));
+        require(writer != nullptr, "Cannot create render source"); juce::AudioBuffer<float> audio(2, 96000);
+        for (int channel = 0; channel < 2; ++channel) juce::FloatVectorOperations::fill(audio.getWritePointer(channel), 0.25f, 96000);
+        require(writer->writeFromAudioSampleBuffer(audio, 0, 96000), "Cannot finish source WAV"); writer.reset();
+        storage::ProjectStore store(song_.getFullPathName().toStdString()); const auto hash = stored(store.importContent(storage::ContentKind::audio, source.getFullPathName().toStdString()));
+        project::Project model; model.id = "render-fixture"; model.name = "렌더 검증";
+        for (const auto* id : { "a", "b", "bus" }) {
+            project::Track track; track.name = id; if (std::string(id) == "bus") track.kind = project::TrackKind::bus;
+            model.tracks.emplace(id, track); model.trackOrder.push_back(id); model.routes.emplace(std::string(id) + "-out", project::Route { id });
+        }
+        model.tracks.at("b").solo = true; model.tracks.at("a").pluginChain = { "gain-plugin" };
+        model.plugins.emplace("gain-plugin", project::Plugin { project::PluginFormat::vst3, registry_.begin()->first });
+        model.routes.at("a-out").destinationTrackId = "bus"; model.assets.emplace(hash, project::AudioAsset { 48000, 2, { 96000 } });
+        for (const auto* id : { "a", "b" }) model.audioClips.emplace(std::string(id) + "-clip", project::AudioClip { id, hash, {}, {}, { 96000 } });
+        session_ = std::make_unique<session::ProjectSession>(model, "render-source", [this, store](const project::ProjectSnapshot& sourceSnapshot)
+            -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
+            return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, sourceSnapshot, store, registry_));
+        });
+        auto& runtime = dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime());
+        for (auto* track : te::getAudioTracks(runtime.edit())) for (auto* candidate : track->pluginList) if (auto* external = dynamic_cast<te::ExternalPlugin*>(candidate)) {
+            auto* processor = external->getAudioPluginInstance();
+            for (auto* parameter : processor->getParameters()) {
+                if (parameter->getName(100) == "Gain") parameter->setValueNotifyingHost(0.8f);
+                if (parameter->getName(100) == "Automation trim") parameter->setValueNotifyingHost(0.5f);
+            }
+        }
+        const auto capture = stored(storage::captureProjectSnapshot(session_->editor(), runtime.pluginSnapshots()));
+        documentHash_ = stored(storage::saveProjectSnapshot(capture, session_->editor().snapshot(), store, {})).documentHash;
+        source_ = stored(store.load()).project;
+    }
+    void sample(const juce::File& file, double expected)
+    {
+        juce::WavAudioFormat wav; std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
+        require(reader != nullptr, "Cannot reopen output"); juce::AudioBuffer<float> audio(static_cast<int>(reader->numChannels), 4096);
+        require(reader->read(&audio, 0, 4096, static_cast<juce::int64>(reader->sampleRate / 2), true, true), "Cannot decode output samples");
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            require(std::abs(audio.getRMSLevel(channel, 0, audio.getNumSamples()) - expected) < 0.002, "Output sample level differs for " + file.getFileName().toStdString()
+                + ": " + std::to_string(audio.getRMSLevel(channel, 0, audio.getNumSamples())) + " vs " + std::to_string(expected));
+    }
+    void exports()
+    {
+        prepare(); const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
+        project::RenderSettings settings; settings.endSeconds = 2; settings.stems = { "a", "b", "bus" };
+        full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
+        require(full_.source == source_ && full_.plan.frames == 96000 && progress_.load() == 1, "Export identity/length differs");
+        sample(full_.folder.getChildFile("mix.wav"), 0.25); sample(full_.folder.getChildFile("stem-a.wav"), 0.1);
+        sample(full_.folder.getChildFile("stem-b.wav"), 0.25); sample(full_.folder.getChildFile("stem-bus.wav"), 0.1);
+        {
+            storage::ProjectStore cache(root_.getChildFile("listening").getFullPathName().toStdString());
+            stored(cache.importContent(storage::ContentKind::audio, full_.folder.getChildFile("mix.wav").getFullPathName().toStdString()));
+            project::ProjectSnapshot source { std::make_shared<const project::Project>(source_), "render-listening", 0 };
+            engine::TracktionProjectRuntime listening(*engine_, source, cache, {}, render::playbackModel(full_));
+            require(listening.pluginSnapshots().runtime().identity.projectId == source_.id
+                && std::holds_alternative<storage::StoreError>(listening.pluginSnapshots().capture("gain-plugin")), "Listening lost identity or captured absent plugin");
+            auto& edit = listening.edit(); te::Renderer::Parameters parameters(edit); const auto output = root_.getChildFile("listening.wav");
+            parameters.destFile = output; parameters.audioFormat = engine_->getAudioFileFormatManager().getWavFormat();
+            parameters.sampleRateForAudio = 48000; parameters.bitDepth = 24; parameters.canRenderInMono = false;
+            parameters.time = { tracktion::TimePosition::fromSeconds(0), tracktion::TimePosition::fromSeconds(2) };
+            parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit)); parameters.useMasterPlugins = true;
+            {
+                te::Edit::ScopedRenderStatus rendering(edit, true); te::Renderer::RenderTask task("Listening validation", parameters, nullptr, nullptr);
+                const auto deadline = juce::Time::getMillisecondCounterHiRes() + 15000;
+                while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+                    require(task.errorMessage.isEmpty() && juce::Time::getMillisecondCounterHiRes() < deadline, "Listening render failed");
+                require(task.errorMessage.isEmpty(), "Listening render failed");
+            }
+            sample(output, 0.25);
+        }
+        require(before.project == session_->editor().snapshot().project && &session_->runtime() == runtime && !session_->editor().canUndo(), "Export changed live edit/Undo");
+        storage::ProjectStore store(song_.getFullPathName().toStdString()); require(stored(store.load()).documentHash == documentHash_, "Export modified source document");
+        for (const int depth : { 16, 32 }) {
+            settings.bitDepth = depth; settings.channels = depth == 16 ? 1 : 2; settings.sampleRateHz = depth == 16 ? 44100 : 96000;
+            settings.beginSeconds = 0.125001; settings.endSeconds = 1.125004; settings.stems.clear();
+            const auto result = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
+            sample(result.folder.getChildFile("mix.wav"), 0.25); require(result.plan.frames == settings.sampleRateHz, "Partial range frames differ");
+        }
+        settings = {}; settings.endSeconds = 2;
+        require(std::holds_alternative<storage::StoreError>(render::exportProject(song_, "stale", registry_, settings, root_, {}, progress_)), "Stale document rendered");
+        require(std::holds_alternative<storage::StoreError>(render::exportProject(song_, documentHash_, {}, settings, root_, {}, progress_)), "Missing plugin silently rendered");
+        progress_.store(0); settings.endSeconds = 600;
+        const auto cancelled = render::exportProject(song_, documentHash_, registry_, settings, root_, [&] { return progress_.load() > 0; }, progress_);
+        require(std::holds_alternative<storage::StoreError>(cancelled), "Cancellation published output");
+        for (const auto& entry : std::filesystem::directory_iterator(root_.getFullPathName().toStdString()))
+            require(!entry.path().filename().string().starts_with(".ayotbi-render-partial-"), "Failed/cancelled export left owned staging");
+        const auto wav = full_.folder.getChildFile("mix.wav"); const auto original = wav.loadFileAsData(bytes_);
+        require(original, "Cannot retain test WAV"); auto damaged = bytes_; static_cast<char*>(damaged.getData())[damaged.getSize() - 1] ^= 1;
+        require(wav.replaceWithData(damaged.getData(), damaged.getSize()), "Cannot mutate test WAV");
+        bool rejected = false; try { (void) render::verifyPackage(full_.folder); } catch (const std::exception&) { rejected = true; }
+        require(rejected, "Changed WAV accepted"); require(wav.replaceWithData(bytes_.getData(), bytes_.getSize()), "Cannot restore test WAV");
+        const auto sourceFile = full_.folder.getChildFile("source.json");
+        const auto sourceText = storage::detail::readText(sourceFile.getFullPathName().toStdString());
+        auto changedSource = source_; changedSource.name += " changed";
+        storage::detail::atomicWrite(full_.folder.getFullPathName().toStdString(), sourceFile.getFullPathName().toStdString(), render::canonicalProject(changedSource));
+        rejected = false; try { (void) render::verifyPackage(full_.folder); } catch (const std::exception&) { rejected = true; }
+        require(rejected, "Changed source model accepted");
+        storage::detail::atomicWrite(full_.folder.getFullPathName().toStdString(), sourceFile.getFullPathName().toStdString(), sourceText);
+        const auto child = plugins::runChildProcess({ AYOTBI_PROCESS_FIXTURE }, 40);
+        require(child.started && child.stopped && child.timedOut, "Child timeout not reaped");
+        const auto control = plugins::runChildProcess({ AYOTBI_PROCESS_FIXTURE }, 5000, [] { return true; });
+        require(control.started && control.stopped && control.cancelled && !control.timedOut, "Child cancellation not reaped");
+        const auto failedControl = plugins::runChildProcess({ AYOTBI_PROCESS_FIXTURE }, 5000, {}, [] { throw std::runtime_error("control failure"); });
+        require(failedControl.started && failedControl.stopped && failedControl.controlFailed && !failedControl.timedOut, "Progress failure left child running");
+        project::Project plain; plain.id = "plain";
+        storage::ProjectStore plainStore(root_.getChildFile("plain").getFullPathName().toStdString());
+        stored(plainStore.save({ std::make_shared<const project::Project>(plain), "plain-generation", 0 }, {}));
+        controller_ = std::make_unique<DesktopController>(root_.getChildFile("empty")); controller_->openRenderedProject(full_.folder);
+    }
+    void timerCallback() override
+    {
+        try {
+            if (stage_ == 0) { ++stage_; exports(); deadline_ = juce::Time::getMillisecondCounterHiRes() + 15000; return; }
+            require(juce::Time::getMillisecondCounterHiRes() < deadline_, "Render controller workflow timed out");
+            if (controller_->busy()) return;
+            if (stage_ == 1) {
+                require(controller_->renderListening() && *controller_->snapshot().project == source_ && !controller_->dirty(), "Render listening changed original model or failed activation: " + controller_->status().toStdString());
+                const auto before = controller_->snapshot(); require(!controller_->execute(project::Apply { { project::SetSettings { "changed", 960, 48000, 0 } } }), "Render listening accepted edit");
+                controller_->save(); controller_->saveRecovery(); require(!controller_->recoveryWriting() && controller_->snapshot().project == before.project, "Render listening saved/captured missing plugins");
+                controller_->startMidiInput("unavailable", "a", true); require(!controller_->inputActive(), "Render listening opened MIDI input");
+                controller_->open(root_.getChildFile("plain")); ++stage_; return;
+            }
+            require(!controller_->renderListening() && controller_->snapshot().project->id == "plain", "Normal open retained render mode: " + controller_->status().toStdString());
+            stopTimer(); completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, 16/24/32 WAV, ranges, source isolation, cancellation/timeout, corruption and plugin-free listening/normal reopen");
+        } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
+    }
+    juce::File plugin_; std::function<void(bool, juce::String)> completion_;
+    juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-render-" + juce::Uuid().toString());
+    juce::File song_ = root_.getChildFile("song");
+    engine::PluginRegistry registry_; std::unique_ptr<te::Engine> engine_; std::unique_ptr<session::ProjectSession> session_;
+    project::Project source_; std::string documentHash_; std::atomic<float> progress_ { 0 }; render::VerifiedRender full_;
+    juce::MemoryBlock bytes_; std::unique_ptr<DesktopController> controller_; int stage_ = 0; double deadline_ = 0;
+};
+}
+std::unique_ptr<juce::Timer> startRenderWorkflow(juce::File plugin, std::function<void(bool, juce::String)> completion)
+{
+    return std::make_unique<Workflow>(plugin, std::move(completion));
+}
+}

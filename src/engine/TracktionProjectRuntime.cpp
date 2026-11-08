@@ -149,9 +149,12 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 }
 
 TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engine,
-    const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry)
+    const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry,
+    const std::optional<project::Project>& renderedPlayback)
     : source_(snapshot), audibility_(project::routingAudibility(*snapshot.project)),
-      edit_(prepareEdit(engine, snapshot, store, registry)), snapshots_(*edit_) {}
+      edit_(prepareEdit(engine, renderedPlayback ? project::ProjectSnapshot {
+          std::make_shared<const project::Project>(*renderedPlayback), snapshot.generation, snapshot.revision } : snapshot,
+          store, registry)), snapshots_(*edit_, !renderedPlayback.has_value()), renderedPlayback_(renderedPlayback.has_value()) {}
 
 storage::PluginSnapshotSource& TracktionProjectRuntime::pluginSnapshots() { return snapshots_; }
 tracktion::engine::Edit& TracktionProjectRuntime::edit() { return *edit_; }

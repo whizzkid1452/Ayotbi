@@ -12,6 +12,7 @@ bool DesktopController::setPluginBypassed(const project::Id& id, bool bypassed, 
 }
 storage::StoreResult<PluginLatencyStatus> DesktopController::pluginLatencyStatus() const
 {
+    if (renderListening_) return storage::StoreError { "render_read_only", "렌더 청취에서는 원본 플러그인의 실시간 지연을 보고하지 않습니다.", {} };
     try {
         PluginLatencyStatus status; status.plugins = engine::readPluginLatencies(runtime().edit()); project::PluginLatencySamples samples;
         for (const auto& plugin : status.plugins) samples.emplace(plugin.id, plugin.samples);

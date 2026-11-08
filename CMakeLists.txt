@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/AudioClipEdit.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -74,12 +74,13 @@ if(AYOTBI_BUILD_DESKTOP)
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
         src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp
         src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
+    target_sources(Ayotbi PRIVATE src/render/RenderJob.cpp src/desktop/RenderController.cpp src/desktop/RenderPanel.cpp)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0
         TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0 TRACKTION_LOG_ENABLED=1)
     target_link_libraries(Ayotbi PRIVATE
-        ayotbi_session tracktion::tracktion_engine juce::juce_audio_utils
+        ayotbi_session tracktion::tracktion_engine juce::juce_audio_utils juce::juce_cryptography nlohmann_json::nlohmann_json
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
     )
@@ -125,7 +126,19 @@ if(AYOTBI_BUILD_DESKTOP)
     target_sources(AyotbiSine PRIVATE src/plugins/SineProcessor.cpp)
     target_compile_definitions(AyotbiSine PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(AyotbiSine PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
-    add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3)
+    juce_add_gui_app(AyotbiRenderWorker
+        PRODUCT_NAME "Ayotbi Render Worker" COMPANY_NAME "Ayotbi"
+        BUNDLE_ID "com.ayotbi.render-worker" VERSION "${PROJECT_VERSION}"
+        PLIST_TO_MERGE "<plist><dict><key>LSBackgroundOnly</key><true/></dict></plist>")
+    target_sources(AyotbiRenderWorker PRIVATE src/render/WorkerMain.cpp src/render/RenderJob.cpp src/plugin_probe/ChildRunner.cpp
+        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp
+        src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
+    target_include_directories(AyotbiRenderWorker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_definitions(AyotbiRenderWorker PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=0
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+    target_link_libraries(AyotbiRenderWorker PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_cryptography
+        nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
+    add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
 
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
@@ -138,6 +151,10 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
+        add_executable(ayotbi-process-fixture tests/ProcessFixture.cpp)
+        add_dependencies(Ayotbi ayotbi-process-fixture)
+        target_sources(Ayotbi PRIVATE tests/RenderWorkflow.cpp)
+        target_compile_definitions(Ayotbi PRIVATE AYOTBI_PROCESS_FIXTURE="$<TARGET_FILE:ayotbi-process-fixture>")
         target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp tests/PdcWorkflow.cpp tests/RecoveryWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
@@ -176,6 +193,9 @@ if(AYOTBI_BUILD_DESKTOP)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(ayotbi-render-plan-tests tests/RenderPlanTests.cpp)
+    target_link_libraries(ayotbi-render-plan-tests PRIVATE ayotbi_project)
+    add_test(NAME render-plan COMMAND ayotbi-render-plan-tests)
     add_executable(ayotbi-recovery-tests tests/RecoveryTests.cpp)
     target_link_libraries(ayotbi-recovery-tests PRIVATE ayotbi_storage SQLite::SQLite3)
     target_compile_definitions(ayotbi-recovery-tests PRIVATE AYOTBI_EXPECTED_SQLITE_VERSION="${AYOTBI_SQLITE_VERSION}")
@@ -260,6 +280,8 @@ if(BUILD_TESTING)
         add_test(NAME pdc-workflow COMMAND Ayotbi --pdc-workflow-test "${AYOTBI_TEST_DELAY_BUNDLE}")
         set_tests_properties(pdc-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME automation-workflow COMMAND Ayotbi --automation-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
+        add_test(NAME render-workflow COMMAND Ayotbi --render-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
+        set_tests_properties(render-workflow PROPERTIES TIMEOUT 120)
         set_tests_properties(automation-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME engine-model-probe
             COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:AyotbiEngineProbe>"

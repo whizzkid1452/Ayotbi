@@ -1,0 +1,181 @@
+#include "RenderJob.h"
+#include "plugin_probe/ChildRunner.h"
+#include "storage/FileIO.h"
+#include <juce_cryptography/juce_cryptography.h>
+#include <cmath>
+
+namespace ayotbi::render {
+namespace {
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+fs::path path(const juce::File& file) { return fs::u8path(file.getFullPathName().toStdString()); }
+void require(bool valid, const std::string& message) { if (!valid) throw std::runtime_error(message); }
+template <typename T> T stored(storage::StoreResult<T> result)
+{
+    if (const auto* error = std::get_if<storage::StoreError>(&result)) throw std::runtime_error(error->code + ": " + error->message);
+    return std::get<T>(std::move(result));
+}
+void writeJson(const juce::File& file, const Json& value)
+{
+    storage::detail::atomicWrite(path(file.getParentDirectory()), path(file), value.dump(2));
+}
+Json readJson(const juce::File& file) { return Json::parse(storage::detail::readText(path(file), 8 * 1024 * 1024)); }
+}
+
+std::string canonicalProject(const project::Project& model)
+{
+    auto result = project::writeProjectJson(model);
+    require(std::holds_alternative<std::string>(result), "렌더 원본 프로젝트가 유효하지 않습니다.");
+    return std::get<std::string>(std::move(result));
+}
+std::string textHash(const std::string& text) { return juce::SHA256(text.data(), text.size()).toHexString().toStdString(); }
+
+nlohmann::json settingsJson(const project::RenderSettings& value)
+{
+    return { { "beginSeconds", value.beginSeconds }, { "endSeconds", value.endSeconds }, { "sampleRateHz", value.sampleRateHz },
+        { "bitDepth", value.bitDepth }, { "channels", value.channels }, { "blockSize", value.blockSize },
+        { "timeoutSeconds", value.timeoutSeconds }, { "stems", value.stems } };
+}
+project::RenderSettings readSettings(const Json& json)
+{
+    project::RenderSettings value;
+    value.beginSeconds = json.at("beginSeconds").get<double>(); value.endSeconds = json.at("endSeconds").get<double>();
+    value.sampleRateHz = json.at("sampleRateHz").get<int>(); value.bitDepth = json.at("bitDepth").get<int>();
+    value.channels = json.at("channels").get<int>(); value.blockSize = json.at("blockSize").get<int>();
+    value.timeoutSeconds = json.at("timeoutSeconds").get<int>(); value.stems = json.at("stems").get<std::vector<std::string>>();
+    return value;
+}
+
+Json inspectWav(const juce::File& file, const project::RenderPlan& plan, const std::function<bool()>& cancelled)
+{
+    storage::detail::requireRegularFile(path(file));
+    require(file.getSize() > 44 && file.getSize() < 0xffffffffLL, "WAV 크기가 유효하지 않습니다.");
+    juce::WavAudioFormat format;
+    auto input = file.createInputStream(); require(input != nullptr, "WAV를 열지 못했습니다.");
+    std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(input.release(), true));
+    const auto& settings = plan.settings;
+    require(reader && reader->sampleRate == settings.sampleRateHz && reader->numChannels == static_cast<unsigned>(settings.channels)
+        && reader->bitsPerSample == static_cast<unsigned>(settings.bitDepth) && reader->lengthInSamples == plan.frames
+        && reader->usesFloatingPointData == (settings.bitDepth == 32), "WAV의 길이·채널·포맷이 요청과 다릅니다.");
+    juce::AudioBuffer<float> block(settings.channels, 8192); double peak = 0;
+    for (std::int64_t start = 0; start < plan.frames; start += block.getNumSamples()) {
+        require(!cancelled || !cancelled(), "렌더 검증을 취소했습니다.");
+        const int count = static_cast<int>(std::min<std::int64_t>(block.getNumSamples(), plan.frames - start));
+        require(reader->read(&block, 0, count, start, true, true), "WAV를 끝까지 읽지 못했습니다.");
+        for (int channel = 0; channel < settings.channels; ++channel) for (int sample = 0; sample < count; ++sample) {
+            const double value = block.getSample(channel, sample);
+            require(std::isfinite(value), "WAV에 유효하지 않은 샘플이 있습니다."); peak = std::max(peak, std::abs(value));
+        }
+    }
+    auto stream = file.createInputStream(); require(stream != nullptr, "WAV 해시를 읽지 못했습니다.");
+    return { { "file", file.getFileName().toStdString() }, { "sha256", juce::SHA256(*stream).toHexString().toStdString() },
+        { "frames", plan.frames }, { "bytes", file.getSize() }, { "peak", peak } };
+}
+
+VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool()>& cancelled)
+{
+    storage::detail::rejectSymlink(path(folder));
+    const auto manifest = readJson(folder.getChildFile("render.json"));
+    require(manifest.at("version") == 1 && manifest.at("complete") == true, "완성된 렌더 패키지가 아닙니다.");
+    auto source = project::readProjectJson(storage::detail::readText(path(folder.getChildFile("source.json"))));
+    require(std::holds_alternative<project::Project>(source), "렌더 원본 문서가 유효하지 않습니다.");
+    VerifiedRender result; result.source = std::get<project::Project>(std::move(source)); result.folder = folder;
+    result.sourceHash = textHash(canonicalProject(result.source));
+    require(manifest.at("sourceHash") == result.sourceHash, "렌더와 원본 프로젝트의 해시가 다릅니다.");
+    const auto planned = project::planRender(result.source, readSettings(manifest.at("settings")));
+    require(std::holds_alternative<project::RenderPlan>(planned), "렌더 설정이 유효하지 않습니다.");
+    result.plan = std::get<project::RenderPlan>(planned);
+    const auto& outputs = manifest.at("outputs");
+    require(outputs.is_array() && outputs.size() == 1 + result.plan.settings.stems.size(), "렌더 파일 목록이 다릅니다.");
+    for (std::size_t index = 0; index < outputs.size(); ++index) {
+        const auto name = index == 0 ? "mix.wav" : "stem-" + result.plan.settings.stems[index - 1] + ".wav";
+        require(outputs[index].at("file") == name, "렌더 파일 이름이 유효하지 않습니다.");
+        const auto actual = inspectWav(folder.getChildFile(name), result.plan, cancelled);
+        require(actual.at("sha256") == outputs[index].at("sha256") && actual.at("bytes") == outputs[index].at("bytes")
+            && actual.at("frames") == outputs[index].at("frames"), "렌더 파일이 기록된 해시·크기와 다릅니다.");
+        if (index == 0) result.mixHash = actual.at("sha256").get<std::string>();
+    }
+    return result;
+}
+
+project::Project playbackModel(const VerifiedRender& verified)
+{
+    project::Project playback; playback.id = verified.source.id; playback.name = verified.source.name;
+    playback.sampleRateHz = verified.plan.settings.sampleRateHz;
+    playback.tracks.emplace("render-mix", project::Track { "렌더 청취" }); playback.trackOrder = { "render-mix" };
+    playback.routes.emplace("render-output", project::Route { "render-mix" });
+    playback.assets.emplace(verified.mixHash, project::AudioAsset { playback.sampleRateHz, verified.plan.settings.channels, { verified.plan.frames } });
+    playback.audioClips.emplace("render-clip", project::AudioClip { "render-mix", verified.mixHash, {}, {}, { verified.plan.frames } });
+    return playback;
+}
+
+juce::File companionRenderer()
+{
+    const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+#if JUCE_MAC
+    const auto packaged = executable.getParentDirectory().getChildFile("Helpers/Ayotbi Render Worker.app/Contents/MacOS/Ayotbi Render Worker");
+    const auto configuration = executable.getParentDirectory().getParentDirectory().getParentDirectory();
+    const auto development = configuration.getParentDirectory().getParentDirectory().getChildFile("AyotbiRenderWorker_artefacts")
+        .getChildFile(configuration.getFileName()).getChildFile("Ayotbi Render Worker.app/Contents/MacOS/Ayotbi Render Worker");
+#else
+    const auto packaged = executable.getChildFile("Ayotbi Render Worker.exe");
+    const auto development = executable.getParentDirectory().getParentDirectory().getChildFile("AyotbiRenderWorker_artefacts")
+        .getChildFile(executable.getFileName()).getChildFile("Ayotbi Render Worker.exe");
+#endif
+    return packaged.existsAsFile() ? packaged : development;
+}
+
+storage::StoreResult<VerifiedRender> exportProject(const juce::File& projectFolder, const std::string& expectedDocumentHash,
+    const engine::PluginRegistry& registry, const project::RenderSettings& settings, const juce::File& destinationParent,
+    const std::function<bool()>& cancelled, std::atomic<float>& progress)
+{
+    juce::File stage; bool safeToClean = true;
+    try {
+        require(!cancelled || !cancelled(), "렌더를 취소했습니다.");
+        storage::ProjectStore store(path(projectFolder)); const auto loaded = stored(store.load());
+        require(loaded.documentHash == expectedDocumentHash, "저장 파일이 변경되었습니다. 다시 열거나 저장한 뒤 렌더해주세요.");
+        const auto planned = project::planRender(loaded.project, settings);
+        if (const auto* issues = std::get_if<project::ValidationIssues>(&planned)) return storage::StoreError { "render_settings", issues->front().message, *issues };
+        const auto plan = std::get<project::RenderPlan>(planned);
+        const auto helper = companionRenderer(); require(helper.existsAsFile(), "렌더 도구를 찾지 못했습니다. 앱과 함께 설치해주세요.");
+        require(destinationParent.isDirectory(), "출력 부모 폴더가 없습니다."); storage::detail::rejectSymlink(path(destinationParent));
+        require(fs::space(path(destinationParent)).available > plan.estimatedBytes + 256ULL * 1024 * 1024, "렌더할 여유 공간이 부족합니다.");
+        const auto id = juce::Uuid().toString(); stage = destinationParent.getChildFile(".ayotbi-render-partial-" + id);
+        require(fs::create_directory(path(stage)), "렌더 준비 폴더가 이미 존재합니다.");
+        Json descriptions = Json::array();
+        for (const auto& [identity, description] : registry) descriptions.push_back({ { "identity", identity }, { "xml", description.createXml()->toString().toStdString() } });
+        writeJson(stage.getChildFile("job.json"), { { "version", 1 }, { "projectFolder", projectFolder.getFullPathName().toStdString() },
+            { "documentHash", expectedDocumentHash }, { "sourceHash", textHash(canonicalProject(loaded.project)) },
+            { "settings", settingsJson(plan.settings) }, { "plugins", descriptions } });
+        const auto child = plugins::runChildProcess({ helper.getFullPathName(), "--job", stage.getFullPathName() }, settings.timeoutSeconds * 1000,
+            cancelled, [&] {
+                const auto file = stage.getChildFile("progress.json");
+                if (!file.existsAsFile()) return;
+                const auto value = readJson(file).at("progress").get<float>();
+                require(std::isfinite(value) && value >= 0 && value <= 1, "렌더 진행률이 유효하지 않습니다."); progress.store(value);
+            });
+        safeToClean = !child.started || child.stopped;
+        require(safeToClean, "렌더 도구를 종료하지 못했습니다. 준비 폴더를 보존했습니다: " + stage.getFullPathName().toStdString());
+        require(child.started, "렌더 도구를 실행하지 못했습니다.");
+        require(!child.cancelled && (!cancelled || !cancelled()), "렌더를 취소했습니다.");
+        require(!child.timedOut, "설정한 렌더 제한 시간을 초과했습니다.");
+        require(!child.controlFailed, "렌더 진행 상태를 읽지 못했습니다.");
+        if (child.exitCode != 0 || child.signal != 0) {
+            const auto report = stage.getChildFile("error.json");
+            throw std::runtime_error(report.existsAsFile() ? readJson(report).at("error").get<std::string>() : "렌더 도구가 비정상 종료되었습니다.");
+        }
+        auto result = verifyPackage(stage, cancelled);
+        require(result.sourceHash == textHash(canonicalProject(loaded.project)) && result.plan.settings == plan.settings, "요청과 다른 렌더 결과입니다.");
+        storage::detail::removeFile(path(stage.getChildFile("job.json")));
+        if (stage.getChildFile("progress.json").existsAsFile()) storage::detail::removeFile(path(stage.getChildFile("progress.json")));
+        require(!cancelled || !cancelled(), "렌더 게시를 취소했습니다.");
+        const auto output = destinationParent.getChildFile("Ayotbi-render-" + id);
+        require(!output.exists(), "렌더 출력 폴더가 이미 존재합니다."); fs::rename(path(stage), path(output));
+        storage::detail::syncDirectory(path(destinationParent)); result.folder = output; progress.store(1); return result;
+    } catch (const std::exception& error) {
+        if (safeToClean && stage.isDirectory()) stage.deleteRecursively();
+        return storage::StoreError { "render_failed", error.what(), {} };
+    }
+}
+
+}

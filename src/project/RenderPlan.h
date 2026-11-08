@@ -1,0 +1,25 @@
+#pragma once
+
+#include "AudioClipEdit.h"
+
+namespace ayotbi::project {
+
+struct RenderSettings {
+    double beginSeconds = 0, endSeconds = 0;
+    int sampleRateHz = 48000, bitDepth = 24, channels = 2, blockSize = 512;
+    int timeoutSeconds = 900;
+    std::vector<Id> stems;
+    bool operator==(const RenderSettings&) const = default;
+};
+
+struct RenderPlan {
+    RenderSettings settings;
+    std::int64_t firstFrame = 0, frames = 0;
+    std::uintmax_t estimatedBytes = 0;
+};
+
+[[nodiscard]] double projectEndSeconds(const Project&);
+[[nodiscard]] std::variant<RenderPlan, ValidationIssues> planRender(const Project&, const RenderSettings&);
+[[nodiscard]] Project isolateRenderTrack(const Project&, const Id&);
+
+}

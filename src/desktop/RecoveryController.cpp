@@ -7,12 +7,12 @@ storage::SnapshotIdentity identity(const project::ProjectSnapshot& source) { ret
 }
 storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController::prepareRuntime(const project::ProjectSnapshot& source)
 {
-    try { return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, *store_, plugins_)); }
+    try { return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, *store_, plugins_, renderedPlayback_)); }
     catch (const std::exception& error) { return storage::StoreError { "engine_prepare", error.what(), {} }; }
 }
 void DesktopController::timerCallback()
 {
-    if (busy_ || checkpointPending_ || recoveryWriting_ || recoveryFailed_ || playbackRequest_ || snapshot().project->tracks.empty()) return;
+    if (editingLocked() || busy_ || checkpointPending_ || recoveryWriting_ || recoveryFailed_ || playbackRequest_ || snapshot().project->tracks.empty()) return;
     if (!dirty() && !inputActive() && !automationRecording()) return;
     const auto current = identity(snapshot());
     const auto kind = automationRecording() ? storage::RecoveryKind::automationTake
@@ -29,7 +29,7 @@ void DesktopController::failRecovery(const storage::StoreError& error)
 }
 void DesktopController::startRecoverySave(bool checkpoint, bool manual)
 {
-    if (busy_ || playbackRequest_) return;
+    if (editingLocked() || busy_ || playbackRequest_) return;
     if (recoveryWriting_) {
         if (checkpoint) { checkpointPending_ = true; changed(juce::String::fromUTF8("요청 기록 전환을 위해 자동 저장 완료를 기다립니다. 편집은 아직 반영하지 않았습니다.")); }
         return;
@@ -103,7 +103,7 @@ void DesktopController::startRecoverySave(bool checkpoint, bool manual)
 }
 void DesktopController::refreshRecoveries()
 {
-    if (busy_ || recoveryWriting_ || checkpointPending_) return;
+    if (editingLocked() || busy_ || recoveryWriting_ || checkpointPending_) return;
     const auto source = snapshot(); const auto folder = folder_;
     io_.addJob([owner = std::weak_ptr(completion_), source, folder] {
         auto result = storage::RecoveryStore(folder.getFullPathName().toStdString()).list();
@@ -122,7 +122,7 @@ void DesktopController::refreshRecoveries()
 bool DesktopController::canRestoreRecovery() const
 {
     const bool blank = pristine_ && !saved_ && snapshot().project->tracks.empty();
-    return !busy() && !recoveryWriting_ && !inputActive() && !hasPendingMidiBackup() && !playing() && (!dirty() || blank);
+    return !editingLocked() && !busy() && !recoveryWriting_ && !inputActive() && !hasPendingMidiBackup() && !playing() && (!dirty() || blank);
 }
 void DesktopController::restoreRecovery(std::int64_t sequence)
 {

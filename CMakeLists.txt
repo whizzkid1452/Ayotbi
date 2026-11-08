@@ -202,7 +202,6 @@ if(AYOTBI_BUILD_DESKTOP)
         install(DIRECTORY "${ayotbi_sine_package}" DESTINATION "Plugins" COMPONENT Desktop)
     endif()
 
-
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")

@@ -37,8 +37,9 @@
 | P33 | 고정 커밋 리뷰 렌더·비공개 미디어 버전 | [#67](https://github.com/whizzkid1452/Ayotbi/pull/67) | 구현·실제 네이티브 렌더와 해시 검사 완료 |
 | P34 | VS Code 형태 Git 사이드바·웹 음악 리뷰와 WAV A/B | [#68](https://github.com/whizzkid1452/Ayotbi/pull/68) | 구현·macOS·로컬 웹 화면 및 통합 검사 완료 |
 | P35 | 협업 백업·복원·운영 지표·통합 하니스 | [#69](https://github.com/whizzkid1452/Ayotbi/pull/69) | 구현·격리 환경 복원과 재개 검사 완료 |
+| P36 | macOS·Windows 패키징과 출시 후보 점검 | [#70](https://github.com/whizzkid1452/Ayotbi/pull/70) | 구현·macOS 로컬 DMG 확인, 배포 서명·Windows 검증 보류 |
 
-## 남은 구현
+## 단계별 구현
 
 - [x] P10 모델·엔진 세션과 편집·Undo·열기의 원자적 연결. headless CTest 8개·macOS CTest 13개 통과.
 - [x] P11 오디오 가져오기·타임라인·파형·재생 위치. headless CTest 8개·macOS CTest 14개 통과.

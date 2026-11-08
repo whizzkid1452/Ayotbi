@@ -7,7 +7,12 @@ storage::SnapshotIdentity identity(const project::ProjectSnapshot& source) { ret
 }
 storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController::prepareRuntime(const project::ProjectSnapshot& source)
 {
-    try { return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, *store_, plugins_, renderedPlayback_)); }
+    return prepareRuntime(source, *store_, renderedPlayback_);
+}
+storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController::prepareRuntime(const project::ProjectSnapshot& source,
+    const storage::ProjectStore& store, const std::optional<project::Project>& playback)
+{
+    try { return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, store, plugins_, playback)); }
     catch (const std::exception& error) { return storage::StoreError { "engine_prepare", error.what(), {} }; }
 }
 void DesktopController::timerCallback()
@@ -47,9 +52,9 @@ void DesktopController::startRecoverySave(bool checkpoint, bool manual)
         }
     }
     else if (!playing() && !inputActive()) {
-        busy_ = true; preparingRecovery_ = true;
+        busy_ = true; preparingRuntime_ = true;
         auto result = storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
-        preparingRecovery_ = false; busy_ = false;
+        preparingRuntime_ = false; busy_ = false;
         if (const auto* error = std::get_if<storage::StoreError>(&result)) {
             failRecovery(*error); return;
         }
@@ -131,10 +136,11 @@ void DesktopController::restoreRecovery(std::int64_t sequence)
     io_.addJob([owner = std::weak_ptr(completion_), source, folder, sequence] {
         auto result = storage::RecoveryStore(folder.getFullPathName().toStdString()).read(sequence);
         post(owner, [source, folder, result = std::move(result)](DesktopController& self) mutable {
+            if (self.preparingRuntime_) { self.busy_ = false; self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 복구 열기를 취소했습니다.")); return; }
             if (self.folder_ != folder || identity(self.snapshot()) != identity(source)) { self.busy_ = false; return; }
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.busy_ = false; self.changed(juce::String::fromUTF8(error->message.c_str())); return; }
             const auto& recovered = std::get<storage::RecoveryRecord>(result);
-            self.preparingRecovery_ = true;
+            self.preparingRuntime_ = true;
             try {
                 auto candidate = std::make_unique<session::ProjectSession>(*recovered.source.project, juce::Uuid().toString().toStdString(),
                     [&self](const project::ProjectSnapshot& snapshot) { return self.prepareRuntime(snapshot); });
@@ -145,10 +151,10 @@ void DesktopController::restoreRecovery(std::int64_t sequence)
                     const auto applied = candidate->execute({ juce::Uuid().toString().toStdString(), snapshot.generation, snapshot.revision, std::get<project::Apply>(planned) });
                     if (!applied.accepted) throw std::runtime_error(applied.errors.front().message);
                 }
-                self.runtime().stop(); self.session_.swap(candidate); self.saved_.reset(); self.pristine_ = false; self.recoveryIdentity_.reset(); self.busy_ = false; self.preparingRecovery_ = false;
+                self.runtime().stop(); self.session_.swap(candidate); self.saved_.reset(); self.pristine_ = false; self.recoveryIdentity_.reset(); self.busy_ = false; self.preparingRuntime_ = false;
                 self.changed(recovered.kind == storage::RecoveryKind::pluginSnapshot ? juce::String::fromUTF8("전체 상태 복구 완료 · 확인 후 저장하세요. 기존 프로젝트 파일은 유지했습니다.")
                     : juce::String::fromUTF8("편집 초안 복구 완료 · 플러그인 전체 상태는 미수집입니다. 확인 후 저장하세요."));
-            } catch (const std::exception& error) { self.busy_ = false; self.preparingRecovery_ = false; self.changed(juce::String::fromUTF8(error.what())); }
+            } catch (const std::exception& error) { self.busy_ = false; self.preparingRuntime_ = false; self.changed(juce::String::fromUTF8(error.what())); }
         });
     });
 }

@@ -23,6 +23,7 @@
 | P19 | 플러그인 지연 보상·우회·입력 중단 | [#53](https://github.com/whizzkid1452/Ayotbi/pull/53) | 구현·자동 검사 완료 |
 | P20 | 자동 저장·미완료 기록 복구·캐시 수명 | [#54](https://github.com/whizzkid1452/Ayotbi/pull/54) | 구현·자동 검사 완료 |
 | P21 | WAV 내보내기·트랙별 렌더·읽기 전용 청취 | [#55](https://github.com/whizzkid1452/Ayotbi/pull/55) | 구현·자동 검사 완료 |
+| P22 | 저장 스냅샷 Git·LFS 커밋·로컬 이력 | [#56](https://github.com/whizzkid1452/Ayotbi/pull/56) | 구현·자동 검사 완료 |
 
 ## 남은 구현
 
@@ -39,7 +40,7 @@
 - [x] P20 SQLite 자동 저장·복구·로컬 캐시 수명 관리. 복구 131개·편집 132개·세션 44개 조건, SIGKILL·진행 중 MIDI 원본·자동 저장·요청 원장 전환 포함 macOS CTest 27개, headless 14개 통과. 전원 차단·실장치는 별도 보류.
 - [x] P21 WAV 내보내기·트랙 렌더·누락 플러그인 청취. 별도 렌더 프로세스·저장 스냅샷·WAV 재읽기·취소·패키지 무결성·읽기 전용 후보를 구현. 범위 41개 조건, macOS CTest 29개·headless 15개 통과. 실제 외부 플러그인·실장치·Windows는 별도 보류. 상세는 [WAV 내보내기](wav-export.md) 참고.
 - [x] P22 Git·LFS 실행·초기화·저장 스냅샷 커밋·이력. 실제 Git·LFS 포인터와 객체 검증, 색인 보존, 브랜치 경합·취소·원본 보존, 네이티브 저장→커밋·독립 Undo 포함 macOS CTest 32개·headless 17개 통과. 상세는 [로컬 버전 이력](local-version-history.md) 참고. Windows·Linux·전원 차단은 별도 보류.
-- [ ] P23 브랜치·후보 공간·안전한 전환
+- [x] P23 브랜치·후보 공간·안전한 전환. 연결 작업 트리별 초안·복구 보존, 실제 Git·LFS 86개 조건, 네이티브 후보 실패·Undo 유지·활성 공간 재개 포함 macOS CTest 34개·headless 18개 통과. 큰 노트 문서의 JSON 중복·깊이 검사도 유지. 상세는 [브랜치 작업 공간](project-branches.md) 참고. Windows·Linux·전원 차단·폴더 이동은 별도 보류.
 - [ ] P24 음악 단위 diff
 - [ ] P25 전체 3방향 병합
 - [ ] P26 이력·충돌 해결 UI·병합 커밋

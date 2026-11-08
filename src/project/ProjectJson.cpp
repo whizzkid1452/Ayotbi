@@ -4,12 +4,54 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
 namespace ayotbi::project {
 using Json = nlohmann::json;
 namespace {
+
+// The DOM callback parser scans its parent for discarded children after each
+// nested object. A separate SAX syntax pass keeps duplicate/depth validation
+// without that quadratic scan for large note and automation maps.
+class ProjectJsonSyntax final : public nlohmann::json_sax<Json> {
+public:
+    bool null() override { return valueDepth(); }
+    bool boolean(bool) override { return valueDepth(); }
+    bool number_integer(Json::number_integer_t) override { return valueDepth(); }
+    bool number_unsigned(Json::number_unsigned_t) override { return valueDepth(); }
+    bool number_float(Json::number_float_t, const Json::string_t&) override { return valueDepth(); }
+    bool string(Json::string_t&) override { return valueDepth(); }
+    bool binary(Json::binary_t&) override { return valueDepth(); }
+    bool start_object(std::size_t) override
+    {
+        if (!valueDepth()) return false;
+        containers_.emplace_back(std::set<std::string> {}); return true;
+    }
+    bool key(Json::string_t& key) override
+    {
+        if (!valueDepth()) return false;
+        if (containers_.empty() || !containers_.back()) return fail("Invalid JSON object key");
+        if (!containers_.back()->insert(key).second) return fail("Duplicate JSON key: " + key);
+        return true;
+    }
+    bool end_object() override { containers_.pop_back(); return true; }
+    bool start_array(std::size_t) override
+    {
+        if (!valueDepth()) return false;
+        containers_.emplace_back(std::nullopt); return true;
+    }
+    bool end_array() override { containers_.pop_back(); return true; }
+    bool parse_error(std::size_t, const std::string&, const nlohmann::detail::exception& exception) override { return fail(exception.what()); }
+    [[nodiscard]] const std::string& error() const { return error_; }
+
+private:
+    bool valueDepth() { return containers_.size() <= 64 || fail("JSON nesting exceeds the project format limit"); }
+    bool fail(std::string message) { error_ = std::move(message); return false; }
+    std::vector<std::optional<std::set<std::string>>> containers_;
+    std::string error_;
+};
 
 void fields(const Json& object, std::initializer_list<const char*> names)
 {
@@ -272,16 +314,9 @@ void from_json(const Json& j, Project& v)
 ProjectReadResult readProjectJson(std::string_view input)
 {
     try {
-        std::vector<std::set<std::string>> keys;
-        const auto rejectDuplicates = [&](int depth, Json::parse_event_t event, Json& parsed) {
-            if (depth > 64) throw std::invalid_argument("JSON nesting exceeds the project format limit");
-            if (event == Json::parse_event_t::object_start) keys.emplace_back();
-            else if (event == Json::parse_event_t::object_end) keys.pop_back();
-            else if (event == Json::parse_event_t::key && !keys.back().insert(parsed.get<std::string>()).second)
-                throw std::invalid_argument("Duplicate JSON key: " + parsed.get<std::string>());
-            return true;
-        };
-        const auto root = Json::parse(input.begin(), input.end(), rejectDuplicates);
+        ProjectJsonSyntax syntax;
+        if (!Json::sax_parse(input.begin(), input.end(), &syntax)) throw std::invalid_argument(syntax.error());
+        const auto root = Json::parse(input.begin(), input.end());
         if (smallInteger(root, "schemaVersion") != 1)
             return ValidationIssues { { "schemaVersion", "unsupported_schema", "Only schema version 1 is supported" } };
         auto project = root.get<Project>();

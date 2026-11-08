@@ -52,17 +52,18 @@ void DesktopController::openRenderedProject(const juce::File& folder)
         }
         post(target, [result = std::move(result), store, cache, dispatch](DesktopController& self) {
             self.busy_ = false;
+            if (self.preparingRuntime_) { cache.deleteRecursively(); self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 렌더 청취 열기를 취소했습니다.")); return; }
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { cache.deleteRecursively(); self.changed(error->message); return; }
             if (self.snapshot().generation != dispatch.generation || self.snapshot().revision != dispatch.revision) {
                 cache.deleteRecursively(); self.changed(juce::String::fromUTF8("열기 중 편집이 바뀌어 렌더 청취를 취소했습니다.")); return;
             }
             const auto& verified = std::get<render::VerifiedRender>(result);
-            const auto previousStore = self.store_; const auto previousPlayback = self.renderedPlayback_;
-            self.store_ = store; self.renderedPlayback_ = render::playbackModel(verified);
+            juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
+            const auto playback = render::playbackModel(verified);
             try {
                 auto candidate = std::make_unique<session::ProjectSession>(verified.source, juce::Uuid().toString().toStdString(),
-                    [&self](const project::ProjectSnapshot& source) { return self.prepareRuntime(source); });
-                self.stop(); self.session_ = std::move(candidate);
+                    [&self, store, playback](const project::ProjectSnapshot& source) { return self.prepareRuntime(source, *store, playback); });
+                self.stop(); self.session_ = std::move(candidate); self.store_ = store; self.renderedPlayback_ = playback;
                 self.folder_ = verified.folder; self.renderListening_ = true;
                 self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionStatus_ = juce::String::fromUTF8("렌더 청취는 읽기 전용입니다.");
                 self.saved_ = storage::SavedProjectSnapshot { verified.sourceHash, self.snapshot() }; self.documentHash_.reset(); self.pristine_ = true;
@@ -72,7 +73,7 @@ void DesktopController::openRenderedProject(const juce::File& folder)
                     + " ~ " + juce::String(verified.plan.settings.endSeconds, 3) + juce::String::fromUTF8("초 · 청취 위치 0초부터");
                 self.changed(self.renderStatus_);
             } catch (const std::exception& error) {
-                self.store_ = previousStore; self.renderedPlayback_ = previousPlayback; cache.deleteRecursively(); self.changed(juce::String::fromUTF8(error.what()));
+                cache.deleteRecursively(); self.changed(juce::String::fromUTF8(error.what()));
             }
         });
     });

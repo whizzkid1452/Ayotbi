@@ -1,4 +1,4 @@
-#include "GitRepository.h"
+#include "GitInternal.h"
 #include "storage/FileIO.h"
 #include <nlohmann/json.hpp>
 #include <picosha2.h>
@@ -11,15 +11,9 @@
 #include <sstream>
 
 namespace ayotbi::version {
-namespace {
+namespace detail {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
-constexpr auto attributes = "assets/*.wav filter=lfs diff=lfs merge=lfs -text\nplugin-states/*.bin filter=lfs diff=lfs merge=lfs -text\nproject.json text eol=lf\n";
-constexpr auto ignores = "/.local/\n/assets/*\n/plugin-states/*\n/exports/\n.DS_Store\n";
-struct Failure : std::runtime_error {
-    std::string code;
-    Failure(std::string value, std::string message) : std::runtime_error(std::move(message)), code(std::move(value)) {}
-};
 std::string utf8(const fs::path& path) { const auto text = path.u8string(); return { text.begin(), text.end() }; }
 fs::path path(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
 std::string hash(const std::string& text) { return picosha2::hash256_hex_string(text.begin(), text.end()); }
@@ -29,12 +23,7 @@ std::string trim(std::string text)
 }
 bool oid(const std::string& value) { return value.size() == 40 && value.find_first_not_of("0123456789abcdef") == std::string::npos; }
 void require(bool condition, const char* code, const std::string& message) { if (!condition) throw Failure(code, message); }
-template <typename T> T stored(storage::StoreResult<T> value)
-{
-    if (const auto* error = std::get_if<storage::StoreError>(&value)) throw Failure(error->code, error->message);
-    return std::get<T>(std::move(value));
-}
-std::string checked(const process::CommandResult& result, bool* preserve = nullptr)
+std::string checked(const process::CommandResult& result, bool* preserve)
 {
     if (result.started && !result.stopped) { if (preserve) *preserve = true; throw Failure("git_termination", "Git 도구를 종료하지 못했습니다. 작업 후보를 보존했습니다."); }
     require(!result.cancelled, "cancelled", "Git 작업을 취소했습니다.");
@@ -92,10 +81,7 @@ fs::path temporary(const fs::path& parent, const std::string& prefix)
     const auto folder = parent / (prefix + suffix);
     require(fs::create_directory(folder), "git_stage_exists", "Git 작업 후보 폴더가 이미 존재합니다."); return folder;
 }
-struct Cleanup {
-    fs::path folder; bool preserve = false;
-    ~Cleanup() { if (!preserve) { std::error_code ignored; fs::remove_all(folder, ignored); } }
-};
+Cleanup::~Cleanup() { if (!preserve) { std::error_code ignored; fs::remove_all(folder, ignored); } }
 std::optional<std::string> fingerprint(const fs::path& file)
 {
     storage::detail::rejectSymlink(file);
@@ -127,6 +113,7 @@ std::vector<std::string> split(const std::string& text, char separator)
     return result;
 }
 }
+using namespace detail;
 
 GitTools discoverTools()
 {
@@ -156,30 +143,28 @@ GitTools discoverTools()
 GitRepository::GitRepository(fs::path root, GitTools tools) : root_(fs::weakly_canonical(fs::absolute(root))), tools_(std::move(tools)) {}
 
 process::CommandResult GitRepository::command(const std::vector<std::string>& arguments, const fs::path& worktree,
-    const fs::path& repository, const std::optional<fs::path>& index, const std::function<bool()>& cancelled, bool installLfsHooks) const
+    const fs::path& repository, const std::optional<fs::path>& index, const std::function<bool()>& cancelled, bool installLfsHooks, std::size_t outputLimitBytes) const
 {
     checkTools(tools_); process::Command request;
-    request.workingDirectory = worktree; request.environment = environment(tools_); request.cancelled = cancelled;
+    request.workingDirectory = worktree; request.environment = environment(tools_); request.cancelled = cancelled; request.outputLimitBytes = outputLimitBytes;
+    auto gitDirectory = repository;
+    if (repository == root_ / ".git" && fs::exists(repository)) gitDirectory = readLayout().adminDirectory;
     if (index) request.environment["GIT_INDEX_FILE"] = utf8(*index);
     request.arguments = { utf8(tools_.git), "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
         "-c", "commit.gpgsign=false", "-c", "i18n.commitEncoding=UTF-8", "-c", "i18n.logOutputEncoding=UTF-8",
         "-c", "filter.lfs.required=true", "-c", "filter.lfs.process=git-lfs filter-process", "-c", "filter.lfs.clean=git-lfs clean -- %f",
         "-c", "filter.lfs.smudge=git-lfs smudge -- %f", "-c", "core.hooksPath=" + utf8(installLfsHooks ? repository / "hooks" : root_ / ".local/git/no-hooks"),
-        "--git-dir=" + utf8(repository), "--work-tree=" + utf8(worktree), "-C", utf8(worktree) };
+        "--git-dir=" + utf8(gitDirectory), "--work-tree=" + utf8(worktree), "-C", utf8(worktree) };
     request.arguments.insert(request.arguments.end(), arguments.begin(), arguments.end()); return process::run(request);
 }
 
 project::Id GitRepository::requireManaged() const
 {
-    storage::detail::rejectSymlink(root_ / ".git");
-    require(fs::is_directory(root_ / ".git"), "git_not_initialised", "먼저 프로젝트 버전 저장소를 초기화해주세요.");
-    require(fs::exists(root_ / ".git/ayotbi-project.json"), "git_unmanaged", "앱이 관리하는 프로젝트 저장소가 아닙니다. 기존 Git 자료를 보존했습니다.");
-    const auto marker = Json::parse(storage::detail::readText(root_ / ".git/ayotbi-project.json", 4096));
-    require(marker.at("version") == 1 && marker.at("objectFormat") == "sha1", "git_unmanaged", "지원하는 앱 프로젝트 저장소가 아닙니다. 기존 Git 원본을 유지했습니다.");
+    const auto info = readLayout();
     auto parsed = project::readProjectJson(storage::detail::readText(root_ / "project.json"));
-    require(std::holds_alternative<project::Project>(parsed) && marker.at("projectId") == std::get<project::Project>(parsed).id,
+    require(std::holds_alternative<project::Project>(parsed) && std::get<project::Project>(parsed).id == info.projectId,
         "git_project_mismatch", "Git 저장소와 프로젝트 식별자가 다릅니다.");
-    return std::get<project::Project>(parsed).id;
+    return info.projectId;
 }
 
 RepositoryStatus GitRepository::inspect() const
@@ -192,6 +177,8 @@ RepositoryStatus GitRepository::inspect() const
     storage::detail::rejectSymlink(root_ / ".git");
     if (!fs::exists(root_ / ".git")) return result;
     const auto projectId = requireManaged(); result.initialised = true;
+    auto saved = project::readProjectJson(storage::detail::readText(root_ / "project.json"));
+    result.savedSourceHash = hash(canonical(std::get<project::Project>(saved)));
     const auto reference = trim(checked(command({ "symbolic-ref", "--quiet", "HEAD" }, root_, root_ / ".git")));
     require(reference.starts_with("refs/heads/"), "git_detached", "브랜치를 선택한 상태에서 버전을 기록해주세요."); result.branch = reference.substr(11);
     const auto head = command({ "show-ref", "--verify", "--quiet", reference }, root_, root_ / ".git");
@@ -199,7 +186,7 @@ RepositoryStatus GitRepository::inspect() const
     (void) checked(head);
     result.head = trim(checked(command({ "rev-parse", "--verify", reference + "^{commit}" }, root_, root_ / ".git")));
     require(oid(*result.head), "git_oid", "지원하지 않는 Git 객체 식별자입니다.");
-    const auto json = checked(command({ "show", *result.head + ":project.json" }, root_, root_ / ".git"));
+    const auto json = checked(command({ "show", *result.head + ":project.json" }, root_, root_ / ".git", {}, {}, false, 64 * 1024 * 1024));
     auto parsed = project::readProjectJson(json); require(std::holds_alternative<project::Project>(parsed), "git_project", "현재 커밋의 프로젝트 문서가 유효하지 않습니다.");
     require(std::get<project::Project>(parsed).id == projectId, "git_project_mismatch", "현재 커밋이 다른 프로젝트의 문서를 가리킵니다.");
     result.committedSourceHash = hash(canonical(std::get<project::Project>(parsed))); return result;
@@ -257,7 +244,7 @@ storage::StoreResult<CommitResult> GitRepository::commitSaved(const CommitReques
         require(current.initialised && current.branch == request.branch && current.head == request.expectedHead, "stale_head", "브랜치·이전 커밋이 변경되었습니다. 이력을 새로 확인해주세요.");
         require(storage::detail::readText(root_ / ".gitattributes", 65536) == attributes && storage::detail::readText(root_ / ".gitignore", 65536) == ignores,
             "git_metadata_changed", "프로젝트의 Git·LFS 규칙이 변경되어 원본을 보존했습니다.");
-        const auto repository = root_ / ".git";
+        const auto repository = readLayout().adminDirectory;
         const auto originalIndex = fingerprint(repository / "index");
         const auto indexState = command(current.head ? std::vector<std::string> { "diff-index", "--cached", "--quiet", *current.head, "--" }
             : std::vector<std::string> { "ls-files", "--stage", "-z" }, root_, repository);
@@ -295,7 +282,8 @@ storage::StoreResult<CommitResult> GitRepository::commitSaved(const CommitReques
                 "lfs_pointer", "음원·플러그인 상태가 올바른 LFS 포인터로 기록되지 않았습니다.");
         }
         const auto paths = split(run({ "ls-tree", "-r", "--name-only", "-z", tree }), '\0');
-        require(std::set<std::string>(paths.begin(), paths.end()) == expected && run({ "show", tree + ":project.json" }) == source,
+        require(std::set<std::string>(paths.begin(), paths.end()) == expected
+            && trim(run({ "rev-parse", tree + ":project.json" })) == trim(run({ "hash-object", "--no-filters", "--", utf8(worktree / "project.json") })),
             "git_snapshot", "Git 트리에 요청한 스냅샷 이외의 파일이 포함되었습니다.");
         if (observer) observer(CommitStage::prepared);
         require(hash(storage::detail::readText(root_ / "project.json")) == request.expectedDocumentHash, "stale_document", "커밋 준비 중 저장 파일이 바뀌었습니다.");

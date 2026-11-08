@@ -34,7 +34,7 @@ public:
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
-    [[nodiscard]] bool busy() const { return busy_ || rendering_ || versionWriting_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
+    [[nodiscard]] bool busy() const { return busy_ || preparingRuntime_ || rendering_ || versionWriting_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
     [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_; }
     [[nodiscard]] bool renderListening() const { return renderListening_; }
     [[nodiscard]] bool rendering() const { return rendering_; }
@@ -50,6 +50,11 @@ public:
     [[nodiscard]] const std::optional<version::RepositoryStatus>& versionRepository() const { return versionRepository_; }
     [[nodiscard]] const std::vector<version::HistoryEntry>& versionHistory() const { return versionHistory_; }
     [[nodiscard]] const juce::String& versionStatus() const { return versionStatus_; }
+    void refreshBranches();
+    void createBranch(std::string name);
+    void switchBranch(std::string name);
+    [[nodiscard]] const std::vector<version::BranchInfo>& branchList() const { return branches_; }
+    [[nodiscard]] const juce::String& branchStatus() const { return branchStatus_; }
     [[nodiscard]] bool dirty() const;
     [[nodiscard]] bool canCloseWithoutSaving() const { return !dirty() || pristine_; }
     [[nodiscard]] bool playing() const;
@@ -135,10 +140,19 @@ private:
     void finishMidiInput(engine::MidiRecordingResult);
     [[nodiscard]] engine::TracktionProjectRuntime& runtime() const;
     [[nodiscard]] storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> prepareRuntime(const project::ProjectSnapshot&);
+    [[nodiscard]] storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> prepareRuntime(const project::ProjectSnapshot&,
+        const storage::ProjectStore&, const std::optional<project::Project>& playback = {});
     void timerCallback() override;
     void startRecoverySave(bool checkpoint, bool manual);
     void failRecovery(const storage::StoreError&);
     void startVersionJob(bool initialise, std::optional<version::CommitRequest> commit = {});
+    void startBranchListing(std::optional<std::string> create = {});
+    struct BranchTransition {
+        version::WorkspaceCandidate candidate;
+        std::shared_ptr<storage::ProjectStore> store;
+        std::unique_ptr<session::ProjectSession> session;
+        project::ProjectSnapshot source;
+    };
 
     juce::File folder_;
     std::shared_ptr<storage::ProjectStore> store_;
@@ -161,7 +175,7 @@ private:
     std::optional<project::Id> playbackRequest_;
     storage::RecoveryListing recoveries_;
     juce::String recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
-    bool recoveryWriting_ = false, checkpointPending_ = false, recoveryFailed_ = false, preparingRecovery_ = false;
+    bool recoveryWriting_ = false, checkpointPending_ = false, recoveryFailed_ = false, preparingRuntime_ = false;
     std::optional<storage::SnapshotIdentity> recoveryIdentity_;
     storage::RecoveryKind recoveryKind_ = storage::RecoveryKind::modelDraft;
     std::unique_ptr<AutomationRecordingState> automationTake_;
@@ -179,6 +193,9 @@ private:
     std::optional<version::RepositoryStatus> versionRepository_;
     std::vector<version::HistoryEntry> versionHistory_;
     juce::String versionStatus_ = juce::String::fromUTF8("저장한 프로젝트를 버전으로 기록합니다.");
+    std::vector<version::BranchInfo> branches_;
+    juce::String branchStatus_ = juce::String::fromUTF8("브랜치를 열기 전에 재생·입력을 정지해주세요.");
+    std::unique_ptr<BranchTransition> branchTransition_;
 };
 
 }

@@ -20,7 +20,8 @@ template <typename T> T success(storage::StoreResult<T> value)
 Json status(const version::RepositoryStatus& value)
 {
     return { { "initialised", value.initialised }, { "gitVersion", value.gitVersion }, { "lfsVersion", value.lfsVersion }, { "branch", value.branch },
-        { "head", value.head ? Json(*value.head) : Json(nullptr) }, { "committedSourceHash", value.committedSourceHash ? Json(*value.committedSourceHash) : Json(nullptr) } };
+        { "head", value.head ? Json(*value.head) : Json(nullptr) }, { "committedSourceHash", value.committedSourceHash ? Json(*value.committedSourceHash) : Json(nullptr) },
+        { "savedSourceHash", value.savedSourceHash ? Json(*value.savedSourceHash) : Json(nullptr) } };
 }
 int execute(const std::vector<std::string>& args)
 {
@@ -29,7 +30,7 @@ int execute(const std::vector<std::string>& args)
             const auto tools = version::discoverTools();
             return output({ { "ok", true }, { "git", utf8(tools.git) }, { "lfs", utf8(tools.lfs) }, { "found", !tools.git.empty() && !tools.lfs.empty() } });
         }
-        if (args.size() < 3) return output({ { "ok", false }, { "code", "usage" }, { "message", "ayotbi-version tools | init/status/log <folder> | commit <folder> <request.json>" } }, 2);
+        if (args.size() < 3) return output({ { "ok", false }, { "code", "usage" }, { "message", "ayotbi-version tools | init/status/log/branches/active-workspace <folder> | commit <folder> <request.json> | branch-create <folder> <name> <sourceBranch> <expectedHead> | workspace-prepare <folder> <branch> <expectedHead>" } }, 2);
         version::GitRepository repository(path(args[2])); const auto& command = args[1];
         if (args.size() == 3 && command == "init") return output({ { "ok", true }, { "repository", status(success(repository.initialise())) } });
         if (args.size() == 3 && command == "status") return output({ { "ok", true }, { "repository", status(success(repository.status())) } });
@@ -39,6 +40,22 @@ int execute(const std::vector<std::string>& args)
                 { "author", { { "name", entry.author.name }, { "email", entry.author.email } } }, { "timestamp", entry.timestamp } });
             return output({ { "ok", true }, { "entries", entries } });
         }
+        if (args.size() == 3 && command == "branches") {
+            Json branches = Json::array();
+            for (const auto& branch : success(repository.branches())) branches.push_back({ { "name", branch.name }, { "head", branch.head },
+                { "workspace", branch.workspace ? Json(utf8(*branch.workspace)) : Json(nullptr) }, { "managedWorkspace", branch.managedWorkspace } });
+            return output({ { "ok", true }, { "branches", branches } });
+        }
+        if (args.size() == 6 && command == "branch-create") {
+            const auto branch = success(repository.createBranch({ args[3], args[4], args[5] }));
+            return output({ { "ok", true }, { "branch", branch.name }, { "head", branch.head } });
+        }
+        if (args.size() == 5 && command == "workspace-prepare") {
+            const auto candidate = success(repository.prepareWorkspace(args[3], args[4]));
+            return output({ { "ok", true }, { "folder", utf8(candidate.folder) }, { "branch", candidate.branch }, { "head", candidate.expectedHead },
+                { "documentHash", candidate.stored.documentHash }, { "created", candidate.created }, { "requiresRuntimeValidation", true } });
+        }
+        if (args.size() == 3 && command == "active-workspace") return output({ { "ok", true }, { "folder", utf8(success(repository.activeWorkspace())) } });
         if (args.size() == 4 && command == "commit") {
             const auto json = Json::parse(storage::detail::readText(path(args[3]), 65536));
             version::CommitRequest request; request.expectedDocumentHash = json.at("expectedDocumentHash").get<std::string>();

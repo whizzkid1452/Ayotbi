@@ -117,6 +117,7 @@ DesktopController::~DesktopController()
     midiRecorder_.reset();
     recorder_.reset();
     session_.reset();
+    branchTransition_.reset();
     engine_.reset();
 }
 
@@ -143,7 +144,7 @@ void DesktopController::changed(juce::String status) { status_ = std::move(statu
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
     if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료한 뒤 편집해주세요.")); return false; }
-    if (preparingRecovery_) { changed(juce::String::fromUTF8("복구 상태를 준비한 뒤 편집해주세요.")); return false; }
+    if (preparingRuntime_) { changed(juce::String::fromUTF8("실행 후보 준비를 마친 뒤 편집해주세요.")); return false; }
     if (checkpointPending_) { changed(juce::String::fromUTF8("요청 기록 전환 중입니다. 완료 후 편집을 다시 시도해주세요.")); return false; }
     if (automationRecording()) { changed(juce::String::fromUTF8("오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요.")); return false; }
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return false; }
@@ -152,7 +153,10 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     const auto position = positionSeconds();
     const bool wasPlaying = playing();
     const auto* previousRuntime = &session_->runtime();
-    const auto result = session_->execute({ newId(), current.generation, current.revision, std::move(action), 1, std::move(undoGroup) });
+    const auto result = [&] {
+        juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
+        return session_->execute({ newId(), current.generation, current.revision, std::move(action), 1, std::move(undoGroup) });
+    }();
     if (!result.accepted) {
         changed(result.errors.empty() ? juce::String::fromUTF8("편집 실패") : juce::String(result.errors.front().message));
         return false;
@@ -264,7 +268,10 @@ void DesktopController::save()
     if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지한 뒤 저장해주세요.")); return; }
     stop();
-    auto captured = storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
+    auto captured = [&] {
+        juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
+        return storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
+    }();
     if (const auto* error = std::get_if<storage::StoreError>(&captured)) { changed(error->message); return; }
     busy_ = true;
     changed(juce::String::fromUTF8("프로젝트 저장 중…"));
@@ -294,27 +301,44 @@ void DesktopController::open(const juce::File& folder)
     busy_ = true;
     changed(juce::String::fromUTF8("프로젝트 읽는 중…"));
     const auto dispatch = snapshot();
-    auto store = std::make_shared<storage::ProjectStore>(folder.getFullPathName().toStdString());
-    io_.addJob([target = std::weak_ptr(completion_), store, folder, dispatch] {
-        auto loadedProject = store->load();
-        post(target, [result = std::move(loadedProject), store, folder, dispatch](DesktopController& self) {
-            self.busy_ = false;
+    io_.addJob([target = std::weak_ptr(completion_), folder, dispatch] {
+        auto selected = folder; std::shared_ptr<storage::ProjectStore> store;
+        storage::StoreResult<storage::StoredProject> loadedProject;
+        try {
+            const auto text = folder.getFullPathName().toStdString(); auto root = std::filesystem::path(std::u8string(text.begin(), text.end()));
+            const bool managedMain = std::filesystem::is_directory(root / ".git") && std::filesystem::exists(root / ".git/ayotbi-project.json");
+            const bool managedLinked = std::filesystem::is_regular_file(root / ".git") && std::filesystem::exists(root / ".local/ayotbi-workspace.json");
+            if (managedMain || managedLinked) {
+                auto active = version::GitRepository(root).activeWorkspace();
+                if (const auto* error = std::get_if<storage::StoreError>(&active)) throw *error;
+                root = std::get<std::filesystem::path>(std::move(active)); const auto bytes = root.u8string();
+                selected = juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size())));
+            }
+            store = std::make_shared<storage::ProjectStore>(root); loadedProject = store->load();
+        } catch (const storage::StoreError& error) { loadedProject = error; }
+        catch (const std::exception& error) { loadedProject = storage::StoreError { "project_open", error.what(), {} }; }
+        post(target, [result = std::move(loadedProject), store, folder = selected, dispatch](DesktopController& self) {
+            if (self.preparingRuntime_) { self.busy_ = false; self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 이전 열기 요청을 취소했습니다.")); return; }
             const auto current = self.snapshot();
             if (current.generation != dispatch.generation || current.revision != dispatch.revision) {
+                self.busy_ = false;
                 self.changed(juce::String::fromUTF8("읽는 동안 편집이 변경되어 프로젝트 열기를 취소했습니다.")); return;
             }
-            if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.changed(error->message); return; }
-            const auto previous = self.store_;
-            self.store_ = store;
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.busy_ = false; self.changed(error->message); return; }
             auto& loaded = std::get<storage::StoredProject>(result);
-            const auto previousPlayback = self.renderedPlayback_;
-            self.renderedPlayback_.reset();
-            auto opened = self.session_->open(std::move(loaded.project), newId());
-            if (const auto* error = std::get_if<storage::StoreError>(&opened)) {
-                self.store_ = previous; self.renderedPlayback_ = previousPlayback; self.changed(juce::String(error->message) + juce::String::fromUTF8(" · 플러그인이 없다면 WAV 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
+            juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
+            try {
+                auto candidate = std::make_unique<session::ProjectSession>(std::move(loaded.project), newId(),
+                    [&self, store](const project::ProjectSnapshot& source) { return self.prepareRuntime(source, *store); });
+                self.stop(); self.session_ = std::move(candidate); self.store_ = store; self.renderedPlayback_.reset();
+            } catch (const std::exception& error) {
+                self.busy_ = false; self.changed(juce::String::fromUTF8(error.what())
+                    + juce::String::fromUTF8(" · 플러그인이 없다면 WAV 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
             }
+            self.busy_ = false;
             self.renderListening_ = false;
             self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionStatus_ = juce::String::fromUTF8("새 프로젝트의 버전 이력을 확인해주세요.");
+            self.branches_.clear(); self.branchStatus_ = juce::String::fromUTF8("브랜치 목록을 확인해주세요.");
             self.recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
             self.folder_ = folder;
             self.documentHash_ = loaded.documentHash;
@@ -328,7 +352,7 @@ void DesktopController::open(const juce::File& folder)
 
 void DesktopController::playPause()
 {
-    if (rendering_) return;
+    if (rendering_ || versionWriting_) return;
     if (automationRecording()) { finishAutomationRecording(); return; }
     if (playbackRequest_) { stop(); return; }
     if (inputActive()) { stopInput(); return; }

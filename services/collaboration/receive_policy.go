@@ -161,9 +161,10 @@ func (s *Server) validateReceive(ctx context.Context, scope receiveScope, locati
 }
 
 type versionManifest struct {
-	ProjectID string            `json:"projectId"`
-	Media     map[string]string `json:"media"`
-	Metadata  map[string]string `json:"metadata"`
+	SourceHash string            `json:"sourceHash"`
+	ProjectID  string            `json:"projectId"`
+	Media      map[string]string `json:"media"`
+	Metadata   map[string]string `json:"metadata"`
 }
 
 type versionTreeEntry struct {

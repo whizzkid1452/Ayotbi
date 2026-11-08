@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,6 +69,12 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	if worker := os.Getenv("AYOTBI_TEST_RENDER_WORKER"); worker != "" {
+		handler.renderer, err = newReviewRenderer(RendererConfig{Executable: worker})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	handler.routes()
 	listener.Config.Handler = handler
 	listener.Start()
@@ -309,6 +316,75 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 		response(t, listener.Client(), "GET", currentURL, reviewerToken, "", nil, 200, &recovered)
 		if recovered.State != "merged" || recovered.MergedOID != merged.MergedOID {
 			t.Fatal("persisted intent did not reconcile")
+		}
+
+		if handler.renderer != nil {
+			t.Run("review_render", func(t *testing.T) {
+				queue := func(path, commit string) reviewMedia {
+					t.Helper()
+					var media reviewMedia
+					response(t, listener.Client(), "POST", path+"/media", editorToken, "",
+						map[string]any{"commit_oid": commit, "begin_seconds": 0, "end_seconds": 0.25}, 202, &media)
+					return media
+				}
+				finish := func(path string) []reviewMedia {
+					t.Helper()
+					worked, err := handler.workReviewRender(t.Context())
+					if err != nil || !worked {
+						t.Fatalf("render job did not run: %v", err)
+					}
+					var versions []reviewMedia
+					response(t, listener.Client(), "GET", path+"/media", reviewerToken, "", nil, 200, &versions)
+					return versions
+				}
+
+				queued := queue(currentURL, current.HeadOID)
+				duplicate := queue(currentURL, current.HeadOID)
+				if queued.State != "queued" || duplicate.ID != queued.ID {
+					t.Fatal("render was not queued idempotently")
+				}
+				versions := finish(currentURL)
+				if len(versions) != 1 || versions[0].State != "ready" || versions[0].CommitOID != current.HeadOID || versions[0].MixBytes <= 44 {
+					t.Fatalf("review did not produce a verified WAV: %+v", versions)
+				}
+
+				request, err := http.NewRequestWithContext(t.Context(), "GET", currentURL+"/media/"+queued.ID+"/wav", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+reviewerToken)
+				downloaded, err := listener.Client().Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer downloaded.Body.Close()
+				actual, err := io.ReadAll(downloaded.Body)
+				digest := sha256.Sum256(actual)
+				if err != nil || downloaded.StatusCode != 200 || !bytes.HasPrefix(actual, []byte("RIFF")) ||
+					hex.EncodeToString(digest[:]) != versions[0].MixOID {
+					t.Fatal("review WAV bytes do not match media version")
+				}
+				response(t, listener.Client(), "GET", currentURL+"/media/"+queued.ID+"/wav", outsiderToken, "", nil, 404, nil)
+
+				document["trackOrder"] = []string{"review-midi"}
+				document["tracks"] = map[string]any{"review-midi": map[string]any{"name": "Fixture MIDI", "kind": "midi", "gainDb": 0, "pan": 0,
+					"muted": false, "solo": false, "pluginChain": []string{"review-plugin"}}}
+				document["plugins"] = map[string]any{"review-plugin": map[string]any{"identifier": "VST3:Fixture:Unavailable:12345678", "format": "vst3",
+					"stateHash": emptyBlobHash, "parameters": map[string]any{}, "bypassed": false}}
+				document["routes"] = map[string]any{"review-route": map[string]any{"sourceTrackId": "review-midi", "destinationTrackId": nil, "kind": "output", "gainDb": 0, "preFader": false}}
+				writeFile("project.json", encode())
+				writeFile("plugin-states/"+emptyBlobHash+".bin", nil)
+				commit("version with unavailable plugin")
+				gitClient(t, git, source, editorToken, true, "push", "origin", "HEAD:refs/heads/missing-plugin")
+				pluginReview := newReview("missing-plugin")
+				pluginURL := endpoint + "/" + pluginReview.ID
+				missing := queue(pluginURL, pluginReview.HeadOID)
+				missingVersions := finish(pluginURL)
+				if len(missingVersions) != 1 || missingVersions[0].State != "incomplete" || missingVersions[0].Reason != "missing_plugins" {
+					t.Fatalf("unavailable plugin did not mark render incomplete: %+v", missingVersions)
+				}
+				response(t, listener.Client(), "GET", pluginURL+"/media/"+missing.ID+"/wav", reviewerToken, "", nil, 404, nil)
+			})
 		}
 
 		refs := gitClient(t, git, source, reviewerToken, true, "ls-remote", remote)

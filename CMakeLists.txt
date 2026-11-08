@@ -82,7 +82,7 @@ endif()
 configure_file(cmake/BuildInfo.h.in generated/ayotbi/BuildInfo.h @ONLY)
 
 add_executable(ayotbi-project src/tools/ProjectMain.cpp)
-target_link_libraries(ayotbi-project PRIVATE ayotbi_storage nlohmann_json::nlohmann_json)
+target_link_libraries(ayotbi-project PRIVATE ayotbi_storage nlohmann_json::nlohmann_json picosha2)
 add_executable(ayotbi-version src/tools/VersionMain.cpp)
 target_link_libraries(ayotbi-version PRIVATE ayotbi_version nlohmann_json::nlohmann_json)
 

@@ -29,7 +29,7 @@ func testS3(t *testing.T) (*httptest.Server, func() int) {
 	puts := 0
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") ||
-			!strings.HasPrefix(r.URL.Path, "/test-bucket/lfs/") {
+			(!strings.HasPrefix(r.URL.Path, "/test-bucket/lfs/") && !strings.HasPrefix(r.URL.Path, "/test-bucket/review-media/")) {
 			http.Error(w, "invalid S3 request", 403)
 			return
 		}

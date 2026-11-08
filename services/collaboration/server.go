@@ -29,9 +29,11 @@ type Config struct {
 	ReceiveHookExecutable string
 	Git                   GitConfig
 	S3                    S3Config
+	Renderer              RendererConfig
 }
 
 type Server struct {
+	renderer       *reviewRenderer
 	pool           *pgxpool.Pool
 	config         Config
 	origin         string
@@ -127,6 +129,16 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server,
 			return nil, errors.New("could not initialize Git receive validation")
 		}
 	}
+	if config.Renderer != (RendererConfig{}) {
+		if server.receive == nil {
+			return nil, errors.New("review rendering requires validated Git and object storage")
+		}
+		server.renderer, err = newReviewRenderer(config.Renderer)
+		if err != nil {
+			_ = server.Close()
+			return nil, err
+		}
+	}
 	server.routes()
 	return server, nil
 }
@@ -159,6 +171,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes() {
 	if s.receive != nil {
 		s.reviewRoutes()
+		s.reviewMediaRoutes()
 	}
 
 	if s.blobs != nil {
@@ -201,8 +214,12 @@ func problem(w http.ResponseWriter, status int, code string) {
 }
 
 func internal(w http.ResponseWriter, operation string, err error) {
-	slog.Error("collaboration request failed", "operation", operation, "type", errorType(err))
+	reportOperation(operation, err)
 	problem(w, http.StatusInternalServerError, "internal_error")
+}
+
+func reportOperation(operation string, err error) {
+	slog.Error("collaboration operation failed", "operation", operation, "type", errorType(err))
 }
 
 func errorType(err error) string {

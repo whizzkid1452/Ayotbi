@@ -5,6 +5,7 @@
 #include "version/VersionFormat.h"
 
 #include <nlohmann/json.hpp>
+#include <picosha2.h>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -39,7 +40,12 @@ Json versionManifest(const Project& project)
         media.emplace("plugin-states/" + *plugin.stateHash + ".bin", *plugin.stateHash);
     }
 
+    const auto written = writeProjectJson(project);
+    if (!std::holds_alternative<std::string>(written))
+        return { { "command", "version-manifest" }, { "ok", false }, { "code", "invalid_project" } };
+
     return { { "command", "version-manifest" }, { "ok", true }, { "projectId", project.id },
+        { "sourceHash", picosha2::hash256_hex_string(std::get<std::string>(written)) },
         { "media", media }, { "metadata", { { ".gitattributes", ayotbi::version::detail::attributes },
             { ".gitignore", ayotbi::version::detail::ignores } } } };
 }

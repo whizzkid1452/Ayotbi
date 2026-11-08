@@ -72,6 +72,7 @@ func run() error {
 		BootstrapEmail: os.Getenv("AYOTBI_BOOTSTRAP_EMAIL"), AllowLoopbackHTTP: os.Getenv("AYOTBI_ALLOW_LOOPBACK_HTTP") == "1",
 		ProjectToolPath:       os.Getenv("AYOTBI_PROJECT_TOOL"),
 		ReceiveHookExecutable: executable,
+		Renderer:              collaboration.RendererConfig{Executable: os.Getenv("AYOTBI_RENDER_WORKER"), PluginRegistry: os.Getenv("AYOTBI_RENDER_PLUGIN_REGISTRY")},
 		Git:                   collaboration.GitConfig{Root: os.Getenv("AYOTBI_GIT_ROOT"), Executable: os.Getenv("AYOTBI_GIT_EXECUTABLE")},
 		S3:                    collaboration.S3Config{Bucket: os.Getenv("AYOTBI_S3_BUCKET"), Region: os.Getenv("AYOTBI_S3_REGION"), Endpoint: os.Getenv("AYOTBI_S3_ENDPOINT")},
 	})
@@ -80,6 +81,10 @@ func run() error {
 	}
 
 	defer handler.Close()
+	renderContext, stopRenderer := context.WithCancel(ctx)
+	rendererDone := make(chan struct{})
+	go func() { defer close(rendererDone); handler.RunReviewRenderer(renderContext) }()
+	defer func() { stopRenderer(); <-rendererDone }()
 
 	server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
 	done := make(chan error, 1)

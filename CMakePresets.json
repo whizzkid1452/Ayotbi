@@ -26,6 +26,20 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
+      "name": "macos-release",
+      "inherits": "macos-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BUILD_TESTING": "OFF" }
+    },
+    {
+      "name": "windows-release",
+      "inherits": "windows-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
       "name": "headless-debug",
       "inherits": "base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "AYOTBI_BUILD_DESKTOP": "OFF" }
@@ -34,6 +48,8 @@
   "buildPresets": [
     { "name": "macos-debug", "configurePreset": "macos-debug", "jobs": 4 },
     { "name": "windows-debug", "configurePreset": "windows-debug", "jobs": 4 },
+    { "name": "macos-release", "configurePreset": "macos-release", "jobs": 4 },
+    { "name": "windows-release", "configurePreset": "windows-release", "jobs": 4 },
     { "name": "headless-debug", "configurePreset": "headless-debug", "jobs": 4 }
   ],
   "testPresets": [

@@ -1,0 +1,35 @@
+# 데스크톱 패키징과 출시 검사
+
+macOS와 Windows용 Release 빌드는 CMake 프리셋을 사용한다. 설치 구성에는 데스크톱 앱, 오디오·플러그인 진단, Sine VST3, 렌더 작업자와 헤드리스 프로젝트·Git 도구가 들어간다. Git과 Git LFS는 각 PC에 설치하고 패키지 검사에서 실행 경로를 확인한다.
+
+## macOS arm64
+
+```bash
+cmake --preset macos-release
+cmake --build --preset macos-release
+packaging/package-macos.sh build/macos-release .local/ayotbi-macos-candidate
+```
+
+스크립트는 설치 트리와 DMG를 만들고 앱 내부 코드 서명, Sine 검색, Git·LFS, DMG 및 SHA-256을 검사한다. 기본 실행은 로컬 확인용 임시 서명을 쓴다.
+
+배포 서명은 `--sign`과 `AYOTBI_MAC_SIGN_IDENTITY`의 Developer ID Application 인증서를 사용한다. 플러그인을 불러오는 앱과 작업자에는 Hardened Runtime과 플러그인 호스트용 권한을 적용한다. `--notarize`는 `AYOTBI_NOTARY_PROFILE`의 키체인 프로필로 DMG를 공증하고 티켓을 붙인 뒤 Gatekeeper로 확인한다. 인증서나 공증 프로필은 저장소에 기록하지 않는다. [Apple macOS 공증](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+
+## Windows x64
+
+x64 개발자 PowerShell과 MSVC, CMake·Ninja, Git·Git LFS, Inno Setup 6.3 이상이 필요하다.
+
+```powershell
+cmake --preset windows-release
+cmake --build --preset windows-release
+./packaging/package-windows.ps1 -BuildDirectory build/windows-release -OutputDirectory .local/ayotbi-windows-candidate
+```
+
+스크립트는 x64 실행 파일과 설치 구성, Git·LFS, Sine을 확인하고 사용자별 설치 프로그램과 SHA-256을 만든다. Inno Setup 컴파일러가 기본 경로에 없으면 `-IsccPath`로 지정한다. `-Sign`은 Windows SDK의 SignTool, `AYOTBI_WIN_CERT_THUMBPRINT`, `AYOTBI_WIN_TIMESTAMP_URL`을 사용해 설치 파일과 앱 바이너리를 서명·확인한다. [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool), [Inno Setup AppId](https://jrsoftware.org/ishelp/topic_setup_appid.htm).
+
+## 설치 및 업데이트
+
+macOS에서는 DMG의 앱을 응용 프로그램 폴더에 복사한다. 새 버전은 앱을 종료한 뒤 같은 번들을 교체한다. Windows에서는 새 설치 프로그램이 같은 앱 ID와 사용자 설치 위치를 사용한다. 곡 폴더, 플러그인 카탈로그·사용자 설정은 설치 경로 밖에 유지한다. 업데이트 확인 시 같은 곡을 열어 Git 이력, 로컬 작업 공간과 렌더 기능을 점검한다.
+
+## 확인 범위
+
+이 Mac에서는 Debug 빌드의 로컬 DMG를 생성하고 검사했다. DMG에서 꺼낸 앱과 내장 도구, Sine 스캔, 번들 작업자의 리뷰 렌더를 확인했다. 배포용 Developer ID·공증, Windows 설치·서명과 실제 업데이트는 [검증 투두](validation-todo.md)에 기록한다.

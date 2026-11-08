@@ -2,7 +2,7 @@
 
 C++20·JUCE 기반 데스크톱 DAW와 Git 협업 프로젝트.
 
-현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·라우팅·오토메이션, 플러그인 지연 보상·우회, 자동 저장·복구를 구현했다. 저장한 곡을 WAV로 내보내고 Git·LFS 버전으로 기록할 수 있다. 브랜치마다 미커밋 작업을 보존하고 두 버전을 음악 객체와 속성으로 비교한다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에 구분한다.
+현재 오디오·MIDI 녹음, 파형·타임라인·클립 편집, 피아노롤·노트 편집, 믹서·라우팅·오토메이션, 플러그인 지연 보상·우회, 자동 저장·복구를 구현했다. 저장한 곡을 WAV로 내보내고 Git·LFS 버전으로 기록할 수 있다. 브랜치마다 미커밋 작업을 보존하고 두 버전을 음악 객체와 속성으로 비교한다. 왼쪽 소스 제어에서 Git 그래프와 동기화·제품 PR을 열고, 웹에서 고정 커밋의 음악 변경·댓글·WAV A/B를 확인할 수 있다. 단계별 PR과 실장치 검증 상태는 [구현 진행 기록](docs/implementation-progress.md)에 구분한다.
 
 ```sh
 cmake --preset macos-debug
@@ -10,7 +10,9 @@ cmake --build --preset macos-debug
 ctest --preset macos-debug
 ```
 
-플랫폼별 준비·실행 경로와 검증 한계는 [빌드 안내](docs/building.md)를 참고한다.
+플랫폼별 준비와 실행은 [빌드 안내](docs/building.md), 설치 파일은 [출시 패키징](docs/release-packaging.md)을 참고한다.
+
+[협업 계정](docs/collaboration-identity.md), [소스 제어와 웹 리뷰](docs/collaboration-review-ui.md), [백업과 복원](docs/collaboration-operations.md)은 협업 작업과 서버 운영을 설명한다.
 
 데스크톱 사용 방법과 데모 실행은 [오디오 타임라인](docs/audio-timeline.md)을 참고한다.
 

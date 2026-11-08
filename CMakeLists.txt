@@ -188,6 +188,21 @@ if(AYOTBI_BUILD_DESKTOP)
         nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
     add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
 
+    set(ayotbi_package_tools ayotbi-project ayotbi-version ayotbi-build-info)
+    set(ayotbi_sine_package "${CMAKE_CURRENT_BINARY_DIR}/AyotbiSine_artefacts/$<CONFIG>/VST3/Ayotbi Sine.vst3")
+    if(APPLE)
+        install(TARGETS Ayotbi BUNDLE DESTINATION "." COMPONENT Desktop)
+        install(TARGETS AyotbiAudioProbe AyotbiPluginProbe AyotbiRenderWorker
+            BUNDLE DESTINATION "Ayotbi.app/Contents/Helpers" COMPONENT Desktop)
+        install(TARGETS ${ayotbi_package_tools} RUNTIME DESTINATION "Ayotbi.app/Contents/Helpers" COMPONENT Desktop)
+        install(DIRECTORY "${ayotbi_sine_package}" DESTINATION "Ayotbi.app/Contents/PlugIns" COMPONENT Desktop)
+    elseif(WIN32)
+        install(TARGETS Ayotbi AyotbiAudioProbe AyotbiPluginProbe AyotbiRenderWorker ${ayotbi_package_tools}
+            RUNTIME DESTINATION "." COMPONENT Desktop)
+        install(DIRECTORY "${ayotbi_sine_package}" DESTINATION "Plugins" COMPONENT Desktop)
+    endif()
+
+
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")

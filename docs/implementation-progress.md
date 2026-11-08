@@ -1,6 +1,6 @@
 # 첫 출시 구현 진행 기록
 
-기준 계획은 [36개 구현 PR 계획](https://github.com/whizzkid1452/Ayotbi/blob/4bab31446502068d966c8af6bd329e03ee127a68/docs/implementation-plan.md)이다. 사용자 요청에 따라 남은 구현을 선행 브랜치 위의 Draft PR로 이어간다. PR 병합·외부 배포·사용권 구매는 수행하지 않는다. 실장치·출시 검증은 [검증 투두](validation-todo.md)에 유지한다.
+기준 계획은 [36개 구현 PR 계획](https://github.com/whizzkid1452/Ayotbi/blob/5a3f05c1493adebe112523c6e0c14869ba85638d/docs/implementation-plan.md)이다. 사용자 요청에 따라 남은 구현을 선행 브랜치 위의 Draft PR로 이어간다. PR 병합·외부 배포·사용권 구매는 수행하지 않는다. 실장치·출시 검증은 [검증 투두](validation-todo.md)에 유지한다.
 
 ## 공개한 구현
 
@@ -66,6 +66,6 @@
 - [x] P33 리뷰 커밋별 렌더 큐·비공개 미디어 버전. 실제 macOS 렌더 작업자의 WAV·해시, 중복 요청, 누락 플러그인과 접근 차단 검사. [리뷰 렌더](collaboration-review-renders.md) 참고.
 - [x] P34 왼쪽 소스 제어·실제 Git 그래프·제품 PR 진입, 웹 고정 커밋·음악 diff·댓글·WAV A/B. macOS와 로컬 웹 화면, 비공개 바이트 범위 검사. [소스 제어와 웹 리뷰](collaboration-review-ui.md) 참고.
 - [x] P35 Git·PostgreSQL·LFS·리뷰 WAV 백업과 빈 대상 복원, 요청 식별자·운영 지표와 통합 하니스. 같은 Mac의 두 작업 폴더 및 별도 저장소 복원 확인. [협업 운영](collaboration-operations.md) 참고.
-- [ ] P36 macOS·Windows 패키징·출시 후보 검증 도구
+- [x] P36 macOS·Windows 패키징과 서명·공증 옵션, 업데이트·설치 도구 확인 경로. macOS 로컬 DMG 생성·추출과 내장 도구를 확인했으며 배포 인증서·Windows 검증은 보류. [출시 패키징](release-packaging.md) 참고.
 
 체크는 해당 코드·연결·필요 자동 검사가 완료된 뒤 갱신한다. 실제 하드웨어·다른 운영체제·서명 계정이 필요한 실행은 별도 검증 상태로 남기며 구현 완료와 혼동하지 않는다.

@@ -29,6 +29,7 @@
 | P25 | 3방향 병합·충돌 선택·무결성 재검증 | [#59](https://github.com/whizzkid1452/Ayotbi/pull/59) | 구현·자동 검사 완료 |
 | P26 | 커밋 비교·충돌 선택·두 부모 병합 버전 | [#60](https://github.com/whizzkid1452/Ayotbi/pull/60) | 구현·자동 검사·예제 화면 확인 완료 |
 | P27 | 공용 계정·권한·네이티브 로그인·헤드리스 경계 | [#61](https://github.com/whizzkid1452/Ayotbi/pull/61) | 구현·격리 통합 검사·macOS 화면 확인 완료 |
+| P28 | 인증된 Git Smart HTTP·프로젝트별 bare 저장소 | [#62](https://github.com/whizzkid1452/Ayotbi/pull/62) | 구현·실제 Git 통합 검사 완료 |
 
 ## 남은 구현
 

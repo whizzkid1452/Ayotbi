@@ -31,6 +31,7 @@
 | P27 | 공용 계정·권한·네이티브 로그인·헤드리스 경계 | [#61](https://github.com/whizzkid1452/Ayotbi/pull/61) | 구현·격리 통합 검사·macOS 화면 확인 완료 |
 | P28 | 인증된 Git Smart HTTP·프로젝트별 bare 저장소 | [#62](https://github.com/whizzkid1452/Ayotbi/pull/62) | 구현·실제 Git 통합 검사 완료 |
 | P29 | Git LFS Batch·해시 검증·프로젝트별 S3 객체 | [#63](https://github.com/whizzkid1452/Ayotbi/pull/63) | 구현·실제 Git LFS와 로컬 S3 계약 검사 완료 |
+| P30 | 격리 수신 검증·공유 브랜치 보호 | [#64](https://github.com/whizzkid1452/Ayotbi/pull/64) | 구현·실제 Git 훅·헤드리스 검사 완료 |
 
 ## 남은 구현
 

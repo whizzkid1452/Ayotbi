@@ -26,6 +26,7 @@ type Config struct {
 	BootstrapEmail    string
 	AllowLoopbackHTTP bool
 	ProjectToolPath   string
+	Git               GitConfig
 }
 
 type Server struct {
@@ -38,6 +39,7 @@ type Server struct {
 	providerClient *http.Client
 	mux            *http.ServeMux
 	projectTool    ProjectTool
+	git            *GitRepositories
 }
 
 func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server, error) {
@@ -96,6 +98,12 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server,
 			return nil, err
 		}
 	}
+	if config.Git.Root != "" || config.Git.Executable != "" {
+		server.git, err = NewGitRepositories(ctx, config.Git)
+		if err != nil {
+			return nil, err
+		}
+	}
 	server.routes()
 	return server, nil
 }
@@ -118,6 +126,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) routes() {
+	if s.git != nil {
+		s.mux.HandleFunc("/git/{repository}/{operation...}", s.withGitSession(s.gitHTTP))
+	}
+
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.pool.Ping(r.Context()); err != nil {
 			problem(w, http.StatusServiceUnavailable, "database_unavailable")

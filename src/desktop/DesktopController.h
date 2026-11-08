@@ -12,6 +12,7 @@
 #include "storage/RecoveryStore.h"
 #include "project/RenderPlan.h"
 #include "version/GitRepository.h"
+#include "version/RemoteSync.h"
 
 #include <atomic>
 
@@ -26,6 +27,8 @@ struct PluginLatencyStatus {
     double sampleRateHz = 0;
     std::optional<int> inputSamples, outputSamples;
 };
+
+enum class RemoteOperation { save, push, fetch, pull };
 
 class DesktopController : private juce::Timer {
 public:
@@ -44,6 +47,15 @@ public:
     void exportWav(const project::RenderSettings&, const juce::File& destinationParent);
     void cancelRender();
     void openRenderedProject(const juce::File& packageFolder);
+    void loadRemoteConnection();
+    void startRemoteTransfer(RemoteOperation, version::RemoteLink, juce::File destination = {});
+    void cancelRemoteTransfer();
+    void openPulledProject();
+    [[nodiscard]] const juce::String& remoteStatus() const { return remoteStatus_; }
+    [[nodiscard]] const std::optional<version::RemoteLink>& remoteLink() const { return remoteLink_; }
+    [[nodiscard]] std::uint64_t remoteLinkRevision() const { return remoteLinkRevision_; }
+    [[nodiscard]] bool remoteTransferring() const { return static_cast<bool>(remoteCancelled_); }
+    [[nodiscard]] bool hasPulledProject() const { return pulledFolder_.isDirectory(); }
     void refreshVersions();
     void initialiseVersions();
     void commitVersion(version::Author, std::string message);
@@ -202,6 +214,11 @@ private:
     std::shared_ptr<std::atomic<float>> renderProgress_ = std::make_shared<std::atomic<float>>(0);
     juce::String renderStatus_ = juce::String::fromUTF8("프로젝트를 저장한 뒤 WAV로 내보내세요.");
     juce::File lastRenderFolder_;
+    std::shared_ptr<std::atomic_bool> remoteCancelled_;
+    std::optional<version::RemoteLink> remoteLink_;
+    std::uint64_t remoteLinkRevision_ = 0;
+    juce::File pulledFolder_;
+    juce::String remoteStatus_ = juce::String::fromUTF8("원격 브랜치를 선택하세요.");
     bool versionWriting_ = false;
     std::optional<version::RepositoryStatus> versionRepository_;
     std::vector<version::HistoryEntry> versionHistory_;

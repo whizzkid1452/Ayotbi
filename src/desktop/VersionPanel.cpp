@@ -1,6 +1,7 @@
 #include "VersionPanel.h"
 #include "BranchPanel.h"
 #include "CollaborationPanel.h"
+#include "RemoteSyncPanel.h"
 #include "VersionReviewPanel.h"
 
 namespace ayotbi::desktop {
@@ -19,13 +20,18 @@ public:
         name_.setTextToShowWhenEmpty(tr("작성자 이름"), juce::Colours::grey); email_.setTextToShowWhenEmpty(tr("이메일"), juce::Colours::grey);
         message_.setTextToShowWhenEmpty(tr("이번 버전에서 기록할 내용"), juce::Colours::grey); message_.setMultiLine(true);
         history_.setMultiLine(true); history_.setReadOnly(true); history_.setScrollbarsShown(true);
-        for (auto* button : { &save_, &initialise_, &commit_, &refresh_, &branches_, &review_, &collaboration_ }) addAndMakeVisible(button);
+        for (auto* button : { &save_, &initialise_, &commit_, &refresh_, &branches_, &review_, &collaboration_, &sync_ }) addAndMakeVisible(button);
         branches_.onClick = [this] { branchWindow_ = createBranchWindow(controller_); };
         review_.onClick = [this] { reviewWindow_ = createVersionReviewWindow(controller_, { name_.getText().toStdString(), email_.getText().toStdString() }); };
         collaboration_.onClick = [this] {
             if (!collaborationWindow_) collaborationWindow_ = createCollaborationWindow();
             else collaborationWindow_->setVisible(true);
             collaborationWindow_->toFront(true);
+        };
+        sync_.onClick = [this] {
+            if (!syncWindow_) syncWindow_ = createRemoteSyncWindow(controller_);
+            else syncWindow_->setVisible(true);
+            syncWindow_->toFront(true);
         };
         save_.onClick = [this] { controller_.save(); };
         initialise_.onClick = [this] { controller_.initialiseVersions(); };
@@ -41,8 +47,9 @@ public:
         branches_.setBounds(536, 122, 136, 32); review_.setBounds(686, 122, 128, 32);
         identity_.setBounds(20, 166, 800, 50); name_.setBounds(24, 224, 250, 30); email_.setBounds(288, 224, 350, 30);
         message_.setBounds(24, 268, 610, 64); commit_.setBounds(650, 280, 160, 36);
-        history_.setBounds(24, 348, 790, 166); status_.setBounds(20, 528, 610, 80);
-        collaboration_.setBounds(650, 546, 160, 32);
+        history_.setBounds(24, 348, 790, 166); status_.setBounds(20, 528, 464, 80);
+        collaboration_.setBounds(490, 546, 154, 32);
+        sync_.setBounds(654, 546, 156, 32);
     }
 private:
     void timerCallback() override
@@ -70,8 +77,8 @@ private:
     juce::TextButton branches_ { tr("브랜치·작업 공간") };
     juce::TextButton review_ { tr("비교·병합") };
     std::unique_ptr<juce::DialogWindow> branchWindow_;
-    std::unique_ptr<juce::DialogWindow> reviewWindow_, collaborationWindow_;
-    juce::TextButton collaboration_ { tr("협업 계정") };
+    std::unique_ptr<juce::DialogWindow> reviewWindow_, collaborationWindow_, syncWindow_;
+    juce::TextButton collaboration_ { tr("협업 계정") }, sync_ { tr("원격 동기화") };
 };
 class VersionWindow final : public juce::DialogWindow {
 public:

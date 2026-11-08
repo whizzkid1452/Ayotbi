@@ -1,0 +1,36 @@
+#pragma once
+
+#include "GitRepository.h"
+
+namespace ayotbi::version {
+
+struct RemoteLink {
+    std::string origin, projectId, branch;
+    bool operator==(const RemoteLink&) const = default;
+};
+
+struct RemoteAccess {
+    RemoteLink link;
+    std::string token;
+};
+
+enum class RemoteStage { git, media, verification };
+
+struct RemoteTransferOptions {
+    std::function<bool()> cancelled;
+    std::function<void(RemoteStage)> onStage;
+};
+
+struct RemoteVersion {
+    std::string commit;
+    std::filesystem::path folder;
+};
+
+[[nodiscard]] bool validRemoteOrigin(const std::string&);
+[[nodiscard]] storage::StoreResult<std::optional<RemoteLink>> readRemoteLink(const std::filesystem::path&);
+[[nodiscard]] storage::StoreResult<std::monostate> saveRemoteLink(const std::filesystem::path&, const RemoteLink&);
+[[nodiscard]] storage::StoreResult<RemoteVersion> pushRemote(const std::filesystem::path&, const RemoteAccess&, const RemoteTransferOptions& = {});
+[[nodiscard]] storage::StoreResult<RemoteVersion> fetchRemote(const std::filesystem::path&, const RemoteAccess&, const RemoteTransferOptions& = {});
+[[nodiscard]] storage::StoreResult<RemoteVersion> pullRemote(const std::filesystem::path& destination, const RemoteAccess&, const RemoteTransferOptions& = {});
+
+}

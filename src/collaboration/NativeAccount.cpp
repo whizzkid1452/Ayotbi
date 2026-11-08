@@ -1,11 +1,12 @@
 #include "NativeAccount.h"
 
+#include "version/RemoteSync.h"
+
 #include <juce_cryptography/juce_cryptography.h>
 #include <nlohmann/json.hpp>
 
 #include <array>
 #include <chrono>
-#include <regex>
 
 #if JUCE_MAC
 #include <Security/Security.h>
@@ -169,15 +170,7 @@ void respondToBrowser(juce::StreamingSocket& socket, bool accepted)
 
 bool validOrigin(const juce::String& raw)
 {
-    static const std::regex originPattern(R"(^(https|http)://([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)(?::([1-9][0-9]{0,4}))?$)");
-    const auto text = raw.toStdString();
-    std::smatch match;
-    if (text.size() > 253 || !std::regex_match(text, match, originPattern))
-        return false;
-    if (match[1] == "http" && match[2] != "127.0.0.1")
-        return false;
-
-    return !match[3].matched || std::stoi(match[3]) <= 65535;
+    return version::validRemoteOrigin(raw.toStdString());
 }
 
 NativeLogin::NativeLogin(juce::String origin, juce::String invitation)

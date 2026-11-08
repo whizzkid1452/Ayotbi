@@ -56,7 +56,7 @@
 - [x] P28 인증된 Git Smart HTTP. 프로젝트별 private bare 저장소와 실제 Git 복제·가져오기·밀어넣기, 청크 수신, 역할·경로 격리 확인. [협업 Git 전송](collaboration-git-http.md) 참고.
 - [x] P29 Git LFS Batch·검증·S3 저장. 실제 Git LFS로 업로드·복제 복원, 중복 생략, 해시 오류·프로젝트 분리·권한 철회 검사. [협업 미디어](collaboration-lfs.md) 참고.
 - [x] P30 Git 격리 수신 검사·공유 브랜치 보호. C++ 문서와 필수 미디어, 곡 식별자, 새 커밋 그래프 검증. 실제 Git에서 무효 조상·미디어 누락·공유 브랜치 직접 수정 거절 확인. [수신 검증](collaboration-receive-policy.md) 참고.
-- [ ] P31 데스크톱 원격 동기화
+- [x] P31 데스크톱 원격 연결·푸시·참조 가져오기·새 공간 내려받기. 실제 Git·LFS 전송, 받은 WAV 바이트, 로컬 HEAD·편집 문서·기존 폴더 보존 검사. [원격 동기화](desktop-remote-sync.md) 참고.
 - [ ] P32 PR·댓글·병합 API
 - [ ] P33 커밋별 리뷰 렌더
 - [ ] P34 데스크톱 리뷰 화면

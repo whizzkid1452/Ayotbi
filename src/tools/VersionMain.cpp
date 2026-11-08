@@ -1,6 +1,8 @@
 #include "version/GitRepository.h"
+#include "version/RemoteSync.h"
 #include "storage/FileIO.h"
 #include <nlohmann/json.hpp>
+#include <cstdlib>
 #include <iostream>
 #ifdef _WIN32
 #include <windows.h>
@@ -31,6 +33,14 @@ int execute(const std::vector<std::string>& args)
             return output({ { "ok", true }, { "git", utf8(tools.git) }, { "lfs", utf8(tools.lfs) }, { "found", !tools.git.empty() && !tools.lfs.empty() } });
         }
         if (args.size() < 3) return output({ { "ok", false }, { "code", "usage" }, { "message", "ayotbi-version tools | init/status/log/branches/active-workspace <folder> | commit <folder> <request.json> | branch-create <folder> <name> <sourceBranch> <expectedHead> | workspace-prepare <folder> <branch> <expectedHead>" } }, 2);
+        if (args.size() == 6 && (args[1] == "remote-push" || args[1] == "remote-fetch" || args[1] == "remote-pull")) {
+            const auto* token = std::getenv("AYOTBI_REMOTE_TOKEN");
+            const version::RemoteAccess access { { args[3], args[4], args[5] }, token ? token : "" };
+            const auto folder = path(args[2]);
+            const auto result = success(args[1] == "remote-push" ? version::pushRemote(folder, access)
+                : args[1] == "remote-fetch" ? version::fetchRemote(folder, access) : version::pullRemote(folder, access));
+            return output({ { "ok", true }, { "commit", result.commit }, { "folder", utf8(result.folder) } });
+        }
         version::GitRepository repository(path(args[2])); const auto& command = args[1];
         if (args.size() == 3 && command == "init") return output({ { "ok", true }, { "repository", status(success(repository.initialise())) } });
         if (args.size() == 3 && command == "status") return output({ { "ok", true }, { "repository", status(success(repository.status())) } });

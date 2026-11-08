@@ -188,4 +188,45 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 		strings.Contains(refs, "refs/heads/invalid-ancestry") {
 		t.Fatalf("unexpected refs: %s", refs)
 	}
+
+	if version := os.Getenv("AYOTBI_TEST_VERSION_TOOL"); version != "" {
+		t.Run("desktop_transfer_core", func(t *testing.T) {
+			candidate := filepath.Join(root, "verified-copy")
+			runVersion := func(verb, token, branch string, ok bool) {
+				t.Helper()
+				command := exec.CommandContext(t.Context(), version, verb, candidate, listener.URL, projectID, branch)
+				command.Env = append(os.Environ(), "AYOTBI_REMOTE_TOKEN="+token)
+				output, err := command.CombinedOutput()
+				if (err == nil) != ok || bytes.Contains(output, []byte(token)) {
+					t.Fatalf("native transfer %s failed: %v, %s", verb, err, output)
+				}
+			}
+
+			runVersion("remote-pull", editorToken, "with-media", true)
+			actual, err := os.ReadFile(filepath.Join(candidate, "assets", oid+".wav"))
+			if err != nil || !bytes.Equal(actual, media) {
+				t.Fatal("desktop pull did not materialize media")
+			}
+
+			documentPath := filepath.Join(candidate, "project.json")
+			raw, err := os.ReadFile(documentPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			draft := append(raw, '\n')
+			if err := os.WriteFile(documentPath, draft, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			head := gitClient(t, git, candidate, "", true, "rev-parse", "HEAD")
+			runVersion("remote-fetch", editorToken, "variation", true)
+			runVersion("remote-push", editorToken, "native-variation", true)
+			runVersion("remote-pull", editorToken, "variation", false)
+			unchanged, err := os.ReadFile(documentPath)
+			if err != nil || !bytes.Equal(draft, unchanged) || gitClient(t, git, candidate, "", true, "rev-parse", "HEAD") != head {
+				t.Fatal("fetch, push or rejected pull overwrote the current workspace")
+			}
+		})
+	}
+
 }

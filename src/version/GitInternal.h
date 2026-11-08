@@ -20,6 +20,8 @@ struct Cleanup {
     bool preserve = false;
     ~Cleanup();
 };
+process::Environment environment(const GitTools&);
+void checkTools(const GitTools&);
 std::string utf8(const fs::path&);
 fs::path path(const std::string&);
 std::string hash(const std::string&);

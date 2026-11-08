@@ -117,7 +117,8 @@ private:
         require(!parameter->getCurve().bypass.get(), "Cancelling preview did not restore automation read"); level(render(), 12000, 0.25 * quiet, 0);
         parameter = nullptr;
         project::AutomationTake take { "trim", address, {}, {}, {} };
-        for (int index = 0; index <= 2; ++index) require(project::recordAutomationSample(take, "record-" + std::to_string(index), { index * 960 }, 0.8).empty(), "Capture rejected normalized values");
+        for (int index = 0; index <= 2; ++index) require(project::recordAutomationSample(take,
+            { "record-" + std::to_string(index), "held-" + std::to_string(index), { index * 960 }, index == 0 ? 0.8 : 0.4 }).empty(), "Capture rejected normalized values");
         auto planned = project::planAutomationTake(*source.project, take); require(std::holds_alternative<project::Apply>(planned), "Recorded take could not be planned");
         apply(std::get<project::Apply>(std::move(planned))); level(render(), 12000, 0.4 * quiet, 0);
         require(session_->editor().snapshot().project->automation.at("trim").points.at("trim-d") == original_.automation.at("trim").points.at("trim-d"), "Recorded range changed an outside ID");
@@ -138,7 +139,7 @@ private:
     void timerCallback() override
     {
         stopTimer();
-        try { run(); completion_(true, juce::String(renders_) + " automation renders passed: gain/pan, second stable plugin parameter, preview/cancel, range recording, exact Undo, plugin relink and save/reopen"); }
+        try { run(); completion_(true, juce::String(renders_) + " automation renders passed: gain/pan, second stable plugin parameter, preview/cancel, held-value range recording, exact Undo, plugin relink and save/reopen"); }
         catch (const std::exception& error) { completion_(false, juce::String::fromUTF8(error.what())); }
     }
     juce::File plugin_;

@@ -20,10 +20,12 @@ struct AutomationTake {
     AutomationAddress address;
     Ticks begin, end;
     std::map<Id, AutomationPoint> points;
+    Id lastPointId = {};
 };
+struct AutomationSample { Id pointId, holdPointId; Ticks position; double value = 0; };
 [[nodiscard]] bool validAutomationValue(AutomationTarget, double);
 [[nodiscard]] AutomationAddress automationAddress(const AutomationLane&);
 [[nodiscard]] AutomationEditResult planAutomationEdit(const Project&, const AutomationEdit&);
-[[nodiscard]] ValidationIssues recordAutomationSample(AutomationTake&, Id pointId, Ticks, double value);
+[[nodiscard]] ValidationIssues recordAutomationSample(AutomationTake&, const AutomationSample&);
 [[nodiscard]] AutomationEditResult planAutomationTake(const Project&, const AutomationTake&);
 }

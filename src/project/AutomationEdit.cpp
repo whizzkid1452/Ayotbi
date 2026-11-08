@@ -66,14 +66,24 @@ AutomationEditResult planAutomationEdit(const Project& project, const Automation
     return apply;
 }
 
-ValidationIssues recordAutomationSample(AutomationTake& take, Id pointId, Ticks position, double value)
+ValidationIssues recordAutomationSample(AutomationTake& take, const AutomationSample& sample)
 {
-    if (!isObjectId(pointId) || !validAutomationValue(take.address.target, value) || position.value < 0
-        || position < take.begin || (!take.points.empty() && position < take.end))
+    const auto& [pointId, holdId, position, value] = sample;
+    if (!isObjectId(pointId) || !isObjectId(holdId) || pointId == holdId || !validAutomationValue(take.address.target, value)
+        || take.begin.value < 0 || take.end < take.begin || position.value < 0 || position < take.begin
+        || (take.points.empty() && position != take.begin) || (!take.points.empty() && position < take.end))
         return failure("automation_sample", "기록 위치·값·ID가 유효하지 않거나 재생 위치가 뒤로 이동했습니다.");
-    const auto sameTime = position == take.end ? std::find_if(take.points.begin(), take.points.end(), [&](const auto& entry) { return entry.second.position == position; }) : take.points.end();
-    if (sameTime != take.points.end()) sameTime->second.value = value;
-    else if (!take.points.emplace(std::move(pointId), AutomationPoint { position, value }).second) return failure("duplicate_id", "기록 포인트 ID가 중복됩니다.");
+    const auto last = take.points.find(take.lastPointId);
+    if (!take.points.empty() && (last == take.points.end() || last->second.position != take.end))
+        return failure("automation_take_state", "기록의 마지막 포인트와 범위가 일치하지 않습니다.");
+    if (last != take.points.end() && position == take.end) { last->second.value = value; return {}; }
+    const bool held = last != take.points.end() && last->second.value != value && position.value - take.end.value > 1;
+    if (take.points.contains(pointId) || (held && take.points.contains(holdId))) return failure("duplicate_id", "기록 포인트 ID가 중복됩니다.");
+    // A sparse GUI event stream represents a held value until the next event.
+    // Put its final held value one tick before the change, rather than turning
+    // the entire idle interval into an unintended interpolation ramp.
+    if (held) take.points.emplace(holdId, AutomationPoint { { position.value - 1 }, last->second.value });
+    take.points.emplace(pointId, AutomationPoint { position, value }); take.lastPointId = pointId;
     take.end = position; return {};
 }
 AutomationEditResult planAutomationTake(const Project& project, const AutomationTake& take)

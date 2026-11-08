@@ -25,7 +25,7 @@ bool DesktopController::startAutomationRecording(const project::AutomationAddres
     project::Id laneId = newId();
     for (const auto& [id, lane] : source.project->automation) if (project::automationAddress(lane) == address) laneId = id;
     recording->take = { laneId, address, *position, *position, {} };
-    const auto errors = project::recordAutomationSample(recording->take, newId(), *position, initialValue);
+    const auto errors = project::recordAutomationSample(recording->take, { newId(), newId(), *position, initialValue });
     if (!errors.empty()) { changed(juce::String::fromUTF8(errors.front().message.c_str())); return false; }
     const auto planned = project::planAutomationTake(*source.project, recording->take);
     if (const auto* rejected = std::get_if<project::ValidationIssues>(&planned)) {
@@ -41,7 +41,7 @@ bool DesktopController::recordAutomationValue(double value)
     if (!automationWriting()) return false;
     const auto position = project::ticksAtSeconds(*automationTake_->source.project, positionSeconds());
     if (!position) { changed(juce::String::fromUTF8("기록 위치를 표현할 수 없습니다. 기록을 완료해주세요.")); return false; }
-    const auto errors = project::recordAutomationSample(automationTake_->take, newId(), *position, value);
+    const auto errors = project::recordAutomationSample(automationTake_->take, { newId(), newId(), *position, value });
     if (!errors.empty()) { changed(juce::String::fromUTF8(errors.front().message.c_str())); return false; }
     automationTake_->write->setValue(value); automationTake_->lastValue = value; return true;
 }

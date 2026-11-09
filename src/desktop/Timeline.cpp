@@ -15,7 +15,7 @@ Timeline::Timeline(DesktopController& controller) : controller_(controller)
     setWantsKeyboardFocus(true);
     setAccessible(true);
     setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
-    setDescription(juce::String::fromUTF8("클릭한 위치로 재생 위치를 이동합니다."));
+    setDescription(juce::String::fromUTF8("위쪽 시간 눈금을 클릭해 재생 위치를 이동합니다. 오디오·미디 클립을 클릭해 선택하고 드래그해 옮길 수 있습니다."));
 }
 
 Timeline::~Timeline()
@@ -27,13 +27,14 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
 {
     const auto snapshot = controller_.snapshot();
     if (gesture_ && (gesture_->source.generation != snapshot.generation || gesture_->source.revision != snapshot.revision)) gesture_.reset();
-    if (!snapshot.project->audioClips.contains(selected_)) selectClip({});
+    const auto& project = *snapshot.project;
+    if (!project.audioClips.contains(selected_) && !project.midiClips.contains(selected_)) selectClip({});
     if (generation_ != snapshot.generation) {
         for (auto& [hash, thumbnail] : thumbnails_) { (void)hash; thumbnail->removeChangeListener(this); }
         thumbnails_.clear();
         generation_ = snapshot.generation;
     }
-    const auto& project = *snapshot.project;
+
     double duration = 16;
     for (const auto& [id, clip] : project.audioClips) {
         (void)id;
@@ -52,15 +53,45 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
 
 void Timeline::setZoom(double pixelsPerSecond) { pixelsPerSecond_ = juce::jlimit(24.0, 240.0, pixelsPerSecond); }
 
+juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::Id& trackId,
+    double startSeconds, double lengthSeconds) const
+{
+    const auto track = std::find(project.trackOrder.begin(), project.trackOrder.end(), trackId);
+    if (track == project.trackOrder.end()) return {};
+
+    const auto row = static_cast<int>(std::distance(project.trackOrder.begin(), track));
+    return { headerWidth + static_cast<int>(startSeconds * pixelsPerSecond_),
+        rulerHeight + row * trackHeight + 12,
+        std::max(2, static_cast<int>(lengthSeconds * pixelsPerSecond_)), trackHeight - 24 };
+}
+
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::AudioClip& clip) const
 {
-    const auto track = std::find(project.trackOrder.begin(), project.trackOrder.end(), clip.trackId);
-    if (track == project.trackOrder.end()) return {};
-    const auto row = static_cast<int>(std::distance(project.trackOrder.begin(), track));
     const auto& asset = project.assets.at(clip.assetHash);
-    return { headerWidth + static_cast<int>(project::secondsAtTicks(project, clip.position) * pixelsPerSecond_),
-        rulerHeight + row * trackHeight + 12,
-        std::max(2, static_cast<int>(static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz * pixelsPerSecond_)), trackHeight - 24 };
+    return clipBounds(project, clip.trackId, project::secondsAtTicks(project, clip.position),
+        static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz);
+}
+
+juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::MidiClip& clip) const
+{
+    const auto start = project::secondsAtTicks(project, clip.position);
+    const auto end = project::secondsAtTicks(project, { clip.position.value + clip.length.value });
+    return clipBounds(project, clip.trackId, start, end - start);
+}
+
+template <typename Clips>
+const typename Clips::value_type* Timeline::clipAt(const project::Project& project, const Clips& clips, juce::Point<int> point) const
+{
+    const auto hit = std::find_if(clips.rbegin(), clips.rend(), [&](const auto& entry) {
+        return clipBounds(project, entry.second).contains(point);
+    });
+    return hit == clips.rend() ? nullptr : &*hit;
+}
+
+template <typename Clip>
+const Clip& Timeline::clipForPaint(const project::Id& id, const Clip& stored) const
+{
+    return gesture_ && gesture_->clipId == id ? std::get<Clip>(gesture_->preview) : stored;
 }
 
 void Timeline::selectClip(project::Id id)
@@ -117,17 +148,16 @@ void Timeline::paint(juce::Graphics& g)
         if (track.kind == project::TrackKind::midi) kind = "MIDI";
         if (track.kind == project::TrackKind::bus) kind = "BUS";
         g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + "  /  " + kind, 25, y + 53, 170, 20, juce::Justification::centredLeft);
-        for (const auto& [id, clip] : project.midiClips) {
-            (void)id;
+        for (const auto& [id, stored] : project.midiClips) {
+            const auto& clip = clipForPaint(id, stored);
             if (clip.trackId != trackId) continue;
-            const double start = project::secondsAtTicks(project, clip.position);
-            const double end = project::secondsAtTicks(project, { clip.position.value + clip.length.value });
-            const juce::Rectangle<int> bounds { headerWidth + static_cast<int>(start * pixelsPerSecond_), y + 12,
-                std::max(2, static_cast<int>((end - start) * pixelsPerSecond_)), trackHeight - 24 };
+            const auto bounds = clipBounds(project, clip);
             if (!bounds.intersects(visible)) continue;
             juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(bounds);
             g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
-            g.setColour(colour); g.drawRoundedRectangle(bounds.toFloat().reduced(1), 5, 1);
+            g.setColour(id == selected_ ? colour : colour.withAlpha(0.65f));
+            g.drawRoundedRectangle(bounds.toFloat().reduced(1), 5, id == selected_ ? 2.0f : 1.0f);
+            g.setColour(colour);
             g.drawText(juce::String::fromUTF8("MIDI · ") + juce::String(static_cast<int>(project.patterns.at(clip.patternId).notes.size())) + juce::String::fromUTF8(" 노트"), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
             for (const auto& [noteId, note] : project.patterns.at(clip.patternId).notes) {
                 (void)noteId;
@@ -141,7 +171,7 @@ void Timeline::paint(juce::Graphics& g)
             }
         }
         for (const auto& [id, stored] : project.audioClips) {
-            const auto& clip = gesture_ && gesture_->clipId == id ? gesture_->preview : stored;
+            const auto& clip = clipForPaint(id, stored);
             if (clip.trackId != trackId) continue;
             const auto& asset = project.assets.at(clip.assetHash);
             const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
@@ -187,33 +217,34 @@ void Timeline::paint(juce::Graphics& g)
 
 void Timeline::mouseDoubleClick(const juce::MouseEvent& event)
 {
-    if (controller_.inputActive() || !onMidiEdit) return;
+    if (!event.mods.isLeftButtonDown() || controller_.inputActive() || !onMidiEdit) return;
     const auto source = controller_.snapshot();
-    for (const auto& [id, clip] : source.project->midiClips) {
-        const auto track = std::find(source.project->trackOrder.begin(), source.project->trackOrder.end(), clip.trackId);
-        const int row = static_cast<int>(std::distance(source.project->trackOrder.begin(), track));
-        const double start = project::secondsAtTicks(*source.project, clip.position);
-        const double end = project::secondsAtTicks(*source.project, { clip.position.value + clip.length.value });
-        if (event.y >= rulerHeight + row * trackHeight + 12 && event.y < rulerHeight + (row + 1) * trackHeight - 12
-            && event.x >= headerWidth + start * pixelsPerSecond_ && event.x < headerWidth + end * pixelsPerSecond_) { onMidiEdit(id); return; }
-    }
+    if (const auto* hit = clipAt(*source.project, source.project->midiClips, event.getPosition())) onMidiEdit(hit->first);
 }
 
 void Timeline::mouseDown(const juce::MouseEvent& event)
 {
+    if (!event.mods.isLeftButtonDown()) return;
     if (isShowing()) grabKeyboardFocus();
+    if (event.y < rulerHeight) return;
+
     const auto snapshot = controller_.snapshot();
-    for (auto it = snapshot.project->audioClips.rbegin(); it != snapshot.project->audioClips.rend(); ++it) {
-        const auto bounds = clipBounds(*snapshot.project, it->second);
-        if (!bounds.contains(event.getPosition())) continue;
-        selectClip(it->first);
+    const auto& project = *snapshot.project;
+    if (const auto* hit = clipAt(project, project.audioClips, event.getPosition())) {
+        const auto bounds = clipBounds(project, hit->second);
         const auto mode = event.x - bounds.getX() < 8 ? DragMode::trimLeft
             : bounds.getRight() - event.x < 8 ? DragMode::trimRight : DragMode::move;
-        gesture_ = Gesture { snapshot, it->first, it->second, it->second, mode, event.position.x };
+        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, mode, event.position.x };
+        selectClip(hit->first);
         return;
     }
-    if (event.y >= rulerHeight) selectClip({});
-    if (event.x >= headerWidth) { controller_.seek((event.x - headerWidth) / pixelsPerSecond_); repaint(); }
+    if (const auto* hit = clipAt(project, project.midiClips, event.getPosition())) {
+        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, DragMode::move, event.position.x };
+        selectClip(hit->first);
+        return;
+    }
+
+    selectClip({});
 }
 
 void Timeline::mouseDrag(const juce::MouseEvent& event)
@@ -221,21 +252,31 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     if (!gesture_) return;
     auto& gesture = *gesture_;
     const auto& project = *gesture.source.project;
-    const auto& original = gesture.original;
+    const double delta = juce::jlimit(-86400.0, 86400.0, (event.position.x - gesture.originX) / pixelsPerSecond_);
+    if (gesture.mode == DragMode::move) {
+        gesture.preview = std::visit([&](auto clip) -> TimelineClip {
+            const double start = project::secondsAtTicks(project, clip.position);
+            if (const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, start + delta)))
+                clip.position = *position;
+
+            if (event.y >= rulerHeight) {
+                const auto row = static_cast<std::size_t>((event.y - rulerHeight) / trackHeight);
+                if (row < project.trackOrder.size()) {
+                    const auto& target = project.trackOrder[row];
+                    if (project.tracks.at(target).kind == project.tracks.at(clip.trackId).kind) clip.trackId = target;
+                }
+            }
+            return clip;
+        }, gesture.original);
+        repaint();
+        return;
+    }
+
+    const auto& original = std::get<project::AudioClip>(gesture.original);
     const auto& asset = project.assets.at(original.assetHash);
     auto preview = original;
     const double start = project::secondsAtTicks(project, original.position);
-    const double delta = juce::jlimit(-86400.0, 86400.0, (event.position.x - gesture.originX) / pixelsPerSecond_);
-    if (gesture.mode == DragMode::move) {
-        const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, start + delta));
-        if (!position) return;
-        preview.position = *position;
-        const int row = (event.y - rulerHeight) / trackHeight;
-        if (row >= 0 && row < static_cast<int>(project.trackOrder.size())) {
-            const auto& target = project.trackOrder[static_cast<std::size_t>(row)];
-            if (project.tracks.at(target).kind == project::TrackKind::audio) preview.trackId = target;
-        }
-    } else if (gesture.mode == DragMode::trimLeft) {
+    if (gesture.mode == DragMode::trimLeft) {
         const auto earliest = std::max(-original.sourceOffset.value, -static_cast<std::int64_t>(std::floor(start * asset.sampleRateHz)));
         const auto samples = juce::jlimit(earliest, original.sourceLength.value - 1, static_cast<std::int64_t>(std::llround(delta * asset.sampleRateHz)));
         preview.sourceOffset.value += samples; preview.sourceLength.value -= samples;
@@ -252,29 +293,45 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     repaint();
 }
 
-void Timeline::mouseUp(const juce::MouseEvent&)
+void Timeline::mouseUp(const juce::MouseEvent& event)
 {
-    if (!gesture_) return;
-    const auto gesture = *gesture_;
+    if (!gesture_) {
+        const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight };
+        if (event.mods.isLeftButtonDown() && event.mouseWasClicked()
+            && ruler.contains(event.getMouseDownPosition()) && ruler.contains(event.getPosition())) {
+            controller_.seek((event.x - headerWidth) / pixelsPerSecond_);
+            repaint();
+        }
+        return;
+    }
+
+    const auto gesture = std::move(*gesture_);
     gesture_.reset();
     if (gesture.preview == gesture.original) { repaint(); return; }
-    if (gesture.mode == DragMode::move)
-        controller_.editClip(project::MoveAudioClip { gesture.clipId, gesture.preview.trackId, gesture.preview.position }, gesture.source);
-    else controller_.editClip(project::TrimAudioClip { gesture.clipId, gesture.preview.position, gesture.preview.sourceOffset, gesture.preview.sourceLength }, gesture.source);
+
+    if (const auto* midi = std::get_if<project::MidiClip>(&gesture.preview)) {
+        controller_.editMidi(project::MoveMidiClip { gesture.clipId, midi->trackId, midi->position }, gesture.source);
+    } else {
+        const auto& audio = std::get<project::AudioClip>(gesture.preview);
+        if (gesture.mode == DragMode::move)
+            controller_.editClip(project::MoveAudioClip { gesture.clipId, audio.trackId, audio.position }, gesture.source);
+        else
+            controller_.editClip(project::TrimAudioClip { gesture.clipId, audio.position, audio.sourceOffset, audio.sourceLength }, gesture.source);
+    }
     repaint();
 }
 
 void Timeline::splitSelected()
 {
     const auto snapshot = controller_.snapshot();
-    if (selected_.empty()) return;
+    if (!snapshot.project->audioClips.contains(selected_)) return;
     if (const auto position = project::ticksAtSeconds(*snapshot.project, controller_.positionSeconds()))
         controller_.editClip(project::SplitAudioClip { selected_, juce::Uuid().toString().toStdString(), *position }, snapshot);
 }
 
 void Timeline::deleteSelected()
 {
-    if (selected_.empty()) return;
+    if (!controller_.snapshot().project->audioClips.contains(selected_)) return;
     controller_.execute(project::Apply { { project::Erase<project::AudioClip> { selected_ } } });
     selectClip({});
 }

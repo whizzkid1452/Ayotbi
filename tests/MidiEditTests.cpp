@@ -34,6 +34,16 @@ void run()
         require(result.accepted, "Editor rejected planned MIDI edit");
     };
     const auto undo = [&] { execute(Undo {}); require(*editor.snapshot().project == original, "Undo did not restore exact notes, IDs and linked clips"); };
+
+    execute(plan(original, MoveMidiClip { "linked", "midi", { 5760 } }));
+    auto relocated = original;
+    relocated.midiClips.at("linked").position = { 5760 };
+    require(*editor.snapshot().project == relocated, "Moving a linked clip changed its source range or pattern");
+    undo();
+    reject(original, MoveMidiClip { "linked", "missing-track", {} });
+    reject(original, MoveMidiClip { "linked", "midi", { -1 } });
+    reject(original, MoveMidiClip { "linked", "midi", { std::numeric_limits<std::int64_t>::max() } });
+
     execute(plan(original, AddMidiNote { "clip", "new-note", { { 1920 }, { 960 }, 127, 1 } }));
     require(editor.snapshot().project->patterns.at("pattern").notes.size() == 3, "Note not added");
     const auto added = editor.snapshot().project; undo(); execute(Redo {});

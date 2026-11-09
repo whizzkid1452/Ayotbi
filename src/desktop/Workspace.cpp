@@ -186,21 +186,32 @@ void Workspace::resized()
 void Workspace::refreshClipInspector()
 {
     const auto snapshot = controller_.snapshot();
-    clipSelector_.clear(juce::dontSendNotification); clipOptions_.clear();
-    for (const auto& [id, clip] : snapshot.project->audioClips) {
+    const auto& project = *snapshot.project;
+    clipSelector_.clear(juce::dontSendNotification);
+    clipOptions_.clear();
+    const auto addClipOption = [&](const project::Id& id, const auto& clip) {
         clipOptions_.push_back(id);
-        clipSelector_.addItem(juce::String(snapshot.project->tracks.at(clip.trackId).name) + " @ "
-            + juce::String(project::secondsAtTicks(*snapshot.project, clip.position), 3) + " s", static_cast<int>(clipOptions_.size()));
-        if (id == timeline_.selectedClip()) clipSelector_.setSelectedId(static_cast<int>(clipOptions_.size()), juce::dontSendNotification);
-    }
-    const auto selected = snapshot.project->audioClips.find(timeline_.selectedClip());
-    const bool enabled = selected != snapshot.project->audioClips.end();
+        const int option = static_cast<int>(clipOptions_.size());
+        clipSelector_.addItem(juce::String(project.tracks.at(clip.trackId).name) + " @ "
+            + juce::String(project::secondsAtTicks(project, clip.position), 3) + " s", option);
+        if (id == timeline_.selectedClip()) clipSelector_.setSelectedId(option, juce::dontSendNotification);
+    };
+    for (const auto& [id, clip] : project.audioClips) addClipOption(id, clip);
+    for (const auto& [id, clip] : project.midiClips) addClipOption(id, clip);
+
+    const auto selected = project.audioClips.find(timeline_.selectedClip());
+    const bool enabled = selected != project.audioClips.end();
     const bool available = enabled && !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
     for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(available);
     fadeIn_.setEnabled(available); fadeOut_.setEnabled(available);
     if (!enabled) {
-        clipInfo_.setText(juce::String::fromUTF8("본문: 이동 · 양끝: 트림 · S: 분할"), juce::dontSendNotification);
-        shownClip_.reset(); shownId_.clear(); return;
+        const auto* hint = project.midiClips.contains(timeline_.selectedClip())
+            ? "미디 클립 · 드래그로 이동 · 더블클릭으로 피아노롤"
+            : "눈금 클릭으로 재생 위치 이동 · 클립 드래그로 편집";
+        clipInfo_.setText(juce::String::fromUTF8(hint), juce::dontSendNotification);
+        shownClip_.reset();
+        shownId_.clear();
+        return;
     }
     const auto& clip = selected->second;
     const auto& asset = snapshot.project->assets.at(clip.assetHash);

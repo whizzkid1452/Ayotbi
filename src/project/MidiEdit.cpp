@@ -43,6 +43,19 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
                 return failure(operation.clipId, "duplicate_id", "New MIDI clip and pattern require unique IDs");
             return Apply { { Put<Pattern> { operation.patternId, { operation.length, {} } },
                 Put<MidiClip> { operation.clipId, { operation.trackId, operation.patternId, operation.position, {}, operation.length } } } };
+        } else if constexpr (std::is_same_v<Operation, MoveMidiClip>) {
+            const auto found = project.midiClips.find(operation.clipId);
+            if (found == project.midiClips.end()) return failure(operation.clipId, "missing_midi_clip", "MIDI clip is unavailable");
+
+            auto clip = found->second;
+            const auto track = project.tracks.find(operation.trackId);
+            if (track == project.tracks.end() || track->second.kind != TrackKind::midi || operation.position.value < 0
+                || clip.length.value > std::numeric_limits<std::int64_t>::max() - operation.position.value)
+                return failure(operation.clipId, "invalid_destination", "MIDI clips require a MIDI track and a valid position");
+
+            clip.trackId = operation.trackId;
+            clip.position = operation.position;
+            return Apply { { Put<MidiClip> { operation.clipId, std::move(clip), PutMode::replace } } };
         } else {
             const auto clip = project.midiClips.find(operation.clipId);
             if (clip == project.midiClips.end()) return failure(operation.clipId, "missing_midi_clip", "MIDI clip is unavailable");

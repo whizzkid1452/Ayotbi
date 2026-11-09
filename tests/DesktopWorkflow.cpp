@@ -44,6 +44,7 @@ private:
                     require(controller_.execute(project::Undo {}) && controller_.snapshot().project->tracks.empty(), "Import Undo is not atomic");
                     require(controller_.execute(project::Redo {}) && controller_.snapshot().project->tracks.size() == 2, "Import Redo lost tracks");
                     verifyGestures();
+                    verifyMidiClipGestures();
                     verifyMidiGestures();
                     verifyMixerControls();
                     verifyRoutingControls();
@@ -305,6 +306,79 @@ private:
         require(controller_.snapshot().revision == before.revision + 1, "Stale drag committed over a newer edit");
         require(controller_.snapshot().project->audioClips.at(clipId) == clip->second, "Stale drag changed the clip");
         undo();
+    }
+
+    void verifyMidiClipGestures()
+    {
+        const auto baseline = controller_.snapshot();
+        controller_.addMidiTrack();
+        const auto firstTrack = controller_.snapshot().project->trackOrder.back();
+        controller_.addMidiTrack();
+        const auto secondTrack = controller_.snapshot().project->trackOrder.back();
+        const project::Id clipId = "timeline-midi";
+        require(controller_.editMidi(project::CreateMidiClip { clipId, "timeline-pattern", firstTrack, {}, { 3840 } },
+            controller_.snapshot()), "Timeline MIDI fixture creation failed");
+        const auto original = controller_.snapshot();
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 520);
+        const juce::Point<float> ruler { 310, 20 }, emptyLane { 950, 100 }, midiBody { 260, 330 };
+        const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                now, down, now, 1, position != down);
+        };
+        const auto click = [&](juce::Point<float> point) {
+            timeline.mouseDown(event(point, point));
+            timeline.mouseUp(event(point, point));
+        };
+        const auto playheadAt = [&](double seconds) { return std::abs(controller_.positionSeconds() - seconds) < 0.001; };
+
+        controller_.seek(0);
+        click(emptyLane);
+        require(playheadAt(0), "An empty track lane moved the playhead");
+        click({ 100, 20 });
+        require(playheadAt(0), "The track header moved the playhead");
+        timeline.mouseDown(event(ruler, ruler));
+        timeline.mouseDrag(event({ 400, 20 }, ruler));
+        timeline.mouseUp(event({ 400, 20 }, ruler));
+        require(playheadAt(0), "A ruler drag moved the playhead");
+        click(ruler);
+        require(playheadAt(1), "The ruler click did not seek to one second");
+
+        click(midiBody);
+        require(timeline.selectedClip() == clipId && playheadAt(1), "Selecting a MIDI clip moved the playhead or lost selection");
+        require(controller_.snapshot().revision == original.revision, "Selecting a MIDI clip created an edit");
+        timeline.refresh(1100, 520);
+        require(timeline.selectedClip() == clipId, "MIDI selection was lost on refresh");
+        project::Id opened;
+        timeline.onMidiEdit = [&](project::Id id) { opened = std::move(id); };
+        timeline.mouseDoubleClick(event(midiBody, midiBody));
+        require(opened == clipId && playheadAt(1), "Double-click did not open the MIDI clip in the piano roll");
+
+        const juce::Point<float> movedBody { 350, 446 };
+        timeline.mouseDown(event(midiBody, midiBody));
+        timeline.mouseDrag(event(movedBody, midiBody));
+        require(controller_.snapshot().revision == original.revision, "MIDI clip preview mutated the project");
+        timeline.mouseUp(event(movedBody, midiBody));
+        const auto moved = controller_.snapshot();
+        auto expected = *original.project;
+        expected.midiClips.at(clipId).position = { 1920 };
+        expected.midiClips.at(clipId).trackId = secondTrack;
+        require(moved.revision == original.revision + 1 && *moved.project == expected && playheadAt(1),
+            "MIDI drag did not move exactly one clip and preserve the playhead");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project,
+            "One Undo did not restore the MIDI clip");
+
+        timeline.mouseDown(event(midiBody, midiBody));
+        timeline.mouseDrag(event(movedBody, midiBody));
+        require(timeline.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel the MIDI clip drag");
+        timeline.mouseUp(event(movedBody, midiBody));
+        require(*controller_.snapshot().project == *original.project && playheadAt(1), "Cancelled MIDI clip drag changed the project");
+
+        for (int index = 0; index < 3; ++index) require(controller_.execute(project::Undo {}), "MIDI clip fixture cleanup Undo failed");
+        require(*controller_.snapshot().project == *baseline.project, "MIDI clip fixture changed the audio project");
     }
 
     struct Fixture {

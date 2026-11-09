@@ -3,6 +3,8 @@
 #include "DesktopController.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <variant>
+
 namespace ayotbi::desktop {
 
 class Timeline final : public juce::Component, private juce::ChangeListener {
@@ -28,13 +30,22 @@ public:
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { repaint(); }
     juce::AudioThumbnail& thumbnail(const std::string& hash);
+    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::Id& trackId,
+        double startSeconds, double lengthSeconds) const;
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::AudioClip&) const;
+    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::MidiClip&) const;
+    template <typename Clips>
+    [[nodiscard]] const typename Clips::value_type* clipAt(const project::Project&, const Clips&, juce::Point<int>) const;
+    template <typename Clip>
+    [[nodiscard]] const Clip& clipForPaint(const project::Id&, const Clip&) const;
+
+    using TimelineClip = std::variant<project::AudioClip, project::MidiClip>;
     enum class DragMode { move, trimLeft, trimRight };
     struct Gesture {
         project::ProjectSnapshot source;
         project::Id clipId;
-        project::AudioClip original;
-        project::AudioClip preview;
+        TimelineClip original;
+        TimelineClip preview;
         DragMode mode;
         float originX;
     };

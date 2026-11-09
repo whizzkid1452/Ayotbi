@@ -2,3 +2,12 @@
 /.local/
 /CMakeUserPresets.json
 .DS_Store
+
+# JavaScript dependencies and generated output
+node_modules/
+dist/
+.vite/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

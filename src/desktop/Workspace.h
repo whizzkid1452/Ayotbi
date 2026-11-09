@@ -7,6 +7,9 @@ namespace ayotbi::desktop {
 
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer {
 public:
+    static constexpr int defaultWidth = 1460;
+    static constexpr int defaultHeight = 760;
+
     explicit Workspace(juce::File folder, bool demo = false);
     ~Workspace() override;
     void paint(juce::Graphics&) override;

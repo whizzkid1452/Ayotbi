@@ -33,7 +33,7 @@ juce::String refLabel(const std::string& refs)
 
 }
 
-SourceControlPanel::SourceControlPanel(DesktopController& controller) : controller_(controller), graph_("Git 커밋 그래프", this)
+SourceControlPanel::SourceControlPanel(DesktopController& controller) : controller_(controller), graph_(tr("Git 커밋 그래프"), this)
 {
     rail_.setTitle(tr("소스 제어 사이드바"));
     rail_.setTooltip(tr("소스 제어 접기·펼치기"));

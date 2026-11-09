@@ -12,7 +12,7 @@ namespace ayotbi::desktop {
 
 Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_), sourceControl_(controller_)
 {
-    setSize(1460, 760);
+    setSize(defaultWidth, defaultHeight);
     setWantsKeyboardFocus(true);
     import_.setButtonText(juce::String::fromUTF8("오디오 가져오기"));
     addAndMakeVisible(input_); input_.onClick = [this] { inputWindow_ = createAudioInputWindow(controller_); };

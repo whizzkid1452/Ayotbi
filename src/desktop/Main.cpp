@@ -143,8 +143,10 @@ public:
             const auto scratch = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-startup-" + juce::Uuid().toString());
             {
                 desktop::Workspace workspace(scratch);
-                if (workspace.getWidth() != 1100 || workspace.getHeight() != 720)
+                if (workspace.getWidth() != desktop::Workspace::defaultWidth || workspace.getHeight() != desktop::Workspace::defaultHeight) {
+                    juce::Logger::writeToLog("Unexpected workspace size after desktop startup");
                     setApplicationReturnValue(1);
+                }
             }
             scratch.deleteRecursively();
             quit();

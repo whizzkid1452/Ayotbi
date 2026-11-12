@@ -47,6 +47,7 @@ private:
                     verifyMidiClipGestures();
                     verifyMidiGestures();
                     verifyMidiClipTrimSplit();
+                    verifyClipSelection();
                     verifyMixerControls();
                     verifyRoutingControls();
                     verifyAutomationControls();
@@ -290,6 +291,90 @@ private:
         for (int index = 0; index < 5; ++index)
             require(controller_.execute(project::Undo {}), "MIDI clip gesture Undo failed");
         require(*controller_.snapshot().project == *source.project, "MIDI clip gestures did not undo to the original project");
+    }
+
+    void verifyClipSelection()
+    {
+        const auto original = controller_.snapshot();
+        controller_.addMidiTrack();
+        const auto midiTrack = controller_.snapshot().project->trackOrder.back();
+        require(controller_.editMidi(project::CreateMidiClip { "clipboard-midi", "clipboard-pattern", midiTrack, { 1920 }, { 3840 } },
+            controller_.snapshot()), "Clipboard MIDI fixture failed");
+        require(controller_.editMidi(project::AddMidiNote { "clipboard-midi", "clipboard-note", { {}, { 960 }, 60, 90 } },
+            controller_.snapshot()), "Clipboard note fixture failed");
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 520);
+        const auto before = controller_.snapshot();
+        const auto audio = std::find_if(before.project->audioClips.begin(), before.project->audioClips.end(), [&](const auto& pair) {
+            return pair.second.trackId == before.project->trackOrder.front();
+        });
+        require(audio != before.project->audioClips.end(), "Clip selection requires audio on the first track");
+        const auto event = [&](float x, float y, bool shift = false) {
+            const auto flags = juce::ModifierKeys::leftButtonModifier | (shift ? juce::ModifierKeys::shiftModifier : 0);
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, y }, juce::ModifierKeys(flags),
+                0, 0, 0, 0, 0, &timeline, &timeline, now, { x, y }, now, 1, false);
+        };
+        const auto key = [&](int code) {
+            require(timeline.keyPressed(juce::KeyPress(code, juce::ModifierKeys::commandModifier, 0)), "Timeline command was not handled");
+        };
+        const auto undo = [&] {
+            require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *before.project,
+                "One Undo did not restore the whole clip selection");
+            timeline.refresh(1100, 520);
+        };
+
+        timeline.mouseDown(event(350, 100));
+        timeline.mouseUp(event(350, 100));
+        timeline.mouseDown(event(450, 330, true));
+        timeline.mouseUp(event(450, 330, true));
+        require(timeline.selectedClips() == std::set<project::Id> { audio->first, "clipboard-midi" }, "Shift did not add the MIDI clip");
+
+        timeline.mouseDown(event(350, 100));
+        timeline.mouseDrag(event(440, 100));
+        require(controller_.snapshot().revision == before.revision, "Group preview committed the model");
+        timeline.mouseUp(event(440, 100));
+        const auto moved = controller_.snapshot();
+        require(moved.revision == before.revision + 1 && moved.project->audioClips.at(audio->first).position == project::Ticks { 1920 }
+            && moved.project->midiClips.at("clipboard-midi").position == project::Ticks { 3840 },
+            "Mixed group drag lost relative spacing");
+        undo();
+
+        key('C');
+        controller_.seek(10.0);
+        key('V');
+        const auto pasted = controller_.snapshot();
+        require(pasted.project->audioClips.size() == before.project->audioClips.size() + 1
+            && pasted.project->midiClips.size() == 2 && timeline.selectedClips().size() == 2, "Paste did not create the entire selection");
+        const auto pastedMidi = std::find_if(pasted.project->midiClips.begin(), pasted.project->midiClips.end(),
+            [](const auto& pair) { return pair.first != "clipboard-midi"; });
+        require(pastedMidi->second.position == project::Ticks { 21120 } && pastedMidi->second.patternId != "clipboard-pattern",
+            "Pasted MIDI lost its relative position or independent pattern");
+        const auto& pastedPattern = pasted.project->patterns.at(pastedMidi->second.patternId);
+        require(pastedPattern.notes.size() == 1 && !pastedPattern.notes.contains("clipboard-note"), "Paste reused the original MIDI note ID");
+        undo();
+
+        key('A');
+        key('D');
+        require(controller_.snapshot().project->audioClips.size() == before.project->audioClips.size() * 2
+            && controller_.snapshot().project->midiClips.size() == 2, "Duplicate did not copy the entire selection");
+        undo();
+
+        key('A');
+        key('X');
+        const auto cut = controller_.snapshot();
+        require(cut.project->audioClips.empty() && cut.project->midiClips.empty() && cut.project->patterns.empty(),
+            "Cut left a selected clip or an unreferenced pattern");
+        key('V');
+        require(controller_.snapshot().project->midiClips.size() == 1 && controller_.snapshot().project->audioClips.size() == 2,
+            "Pasting after cut lost the stored source");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *cut.project, "Paste after cut was not one edit");
+        undo();
+
+        for (int index = 0; index < 3; ++index)
+            require(controller_.execute(project::Undo {}), "Clip selection fixture cleanup failed");
+        require(*controller_.snapshot().project == *original.project, "Clip selection fixture changed the original song");
     }
 
     void verifyGestures()

@@ -1,5 +1,6 @@
 #include "DesktopController.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace ayotbi::desktop {
@@ -16,6 +17,94 @@ te::ExternalPlugin* findNativePlugin(te::Edit& edit, const project::Id& id)
     return nullptr;
 }
 
+}
+
+bool DesktopController::isInstrumentPlugin(const project::Plugin& plugin) const
+{
+    const auto known = plugins_.find(plugin.identifier);
+    return known != plugins_.end() && known->second.isInstrument;
+}
+
+bool DesktopController::hasTrackInstrument(const project::Id& trackId, const project::ProjectSnapshot& source) const
+{
+    const auto track = source.project->tracks.find(trackId);
+    if (track == source.project->tracks.end()) return false;
+
+    const auto& chain = track->second.pluginChain;
+    return std::any_of(chain.begin(), chain.end(), [&](const auto& id) {
+        return isInstrumentPlugin(source.project->plugins.at(id));
+    });
+}
+
+bool DesktopController::canMovePlugin(const project::Id& trackId, const project::Id& id, project::PluginChainDirection direction,
+    const project::ProjectSnapshot& source) const
+{
+    const auto track = source.project->tracks.find(trackId);
+    const auto plugin = source.project->plugins.find(id);
+    if (track == source.project->tracks.end() || plugin == source.project->plugins.end() || isInstrumentPlugin(plugin->second)) return false;
+
+    const auto adjacent = project::adjacentPlugin(track->second, id, direction);
+    return adjacent && !isInstrumentPlugin(source.project->plugins.at(*adjacent));
+}
+
+std::vector<juce::PluginDescription> DesktopController::pluginReplacements(const project::Id& id, const project::ProjectSnapshot& source) const
+{
+    const auto plugin = source.project->plugins.find(id);
+    if (plugin == source.project->plugins.end()) return {};
+
+    auto candidates = isInstrumentPlugin(plugin->second) ? instruments() : effects();
+    std::erase_if(candidates, [&](const auto& description) {
+        return plugins::pluginIdentity(description) == plugin->second.identifier;
+    });
+    return candidates;
+}
+
+bool DesktopController::applyPluginChainEdit(const project::Id& trackId, const project::Id& id, const project::PluginChainEdit& edit,
+    const project::ProjectSnapshot& expected)
+{
+    if (editingLocked() || busy() || inputActive()) return false;
+
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision) {
+        changed(juce::String::fromUTF8("플러그인 목록이 바뀌었습니다. 다시 선택해주세요."));
+        return false;
+    }
+    if (!applyPluginParameterEdits()) return false;
+
+    auto plan = project::planPluginChainEdit(*snapshot().project, trackId, id, edit);
+    if (const auto* errors = std::get_if<project::ValidationIssues>(&plan)) {
+        changed(juce::String::fromUTF8(errors->front().message.c_str()));
+        return false;
+    }
+
+    return execute(std::get<project::Apply>(std::move(plan)));
+}
+
+bool DesktopController::movePlugin(const project::Id& trackId, const project::Id& id, project::PluginChainDirection direction,
+    const project::ProjectSnapshot& expected)
+{
+    if (!canMovePlugin(trackId, id, direction, expected)) return false;
+
+    return applyPluginChainEdit(trackId, id, project::MovePluginInChain { direction }, expected);
+}
+
+bool DesktopController::removePlugin(const project::Id& trackId, const project::Id& id, const project::ProjectSnapshot& expected)
+{
+    return applyPluginChainEdit(trackId, id, project::RemovePluginFromChain {}, expected);
+}
+
+bool DesktopController::replacePlugin(const project::Id& trackId, const project::Id& id, const std::string& identity,
+    const project::ProjectSnapshot& expected)
+{
+    const auto source = expected.project->plugins.find(id);
+    const auto replacement = plugins_.find(identity);
+    if (source == expected.project->plugins.end() || replacement == plugins_.end() || source->second.identifier == identity
+        || isInstrumentPlugin(source->second) != replacement->second.isInstrument) return false;
+
+    project::Plugin plugin;
+    plugin.identifier = identity;
+    return applyPluginChainEdit(trackId, id, project::ReplacePluginInChain {
+        juce::Uuid().toString().toStdString(), std::move(plugin) }, expected);
 }
 
 bool DesktopController::openPluginEditor(const project::Id& id, const project::ProjectSnapshot& expected)

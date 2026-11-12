@@ -7,6 +7,7 @@
 #include "project/AudioClipEdit.h"
 #include "project/MidiEdit.h"
 #include "project/RoutingEdit.h"
+#include "project/PluginChainEdit.h"
 #include "engine/AudioRecording.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
@@ -125,6 +126,14 @@ public:
     [[nodiscard]] bool automationRecording() const { return automationTake_ != nullptr; }
     [[nodiscard]] bool automationWriting() const { return automationTake_ && automationTake_->write != nullptr; }
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
+    [[nodiscard]] bool hasTrackInstrument(const project::Id& track, const project::ProjectSnapshot&) const;
+    [[nodiscard]] bool canMovePlugin(const project::Id& track, const project::Id& plugin, project::PluginChainDirection,
+        const project::ProjectSnapshot&) const;
+    [[nodiscard]] std::vector<juce::PluginDescription> pluginReplacements(const project::Id& plugin,
+        const project::ProjectSnapshot&) const;
+    bool movePlugin(const project::Id& track, const project::Id& plugin, project::PluginChainDirection, const project::ProjectSnapshot&);
+    bool removePlugin(const project::Id& track, const project::Id& plugin, const project::ProjectSnapshot&);
+    bool replacePlugin(const project::Id& track, const project::Id& plugin, const std::string& identity, const project::ProjectSnapshot&);
     bool openPluginEditor(const project::Id&, const project::ProjectSnapshot& expected);
     void queuePluginParameter(const tracktion::engine::Edit&, const project::Id&, std::string parameterId, float value,
         std::optional<project::Id> undoGroup);
@@ -189,6 +198,9 @@ private:
     bool flushingPluginParameters_ = false;
     bool pluginParameterUpdateScheduled_ = false;
 
+    [[nodiscard]] bool isInstrumentPlugin(const project::Plugin&) const;
+    bool applyPluginChainEdit(const project::Id& track, const project::Id& plugin, const project::PluginChainEdit&,
+        const project::ProjectSnapshot&);
     void applyPlaybackLoop();
     void applyMetronome();
     MetronomeMode metronome_ = MetronomeMode::off;

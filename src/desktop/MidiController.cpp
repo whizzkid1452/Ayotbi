@@ -101,10 +101,9 @@ void DesktopController::connectInstrument(const project::Id& trackId, const std:
         || description == plugins_.end() || !description->second.isInstrument) {
         changed(juce::String::fromUTF8("MIDI 트랙과 검사된 악기를 선택해주세요.")); return;
     }
-    if (std::any_of(track->second.pluginChain.begin(), track->second.pluginChain.end(), [this, &source](const auto& id) {
-        const auto known = plugins_.find(source.project->plugins.at(id).identifier); return known != plugins_.end() && known->second.isInstrument;
-    })) {
-        changed(juce::String::fromUTF8("이미 악기가 연결되어 있습니다. 먼저 실행 취소하거나 새 MIDI 트랙을 만드세요.")); return;
+    if (hasTrackInstrument(trackId, source)) {
+        changed(juce::String::fromUTF8("이미 악기가 연결되어 있습니다. 믹서의 플러그인 목록에서 교체할 수 있습니다."));
+        return;
     }
     auto updated = track->second;
     const auto id = newId(); updated.pluginChain.insert(updated.pluginChain.begin(), id);
@@ -154,7 +153,7 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
 
     const auto source = snapshot();
     const auto track = source.project->tracks.find(target);
-    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || track->second.pluginChain.empty()) {
+    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || !hasTrackInstrument(target, source)) {
         changed(juce::String::fromUTF8("MIDI 트랙에 악기를 먼저 연결해주세요.")); return;
     }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }

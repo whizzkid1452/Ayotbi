@@ -10,15 +10,27 @@ public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
         setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
-        addAndMakeVisible(editor_);
+        for (auto* button : { &editor_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
+
         editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
+        earlier_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::earlier, source_); };
+        later_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::later, source_); };
+        replace_.onClick = [this] { chooseReplacement(); };
+        remove_.onClick = [this] { controller_.removePlugin(trackId_, id_, source_); };
     }
     void sync(const project::ProjectSnapshot& source, const engine::PluginLatency& latency)
     {
         source_ = source;
-        const auto owner = source.project->tracks.find(latency.trackId);
-        name_ = (owner == source.project->tracks.end() ? juce::String {} : juce::String(owner->second.name) + text(" · ")) + latency.name;
+        trackId_ = latency.trackId;
+        const auto owner = source.project->tracks.find(trackId_);
+        name_ = latency.name;
+        if (owner != source.project->tracks.end()) {
+            const auto& chain = owner->second.pluginChain;
+            const auto slot = std::find(chain.begin(), chain.end(), id_);
+            name_ = juce::String(std::distance(chain.begin(), slot) + 1) + text(" · ") + owner->second.name + text(" · ") + latency.name;
+        }
+
         delay_ = juce::String(latency.samples) + text(" 샘플");
         if (latency.sampleRateHz > 0) delay_ += text(" · ") + juce::String(latency.samples * 1000.0 / latency.sampleRateHz, 3) + " ms";
         else delay_ += text(" · 재생 준비 전 보고값");
@@ -27,23 +39,59 @@ public:
         bypass_.setEnabled(available);
         editor_.setTitle(name_ + text(" 편집기 열기"));
         editor_.setEnabled(available);
+        earlier_.setTitle(name_ + text(" 위로 이동"));
+        later_.setTitle(name_ + text(" 아래로 이동"));
+        replace_.setTitle(name_ + text(" 교체"));
+        remove_.setTitle(name_ + text(" 삭제"));
+        earlier_.setEnabled(available && controller_.canMovePlugin(trackId_, id_, project::PluginChainDirection::earlier, source));
+        later_.setEnabled(available && controller_.canMovePlugin(trackId_, id_, project::PluginChainDirection::later, source));
+        replace_.setEnabled(available && !controller_.pluginReplacements(id_, source).empty());
+        remove_.setEnabled(available);
         repaint();
     }
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(0xff222d38)); g.setColour(juce::Colour(0xffd7e5f2)); g.setFont(juce::FontOptions(14.0f));
-        g.drawFittedText(name_, 222, 10, 370, 42, juce::Justification::centredLeft, 2);
-        g.setColour(juce::Colour(0xff9fb9c7)); g.drawText(delay_, 604, 18, 320, 28, juce::Justification::centredLeft);
+        g.drawFittedText(name_, 175, 10, 258, 42, juce::Justification::centredLeft, 2);
+        g.setColour(juce::Colour(0xff9fb9c7)); g.drawText(delay_, 440, 18, 195, 28, juce::Justification::centredLeft);
     }
     void resized() override
     {
-        bypass_.setBounds(14, 16, 86, 32);
-        editor_.setBounds(112, 16, 94, 32);
+        bypass_.setBounds(14, 16, 66, 32);
+        editor_.setBounds(82, 16, 80, 32);
+        earlier_.setBounds(645, 16, 62, 32);
+        later_.setBounds(714, 16, 62, 32);
+        replace_.setBounds(783, 16, 62, 32);
+        remove_.setBounds(852, 16, 62, 32);
     }
+
 private:
-    DesktopController& controller_; project::Id id_; project::ProjectSnapshot source_;
+    void chooseReplacement()
+    {
+        const auto choices = controller_.pluginReplacements(id_, source_);
+        juce::PopupMenu menu;
+        std::vector<std::string> identities;
+        for (const auto& description : choices) {
+            identities.push_back(plugins::pluginIdentity(description));
+            menu.addItem(static_cast<int>(identities.size()), description.name);
+        }
+        if (identities.empty()) return;
+
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(replace_),
+            [safe = juce::Component::SafePointer<PluginRow>(this), source = source_, track = trackId_,
+                identities = std::move(identities)](int choice) {
+                if (!safe || choice <= 0 || choice > static_cast<int>(identities.size())) return;
+
+                safe->controller_.replacePlugin(track, safe->id_, identities[static_cast<std::size_t>(choice - 1)], source);
+            });
+    }
+
+    DesktopController& controller_;
+    project::Id id_, trackId_;
+    project::ProjectSnapshot source_;
     juce::ToggleButton bypass_;
-    juce::TextButton editor_ { text("편집기") };
+    juce::TextButton editor_ { text("편집기") }, earlier_ { text("위로") }, later_ { text("아래로") };
+    juce::TextButton replace_ { text("교체") }, remove_ { text("삭제") };
     juce::String name_, delay_;
 };
 class PluginPanel final : public juce::Component, private juce::Timer {
@@ -75,10 +123,10 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(0xff17212b)); g.setColour(juce::Colour(0xffdce9f4)); g.setFont(juce::FontOptions(22.0f));
-        g.drawText(text("플러그인 · 우회와 지연"), 24, 12, 600, 36, juce::Justification::centredLeft);
+        g.drawText(text("플러그인 체인"), 24, 12, 600, 36, juce::Justification::centredLeft);
         g.setColour(juce::Colour(0xff99afc4)); g.setFont(juce::FontOptions(12.0f));
         g.drawText(text("우회해도 실시간 경로 지연 유지 · 입력 중 지연 변경 시 중단 · 직접 듣기는 앱 모니터링 끄기"), 24, 120, 952, 24, juce::Justification::centredLeft);
-        g.drawText(text("보고값은 물리적인 왕복 지연 측정이 아닙니다. 효과를 연결하거나 우회할 때 Undo로 복원할 수 있습니다."), 24, 592, 952, 24, juce::Justification::centredLeft);
+        g.drawText(text("위에서 아래로 처리합니다. 삭제·교체 시 해당 플러그인의 오토메이션도 제거하며 Undo로 함께 복원합니다."), 24, 592, 952, 24, juce::Justification::centredLeft);
     }
     void resized() override
     {

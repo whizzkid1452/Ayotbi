@@ -65,6 +65,13 @@ struct ProjectSnapshot {
     Revision revision = 0;
 };
 
+struct EditPreview {
+    ProjectSnapshot source;
+    std::shared_ptr<const Project> candidate;
+    std::vector<std::string> changedPaths;
+};
+
+using EditPreviewResult = std::variant<EditPreview, ValidationIssues>;
 using SnapshotValidator = std::function<ValidationIssues(const ProjectSnapshot&)>;
 
 // Single control-thread owner. Never call from an audio callback.
@@ -73,6 +80,8 @@ class Editor {
 public:
     explicit Editor(Project, Id generation, std::size_t undoLimit = 128, std::size_t requestLimit = 4096);
     [[nodiscard]] ProjectSnapshot snapshot() const;
+    // Checks a candidate against the current model without preparing a runtime or recording the request.
+    [[nodiscard]] EditPreviewResult preview(const EditRequest&) const;
     [[nodiscard]] EditResult execute(const EditRequest&, const SnapshotValidator& prepare = {});
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
@@ -85,6 +94,8 @@ public:
     [[nodiscard]] Editor checkpointed(Id newGeneration) const;
 
 private:
+    [[nodiscard]] EditPreviewResult evaluate(const EditRequest&) const;
+
     struct CachedRequest { std::string fingerprint; EditResult result; };
     Id generation_;
     Revision revision_ = 0;

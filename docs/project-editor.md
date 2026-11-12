@@ -28,6 +28,19 @@ auto result = editor.execute(request);
 
 `execute(request, prepare)`의 선택적 `SnapshotValidator`는 실제로 바뀐 후보와 새 revision을 최종 반영 전에 받는다. [프로젝트 세션](project-session.md)은 여기서 실행 엔진을 준비한다. 오류를 반환하면 모델·revision·Undo를 변경하지 않으며 그 실패도 요청 원장에 기록한다. 이미 처리한 요청이나 변경 없는 요청은 준비 콜백을 다시 호출하지 않는다. 콜백은 편집 API에 재진입하지 않아야 하며 세션이 이 진입을 제어한다.
 
+## 편집 미리보기
+
+화면과 편집 어댑터는 `ProjectSession`의 같은 편집 요청을 사용한다. 현재 모델은 `session.editor().snapshot()`으로 읽는다. 편집 요청의 대상은 이름이나 화면 순서 대신 모델의 ID로 지정한다.
+
+| 동작 | 입력 | 결과 |
+| --- | --- | --- |
+| `preview(request)` | 기준 generation·revision과 `Apply`, `Undo` 또는 `Redo` | 기준 스냅샷, 예상 모델, 변경 경로 또는 검증 오류 |
+| `execute(request)` | 미리보기에서 검증한 동일 요청 | 실행 엔진 준비 후 확정한 revision·변경 경로 또는 오류 |
+
+`Editor::preview`는 실제 실행과 같은 후보 계산을 사용한다. 요청 원장이나 Undo를 변경하지 않고 엔진을 준비하지 않는다. 원장 용량과 실행 엔진 준비는 적용할 때 확인한다. 예를 들어 모델에 없는 클립은 미리보기에서 거절하지만, 모델이 참조하는 WAV의 실제 읽기 실패는 실행 준비에서 반환한다.
+
+미리보기 후 편집이 발생하면 이전 요청의 revision을 최신 값으로 덮어쓰지 않는다. 새 스냅샷의 ID와 현재 값을 읽고 명령을 다시 계산한다. 적용에 성공한 요청을 재전송할 때는 같은 ID와 본문을 유지한다.
+
 ## revision과 요청 재시도
 
 실제 변경에 성공할 때마다 revision이 1 증가한다. Undo·Redo도 새 revision을 만든다. 내용이 바뀌지 않는 요청은 성공하되 revision·Undo·Redo를 유지한다.

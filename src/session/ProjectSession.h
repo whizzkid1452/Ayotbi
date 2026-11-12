@@ -29,6 +29,7 @@ using RuntimeFactory = std::function<storage::StoreResult<std::unique_ptr<Projec
 class ProjectSession {
 public:
     ProjectSession(project::Project, project::Id generation, RuntimeFactory);
+    [[nodiscard]] project::EditPreviewResult preview(const project::EditRequest&) const;
     [[nodiscard]] project::EditResult execute(const project::EditRequest&);
     [[nodiscard]] storage::StoreResult<std::monostate> open(project::Project, project::Id generation);
     [[nodiscard]] storage::StoreResult<std::monostate> checkpoint(const project::ProjectSnapshot& persisted, project::Id newGeneration);

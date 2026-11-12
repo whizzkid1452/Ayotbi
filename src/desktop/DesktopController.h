@@ -166,6 +166,8 @@ public:
     [[nodiscard]] bool midiInputActive() const { return midiRecorder_->active(); }
     void sendKeyboardNote(int pitch, float velocity, bool on);
     void startMidiInput(const juce::String& input, const project::Id& target, bool record);
+    void importMidiFile(const juce::File&);
+    void exportMidiFile(const juce::File&, int format);
     void exportMidiBackups(const juce::File& folder);
     [[nodiscard]] bool hasPendingMidiBackup() const { return !midiBackups_.empty(); }
     void saveRecovery();

@@ -108,7 +108,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
         src/desktop/DesktopController.cpp
         src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
-        src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp
+        src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp

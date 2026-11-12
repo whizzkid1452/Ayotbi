@@ -17,7 +17,7 @@ Go 1.25와 PostgreSQL 14 이상, 등록한 OIDC 클라이언트가 필요하다.
 | `AYOTBI_PROJECT_TOOL` | 서버에 설치한 헤드리스 `ayotbi-project` 절대 경로 |
 | `AYOTBI_ALLOW_LOOPBACK_HTTP` | 격리 테스트에서만 `1` 사용. HTTP 호스트를 `127.0.0.1`로 제한 |
 
-OIDC 클라이언트의 콜백 주소는 `AYOTBI_ORIGIN`에 `/v1/auth/callback`을 붙인다. 환경 변수를 주입한 뒤 `services/collaboration`에서 `go run ./cmd/ayotbi-collaboration`을 실행한다. 시작 시 임베드한 마이그레이션을 적용한다. `GET /healthz`는 PostgreSQL 연결을 검사한다.
+OIDC 클라이언트의 콜백 주소는 `AYOTBI_ORIGIN`에 `/v1/auth/callback`을 붙인다. 서버 소스는 [Samtdi 저장소](https://github.com/whizzkid1452/Samtdi)에서 관리한다. `ops/samtdi-server.rev`에 기록된 커밋을 체크아웃한 뒤 환경 변수를 주입하고, Samtdi의 `services/collaboration`에서 `go run ./cmd/ayotbi-collaboration`을 실행한다. 시작 시 임베드한 마이그레이션을 적용한다. `GET /healthz`는 PostgreSQL 연결을 검사한다.
 
 ## 계정과 권한
 

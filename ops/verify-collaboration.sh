@@ -20,8 +20,17 @@ for executable in "$AYOTBI_TEST_PROJECT_TOOL" "$AYOTBI_TEST_VERSION_TOOL" "$AYOT
     fi
 done
 
-command -v git >/dev/null
-command -v git-lfs >/dev/null
-cd "$root/services/collaboration"
-GOTOOLCHAIN=local go test -race -v ./...
-GOTOOLCHAIN=local go vet ./...
+pin="$(cat "$root/ops/samtdi-server.rev")"
+server="${SAMTDI_SERVER_DIR:-$root/build/samtdi/$pin}"
+if [[ ! -d "$server/.git" ]]; then
+    mkdir -p "$(dirname "$server")"
+    git clone --no-checkout https://github.com/whizzkid1452/Samtdi.git "$server"
+    git -C "$server" fetch --depth 1 origin "$pin"
+    git -C "$server" checkout --detach "$pin"
+fi
+if [[ "$(git -C "$server" rev-parse HEAD)" != "$pin" || -n "$(git -C "$server" status --porcelain)" ]]; then
+    printf '검증에는 변경 없는 Samtdi 커밋 %s가 필요합니다.\n' "$pin" >&2
+    exit 1
+fi
+
+exec "$server/ops/verify-collaboration.sh"

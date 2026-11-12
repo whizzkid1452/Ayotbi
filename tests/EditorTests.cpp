@@ -1,4 +1,5 @@
 #include "project/Editor.h"
+#include "project/PluginChainEdit.h"
 
 #include <algorithm>
 #include <iostream>
@@ -31,6 +32,62 @@ Apply createTrack()
     return { { Put<Track> { "audio", Track { "보컬" } }, SetTrackOrder { { "audio" } },
                Put<Route> { "output", Route { "audio" } } } };
 }
+void testPluginChainEdit()
+{
+    auto source = emptyProject();
+    source.trackOrder = { "audio" };
+    Track track { "보컬" };
+    track.pluginChain = { "compressor", "delay" };
+    source.tracks.emplace("audio", track);
+    source.routes.emplace("output", Route { "audio" });
+
+    Plugin compressor;
+    compressor.identifier = "VST3:compressor";
+    compressor.parameters.emplace("threshold", 0.5);
+    Plugin delay;
+    delay.identifier = "VST3:delay";
+    source.plugins.emplace("compressor", compressor);
+    source.plugins.emplace("delay", delay);
+    source.automation.emplace("threshold-curve", AutomationLane {
+        AutomationTarget::pluginParameter, "compressor", "threshold", { { "point", AutomationPoint { { 0 }, 0.4 } } } });
+    source.automation.emplace("volume-curve", AutomationLane { AutomationTarget::trackGain, "audio" });
+
+    Editor editor(source, "activation-a");
+    const auto submit = [&](const Id& requestId, const Id& plugin, const PluginChainEdit& operation) {
+        const auto current = editor.snapshot();
+        auto planned = planPluginChainEdit(*current.project, "audio", plugin, operation);
+        require(std::holds_alternative<Apply>(planned), "Plugin chain edit should plan");
+        require(editor.execute(request(requestId, current.revision, std::get<Apply>(std::move(planned)))).accepted,
+            "Plugin chain edit should commit atomically");
+    };
+    const auto rejected = planPluginChainEdit(source, "audio", "compressor", MovePluginInChain { PluginChainDirection::earlier });
+    require(std::holds_alternative<ValidationIssues>(rejected), "An out-of-range move should fail");
+    submit("move-effect", "delay", MovePluginInChain { PluginChainDirection::earlier });
+    const auto moved = editor.snapshot();
+    require(moved.project->tracks.at("audio").pluginChain == std::vector<Id> { "delay", "compressor" }
+        && moved.project->automation == source.automation, "Moving a plug-in changed its automation");
+
+    Plugin reverb;
+    reverb.identifier = "VST3:reverb";
+    submit("replace-effect", "compressor", ReplacePluginInChain { "reverb", reverb });
+    const auto replaced = editor.snapshot();
+    require(replaced.project->tracks.at("audio").pluginChain == std::vector<Id> { "delay", "reverb" }
+        && !replaced.project->plugins.contains("compressor") && replaced.project->plugins.at("reverb") == reverb,
+        "Replacement did not preserve the selected chain slot");
+    require(!replaced.project->automation.contains("threshold-curve") && replaced.project->automation.contains("volume-curve"),
+        "Replacement must remove only automation of the retired plug-in");
+    require(editor.execute(request("undo-replace", replaced.revision, Undo {})).accepted
+        && *editor.snapshot().project == *moved.project, "One Undo should restore replaced plug-in and its automation");
+
+    submit("remove-effect", "compressor", RemovePluginFromChain {});
+    const auto removed = editor.snapshot();
+    require(removed.project->tracks.at("audio").pluginChain == std::vector<Id> { "delay" }
+        && !removed.project->plugins.contains("compressor") && !removed.project->automation.contains("threshold-curve"),
+        "Removal left stale references");
+    require(editor.execute(request("undo-remove", removed.revision, Undo {})).accepted
+        && *editor.snapshot().project == *moved.project, "One Undo should restore removed plug-in and its automation");
+}
+
 void testAtomicHistory()
 {
     Editor editor(emptyProject(), "activation-a");
@@ -231,7 +288,7 @@ void testLimitsAndGenerations()
 int main()
 {
     try {
-        testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations(); testUndoGroups();
+        testPluginChainEdit(); testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations(); testUndoGroups();
         std::cout << checks << " editor checks passed\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "Editor test failed after " << checks << " checks: " << e.what() << '\n'; return 1;

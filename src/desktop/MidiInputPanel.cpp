@@ -89,7 +89,7 @@ private:
         for (const auto& id : source.project->trackOrder) {
             const auto& track = source.project->tracks.at(id);
             if (track.kind != project::TrackKind::midi) continue;
-            targets_.push_back(id); target_.addItem(juce::String(track.name) + (track.pluginChain.empty() ? juce::String::fromUTF8(" · 악기 없음") : juce::String::fromUTF8(" · 악기 연결됨")), static_cast<int>(targets_.size()));
+            targets_.push_back(id); target_.addItem(juce::String(track.name) + (controller_.hasTrackInstrument(id, source) ? juce::String::fromUTF8(" · 악기 연결됨") : juce::String::fromUTF8(" · 악기 없음")), static_cast<int>(targets_.size()));
             if (id == previous) target_.setSelectedId(static_cast<int>(targets_.size()), juce::dontSendNotification);
         }
         if (last || target_.getSelectedId() == 0) target_.setSelectedId(targets_.empty() ? 0 : (last ? static_cast<int>(targets_.size()) : 1), juce::dontSendNotification);

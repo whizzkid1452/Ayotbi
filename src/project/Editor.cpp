@@ -20,6 +20,22 @@ bool validRequestId(const Id& id)
     });
 }
 
+std::optional<ValidationIssue> validateRequest(const EditRequest& request, const Id& generation)
+{
+    if (!validRequestId(request.requestId))
+        return ValidationIssue { "request", "invalid_request_id", "Request ID must contain 1-128 ASCII ID characters" };
+    if (request.generation != generation)
+        return ValidationIssue { "request", "wrong_generation", "Request belongs to a different project activation" };
+    if (request.commandVersion != 1)
+        return ValidationIssue { "request", "unsupported_command_version", "Only command version 1 is supported" };
+    if (request.undoGroup && (!validRequestId(*request.undoGroup) || !std::holds_alternative<Apply>(request.action)))
+        return ValidationIssue { "request", "invalid_undo_group", "Undo groups require a valid ID and an Apply action" };
+    if (const auto* apply = std::get_if<Apply>(&request.action); apply && apply->commands.size() > 4096)
+        return ValidationIssue { "request", "too_many_commands", "A transaction may contain at most 4096 commands" };
+
+    return std::nullopt;
+}
+
 // Encode floating bits before dumping: NaN, infinity and negative zero must not
 // collapse to null or each other when comparing repeated request payloads.
 void encodeFloatBits(Json& value)
@@ -178,18 +194,64 @@ Editor Editor::checkpointed(Id newGeneration) const
     return result;
 }
 
+EditPreviewResult Editor::evaluate(const EditRequest& request) const
+{
+    if (request.baseRevision != revision_)
+        return ValidationIssues { { "request", "stale_revision", "Request base revision differs from the active revision" } };
+
+    auto source = snapshot();
+    auto target = source.project;
+    if (const auto* apply = std::get_if<Apply>(&request.action)) {
+        Project candidate = *target;
+        for (std::size_t i = 0; i < apply->commands.size(); ++i) {
+            auto issue = std::visit([&](const auto& command) { return applyCommand(candidate, command); }, apply->commands[i]);
+            if (issue) {
+                issue->path = "commands/" + std::to_string(i) + "/" + issue->path;
+                return ValidationIssues { std::move(*issue) };
+            }
+        }
+
+        auto serialised = writeProjectJson(candidate);
+        if (auto* errors = std::get_if<ValidationIssues>(&serialised)) return std::move(*errors);
+        if (candidate != *target) target = std::make_shared<const Project>(std::move(candidate));
+    } else if (std::holds_alternative<Undo>(request.action)) {
+        if (!canUndo())
+            return ValidationIssues { { "request", "nothing_to_undo", "Undo history is empty" } };
+        target = history_[cursor_ - 1];
+    } else {
+        if (!canRedo())
+            return ValidationIssues { { "request", "nothing_to_redo", "Redo history is empty" } };
+        target = history_[cursor_ + 1];
+    }
+
+    auto changes = changedPaths(*source.project, *target);
+    if (!changes.empty() && revision_ == std::numeric_limits<Revision>::max())
+        return ValidationIssues { { "request", "revision_exhausted", "Activate a new generation before continuing" } };
+    return EditPreview { std::move(source), std::move(target), std::move(changes) };
+}
+
+EditPreviewResult Editor::preview(const EditRequest& request) const
+{
+    if (auto issue = validateRequest(request, generation_)) return ValidationIssues { std::move(*issue) };
+
+    try {
+        const auto identity = fingerprint(request);
+        if (const auto cached = requests_.find(request.requestId); cached != requests_.end() && cached->second.fingerprint != identity)
+            return ValidationIssues { { "request", "request_id_conflict", "Request ID was used for different content" } };
+    } catch (const Json::exception&) {
+        return ValidationIssues { { "request", "invalid_payload", "Request contains invalid UTF-8 or JSON values" } };
+    }
+
+    return evaluate(request);
+}
+
 EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& prepare)
 {
     const auto reject = [&](std::string code, std::string message) {
         return EditResult { false, revision_, {}, { { "request", std::move(code), std::move(message) } } };
     };
-    if (!validRequestId(request.requestId)) return reject("invalid_request_id", "Request ID must contain 1-128 ASCII ID characters");
-    if (request.generation != generation_) return reject("wrong_generation", "Request belongs to a different project activation");
-    if (request.commandVersion != 1) return reject("unsupported_command_version", "Only command version 1 is supported");
-    if (request.undoGroup && (!validRequestId(*request.undoGroup) || !std::holds_alternative<Apply>(request.action)))
-        return reject("invalid_undo_group", "Undo groups require a valid ID and an Apply action");
-    if (const auto* apply = std::get_if<Apply>(&request.action); apply && apply->commands.size() > 4096)
-        return reject("too_many_commands", "A transaction may contain at most 4096 commands");
+    if (auto issue = validateRequest(request, generation_)) return { false, revision_, {}, { std::move(*issue) } };
+
     std::string identity;
     try { identity = fingerprint(request); }
     catch (const Json::exception&) { return reject("invalid_payload", "Request contains invalid UTF-8 or JSON values"); }
@@ -200,65 +262,46 @@ EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& 
     if (requests_.size() >= requestLimit_)
         return reject("request_capacity", "Request ledger is full; persist and activate a new generation before continuing");
 
-    EditResult result;
+    auto evaluated = evaluate(request);
+    if (auto* errors = std::get_if<ValidationIssues>(&evaluated)) {
+        EditResult result { false, revision_, {}, std::move(*errors) };
+        requests_.emplace(request.requestId, CachedRequest { std::move(identity), result });
+        return result;
+    }
+
+    auto preview = std::get<EditPreview>(std::move(evaluated));
+    if (preview.changedPaths.empty()) {
+        EditResult result { true, revision_, {}, {} };
+        requests_.emplace(request.requestId, CachedRequest { std::move(identity), result });
+        return result;
+    }
+
     auto nextHistory = history_;
     auto nextCursor = cursor_;
-    auto nextUndoGroup = undoGroup_;
-    auto target = history_[cursor_];
-    if (request.baseRevision != revision_) {
-        result = reject("stale_revision", "Request base revision differs from the active revision");
-    } else if (const auto* apply = std::get_if<Apply>(&request.action)) {
-        Project candidate = *target;
-        for (std::size_t i = 0; i < apply->commands.size(); ++i) {
-            auto issue = std::visit([&](const auto& command) { return applyCommand(candidate, command); }, apply->commands[i]);
-            if (issue) {
-                issue->path = "commands/" + std::to_string(i) + "/" + issue->path;
-                result.errors.push_back(std::move(*issue));
-                break;
-            }
-        }
-        if (result.errors.empty()) {
-            auto serialised = writeProjectJson(candidate);
-            if (auto* errors = std::get_if<ValidationIssues>(&serialised)) result.errors = std::move(*errors);
-        }
-        if (result.errors.empty()) {
-            result.accepted = true;
-            if (candidate != *target) target = std::make_shared<const Project>(std::move(candidate));
-        }
+    std::optional<Id> nextUndoGroup;
+    if (std::holds_alternative<Apply>(request.action)) {
+        const bool join = request.undoGroup && request.undoGroup == undoGroup_ && cursor_ > 0 && cursor_ + 1 == history_.size();
+        nextHistory.erase(nextHistory.begin() + static_cast<std::ptrdiff_t>(cursor_ + 1), nextHistory.end());
+        if (join) nextHistory.back() = std::move(preview.candidate);
+        else nextHistory.push_back(std::move(preview.candidate));
+        if (nextHistory.size() > undoLimit_ + 1) nextHistory.erase(nextHistory.begin());
+        nextCursor = nextHistory.size() - 1;
+        nextUndoGroup = request.undoGroup;
     } else if (std::holds_alternative<Undo>(request.action)) {
-        if (!canUndo()) result = reject("nothing_to_undo", "Undo history is empty");
-        else { target = history_[--nextCursor]; result.accepted = true; }
+        --nextCursor;
     } else {
-        if (!canRedo()) result = reject("nothing_to_redo", "Redo history is empty");
-        else { target = history_[++nextCursor]; result.accepted = true; }
+        ++nextCursor;
     }
-    result.revision = revision_;
-    if (result.accepted) {
-        result.changedPaths = changedPaths(*history_[cursor_], *target);
-        if (!result.changedPaths.empty()) {
-            if (revision_ == std::numeric_limits<Revision>::max()) {
-                result = reject("revision_exhausted", "Activate a new generation before continuing");
-            } else {
-                result.revision = revision_ + 1;
-                if (std::holds_alternative<Apply>(request.action)) {
-                    const bool join = request.undoGroup && request.undoGroup == undoGroup_ && cursor_ > 0 && cursor_ + 1 == history_.size();
-                    nextHistory.erase(nextHistory.begin() + static_cast<std::ptrdiff_t>(cursor_ + 1), nextHistory.end());
-                    if (join) nextHistory.back() = std::move(target);
-                    else nextHistory.push_back(std::move(target));
-                    if (nextHistory.size() > undoLimit_ + 1) nextHistory.erase(nextHistory.begin());
-                    nextCursor = nextHistory.size() - 1;
-                    nextUndoGroup = request.undoGroup;
-                } else nextUndoGroup.reset();
-            }
-        }
-    }
-    if (result.accepted && !result.changedPaths.empty() && prepare) {
+
+    EditResult result { true, revision_ + 1, std::move(preview.changedPaths), {} };
+    if (prepare) {
         auto issues = prepare({ nextHistory[nextCursor], generation_, result.revision });
         if (!issues.empty()) result = { false, revision_, {}, std::move(issues) };
     }
+
     // Allocate the result ledger before committing state. No throwing work follows.
     requests_.emplace(request.requestId, CachedRequest { std::move(identity), result });
-    if (result.accepted && !result.changedPaths.empty()) {
+    if (result.accepted) {
         history_.swap(nextHistory);
         cursor_ = nextCursor;
         revision_ = result.revision;

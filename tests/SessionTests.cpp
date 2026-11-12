@@ -122,6 +122,58 @@ void testAtomicRuntimeAndHistory()
     require(std::holds_alternative<storage::StoreError>(song.open(other, "activation-b")), "Activation IDs are not reused");
 }
 
+void testPreview()
+{
+    int preparations = 0;
+    session::ProjectSession song(fixture(), "preview", [&](const project::ProjectSnapshot& snapshot)
+        -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
+        ++preparations;
+        return std::unique_ptr<session::ProjectRuntime>(std::make_unique<Runtime>(snapshot));
+    });
+
+    const auto source = song.editor().snapshot();
+    const auto rename = edit("preview-rename", source.generation, source.revision,
+        project::Apply { { project::SetSettings { "미리보기" } } });
+    const auto planned = song.preview(rename);
+    const auto* preview = std::get_if<project::EditPreview>(&planned);
+    require(preview && preview->source.project == source.project && preview->source.revision == source.revision
+        && preview->candidate->name == "미리보기" && preview->changedPaths == std::vector<std::string> { "name" },
+        "Preview describes the candidate and its original snapshot");
+    require(song.editor().snapshot().project == source.project && song.editor().requestCount() == 0
+        && !song.editor().canUndo() && preparations == 1,
+        "Preview does not mutate the project, consume a request ID, or prepare the engine");
+
+    const auto invalid = edit("preview-invalid", source.generation, source.revision,
+        project::Apply { { project::SetSettings { "반영하면 안 되는 곡" }, project::Erase<project::Track> { "missing" } } });
+    const auto errors = song.preview(invalid);
+    const auto* issues = std::get_if<project::ValidationIssues>(&errors);
+    require(issues && issues->front().path == "commands/1/missing" && song.editor().requestCount() == 0,
+        "Invalid preview reports the failed command without recording the request");
+    require(song.execute(invalid).errors == *issues && preparations == 1,
+        "Preview and execution validate the same candidate");
+
+    const auto applied = song.execute(rename);
+    require(applied.accepted && applied.changedPaths == preview->changedPaths
+        && *song.editor().snapshot().project == *preview->candidate && preparations == 2,
+        "Applying the previewed request commits the predicted model");
+    require(song.execute(rename) == applied && preparations == 2, "Retry does not execute the previewed change again");
+
+    auto stale = rename;
+    stale.requestId = "stale-preview";
+    const auto staleResult = song.preview(stale);
+    const auto* staleIssues = std::get_if<project::ValidationIssues>(&staleResult);
+    require(staleIssues && staleIssues->front().code == "stale_revision", "Preview rejects an outdated base");
+    require(song.execute(stale).errors == *staleIssues && preparations == 2, "Apply also rejects the outdated base");
+
+    const auto undo = edit("preview-undo", source.generation, applied.revision, project::Undo {});
+    const auto undoPreview = song.preview(undo);
+    const auto* undoCandidate = std::get_if<project::EditPreview>(&undoPreview);
+    require(undoCandidate && undoCandidate->candidate == source.project && song.editor().canUndo()
+        && preparations == 2, "Undo preview exposes history without moving its cursor");
+    require(song.execute(undo).accepted && song.editor().snapshot().project == source.project,
+        "Undo restores the snapshot shown in its preview");
+}
+
 void testPreparedUpdates()
 {
     int preparations = 0;
@@ -202,6 +254,7 @@ int main()
         testAtomicRuntimeAndHistory();
         testReentrantPreparation();
         testPreparedUpdates();
+        testPreview();
         testCheckpoint();
         std::cout << checks << " session checks passed\n";
         return 0;

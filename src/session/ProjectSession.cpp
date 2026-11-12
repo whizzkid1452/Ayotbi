@@ -42,6 +42,11 @@ ProjectSession::ProjectSession(project::Project project, project::Id generation,
 const project::Editor& ProjectSession::editor() const { return *editor_; }
 ProjectRuntime& ProjectSession::runtime() { return *runtime_; }
 
+project::EditPreviewResult ProjectSession::preview(const project::EditRequest& request) const
+{
+    return editor_->preview(request);
+}
+
 project::EditResult ProjectSession::execute(const project::EditRequest& request)
 {
     if (preparing_) return { false, editor_->snapshot().revision, {}, { { "session", "session_busy", "An engine transition is already being prepared" } } };

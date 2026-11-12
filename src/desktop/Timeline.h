@@ -37,6 +37,10 @@ private:
     void duplicateSelected();
     void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&);
     void showEditMenu(juce::Point<int> screenPosition);
+    void refreshTrackMenus(const project::Project&);
+    void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
+    void showRenameTrack(const project::Id&, const project::ProjectSnapshot&);
+    std::map<project::Id, std::unique_ptr<juce::TextButton>> trackMenus_;
     juce::AudioThumbnail& thumbnail(const std::string& hash);
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::Id& trackId,
         double startSeconds, double lengthSeconds) const;

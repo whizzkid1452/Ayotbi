@@ -43,6 +43,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     }
 
     selectClips(std::move(valid), primary_);
+    refreshTrackMenus(project);
 
     double duration = 16;
     if (const auto loop = controller_.playbackLoop())
@@ -60,6 +61,69 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * pixelsPerSecond_)),
         std::max(minimumHeight, rulerHeight + static_cast<int>(project.trackOrder.size()) * trackHeight));
     repaint();
+}
+
+void Timeline::refreshTrackMenus(const project::Project& project)
+{
+    std::erase_if(trackMenus_, [&](const auto& entry) { return !project.tracks.contains(entry.first); });
+    for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
+        const auto& id = project.trackOrder[index];
+        auto& button = trackMenus_[id];
+        if (!button) {
+            button = std::make_unique<juce::TextButton>(juce::String::fromUTF8("…"));
+            auto* menu = button.get();
+            menu->onClick = [this, id, menu] { showTrackMenu(id, menu->getScreenBounds()); };
+            addAndMakeVisible(*menu);
+        }
+
+        const auto title = juce::String(project.tracks.at(id).name) + juce::String::fromUTF8(" 트랙 메뉴");
+        button->setTitle(title);
+        button->setTooltip(title);
+        button->setBounds(headerWidth - 36, rulerHeight + static_cast<int>(index) * trackHeight + 22, 24, 24);
+    }
+}
+
+void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
+{
+    const auto source = controller_.snapshot();
+    const auto& order = source.project->trackOrder;
+    const auto found = std::find(order.begin(), order.end(), id);
+    if (found == order.end() || controller_.inputActive() || controller_.editingLocked()) return;
+
+    const auto position = static_cast<std::size_t>(std::distance(order.begin(), found));
+    juce::PopupMenu menu;
+    menu.addItem(1, juce::String::fromUTF8("이름 바꾸기"));
+    menu.addItem(2, juce::String::fromUTF8("위로 이동"), position > 0);
+    menu.addItem(3, juce::String::fromUTF8("아래로 이동"), position + 1 < order.size());
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor).withParentComponent(this),
+        [safe = juce::Component::SafePointer<Timeline>(this), source, id, position](int choice) {
+            if (!safe) return;
+
+            if (choice == 1) safe->showRenameTrack(id, source);
+            if (choice == 2) safe->controller_.moveTrack(id, position - 1, source);
+            if (choice == 3) safe->controller_.moveTrack(id, position + 1, source);
+        });
+}
+
+void Timeline::showRenameTrack(const project::Id& id, const project::ProjectSnapshot& source)
+{
+    const auto track = source.project->tracks.find(id);
+    if (track == source.project->tracks.end()) return;
+
+    auto dialog = std::make_shared<juce::AlertWindow>(juce::String::fromUTF8("트랙 이름 바꾸기"), juce::String {},
+        juce::MessageBoxIconType::NoIcon, this);
+    dialog->addTextEditor("track-name", juce::String(track->second.name), juce::String::fromUTF8("트랙 이름"));
+    dialog->addButton(juce::String::fromUTF8("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<Timeline>(this), dialog, id, source](int choice) {
+            if (safe && choice == 1)
+                safe->controller_.renameTrack(id, dialog->getTextEditorContents("track-name"), source);
+        }));
+    if (auto* field = dialog->getTextEditor("track-name")) {
+        field->grabKeyboardFocus();
+        field->selectAll();
+    }
 }
 
 void Timeline::setZoom(double pixelsPerSecond) { pixelsPerSecond_ = juce::jlimit(24.0, 240.0, pixelsPerSecond); }
@@ -294,7 +358,7 @@ void Timeline::paint(juce::Graphics& g)
         g.setColour(grid); g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));
         g.setColour(colour); g.fillRoundedRectangle(12.0f, static_cast<float>(y + 22), 3.0f, 56.0f, 1.5f);
         g.setColour(text); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        g.drawFittedText(juce::String(track.name), 25, y + 23, headerWidth - 40, 22, juce::Justification::centredLeft, 1);
+        g.drawFittedText(juce::String(track.name), 25, y + 23, headerWidth - 69, 22, juce::Justification::centredLeft, 1);
         g.setFont(juce::FontOptions(11.0f)); g.setColour(juce::Colour(0xff8797a9));
         juce::String kind = "AUDIO";
         if (track.kind == project::TrackKind::midi) kind = "MIDI";
@@ -381,6 +445,14 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     if (isShowing()) grabKeyboardFocus();
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
+    if (popup && event.x < headerWidth && event.y >= rulerHeight) {
+        const auto row = static_cast<std::size_t>((event.y - rulerHeight) / trackHeight);
+        if (row < project.trackOrder.size()) {
+            const auto screen = event.getScreenPosition();
+            showTrackMenu(project.trackOrder[row], { screen.x, screen.y, 1, 1 });
+            return;
+        }
+    }
     if (event.y < rulerHeight) {
         if (!popup && event.mods.isShiftDown() && event.x >= headerWidth) {
             const auto step = controller_.snapStep();

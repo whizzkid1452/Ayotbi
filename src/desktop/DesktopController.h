@@ -149,6 +149,8 @@ public:
     [[nodiscard]] bool inputActive() const;
     [[nodiscard]] bool recording() const;
     void addAudioTrack();
+    bool renameTrack(const project::Id&, juce::String name, const project::ProjectSnapshot& expected);
+    bool moveTrack(const project::Id&, std::size_t destination, const project::ProjectSnapshot& expected);
     void startInput(engine::AudioDeviceConfiguration, project::Id target, bool record, bool monitor);
     void stopInput();
     void addMidiTrack();

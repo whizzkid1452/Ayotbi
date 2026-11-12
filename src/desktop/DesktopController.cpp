@@ -508,6 +508,41 @@ std::vector<AudioDeviceChoices> DesktopController::audioDeviceChoices() const
     return choices;
 }
 
+bool DesktopController::renameTrack(const model::Id& id, juce::String name, const model::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    const auto found = current.project->tracks.find(id);
+    if (current.generation != expected.generation || current.revision != expected.revision || found == current.project->tracks.end()) {
+        changed(juce::String::fromUTF8("프로젝트가 바뀌었습니다. 트랙을 다시 선택해주세요."));
+        return false;
+    }
+    name = name.trim();
+    if (name.isEmpty()) {
+        changed(juce::String::fromUTF8("트랙 이름을 입력해주세요."));
+        return false;
+    }
+
+    auto track = found->second;
+    track.name = name.toStdString();
+    return execute(model::Apply { { model::Put<model::Track> { id, std::move(track), model::PutMode::replace } } });
+}
+
+bool DesktopController::moveTrack(const model::Id& id, std::size_t destination, const model::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    auto order = current.project->trackOrder;
+    const auto found = std::find(order.begin(), order.end(), id);
+    if (current.generation != expected.generation || current.revision != expected.revision
+        || found == order.end() || destination >= order.size()) {
+        changed(juce::String::fromUTF8("트랙 위치를 확인하고 다시 시도해주세요."));
+        return false;
+    }
+
+    order.erase(found);
+    order.insert(order.begin() + static_cast<std::ptrdiff_t>(destination), id);
+    return execute(model::Apply { { model::SetTrackOrder { std::move(order) } } });
+}
+
 void DesktopController::addAudioTrack()
 {
     const auto current = snapshot();

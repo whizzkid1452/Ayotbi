@@ -184,15 +184,31 @@ void from_json(const Json& j, Note& v)
     v.pitch = smallInteger(j, "pitch"); v.velocity = smallInteger(j, "velocity");
 }
 
+void to_json(Json& j, const MidiControl& v)
+{
+    j = { { "positionTicks", v.position.value }, { "controller", v.controller },
+        { "value", v.value }, { "order", v.order } };
+}
+
+void from_json(const Json& j, MidiControl& v)
+{
+    fields(j, { "positionTicks", "controller", "value", "order" });
+    v = { { integer(j, "positionTicks") }, smallInteger(j, "controller"),
+        smallInteger(j, "value"), smallInteger(j, "order") };
+}
+
 void to_json(Json& j, const Pattern& v)
 {
     j = { { "lengthTicks", v.length.value }, { "notes", v.notes } };
+    if (!v.controls.empty()) j["controls"] = v.controls;
 }
 
 void from_json(const Json& j, Pattern& v)
 {
-    fields(j, { "lengthTicks", "notes" });
-    v.length = { integer(j, "lengthTicks") }; v.notes = objectMap<Note>(j, "notes");
+    fields(j, { "lengthTicks", "notes" }, { "controls" });
+    v.length = { integer(j, "lengthTicks") };
+    v.notes = objectMap<Note>(j, "notes");
+    v.controls = j.contains("controls") ? objectMap<MidiControl>(j, "controls") : std::map<Id, MidiControl> {};
 }
 
 void to_json(Json& j, const MidiClip& v)
@@ -333,8 +349,9 @@ ProjectReadResult readProjectJson(std::string_view input)
 {
     try {
         const auto root = detail::parseCheckedJson(input);
-        if (smallInteger(root, "schemaVersion") != 1)
-            return ValidationIssues { { "schemaVersion", "unsupported_schema", "Only schema version 1 is supported" } };
+        const auto version = smallInteger(root, "schemaVersion");
+        if (version < 1 || version > latestProjectSchema)
+            return ValidationIssues { { "schemaVersion", "unsupported_schema", "Project schema version is unsupported" } };
         auto project = root.get<Project>();
         auto issues = validateProject(project);
         if (!issues.empty()) return issues;

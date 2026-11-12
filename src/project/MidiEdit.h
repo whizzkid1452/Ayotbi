@@ -11,8 +11,11 @@ struct AddMidiNote { Id clipId, noteId; Note note; };
 struct ReplaceMidiNotes { Id clipId; std::map<Id, Note> notes; };
 struct EraseMidiNotes { Id clipId; std::vector<Id> noteIds; };
 struct QuantizeMidiNotes { Id clipId; std::vector<Id> noteIds; Ticks grid; };
-using MidiEdit = std::variant<CreateMidiClip, MoveMidiClip, TrimMidiClip, SplitMidiClip, DeleteMidiClip, AddMidiNote, ReplaceMidiNotes, EraseMidiNotes, QuantizeMidiNotes>;
+struct SetMidiControl { Id clipId, eventId; MidiControl control; PutMode mode; };
+struct EraseMidiControl { Id clipId, eventId; };
+using MidiEdit = std::variant<CreateMidiClip, MoveMidiClip, TrimMidiClip, SplitMidiClip, DeleteMidiClip, AddMidiNote, ReplaceMidiNotes, EraseMidiNotes, QuantizeMidiNotes, SetMidiControl, EraseMidiControl>;
 using MidiEditResult = std::variant<Apply, ValidationIssues>;
 [[nodiscard]] bool validMidiNote(const Note&, Ticks patternLength);
+[[nodiscard]] std::vector<MidiControl> sliceMidiControls(const Pattern&, Ticks start, Ticks length);
 [[nodiscard]] MidiEditResult planMidiEdit(const Project&, const MidiEdit&);
 }

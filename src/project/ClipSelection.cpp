@@ -118,6 +118,11 @@ std::variant<PastedClips, ValidationIssues> planPasteClips(
                     return failure(id, "duplicate_id", "Pasted notes require unique IDs");
             }
             clip.position = relocated(clip.position);
+            for (const auto& [eventId, event] : sourcePattern.controls) {
+                (void)eventId;
+                if (!pattern.controls.emplace(newId(), event).second)
+                    return failure(id, "duplicate_id", "Pasted MIDI controls require unique IDs");
+            }
             clip.patternId = newId();
             result.edit.commands.push_back(Put<Pattern> { clip.patternId, std::move(pattern) });
             result.edit.commands.push_back(Put<MidiClip> { clipId, std::move(clip) });

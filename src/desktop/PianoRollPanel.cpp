@@ -1,6 +1,8 @@
 #include "PianoRollPanel.h"
 #include "GridSelector.h"
 
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 
@@ -12,11 +14,143 @@ public:
     void visibleAreaChanged(const juce::Rectangle<int>&) override { if (onScroll) onScroll(); }
 };
 
+class MidiControlEditor final : public juce::Component {
+public:
+    explicit MidiControlEditor(DesktopController& controller) : controller_(controller)
+    {
+        addAndMakeVisible(events_);
+        events_.setTitle(juce::String::fromUTF8("MIDI 표현 이벤트"));
+        events_.setTextWhenNothingSelected(juce::String::fromUTF8("MIDI 표현 이벤트"));
+        events_.onChange = [this] {
+            const auto* event = selected();
+            if (!event) return;
+
+            fields_[0].setText(juce::String(static_cast<juce::int64>(event->second.position.value)), false);
+            fields_[1].setText(juce::String(event->second.controller), false);
+            fields_[2].setText(juce::String(event->second.value), false);
+        };
+
+        const char* captions[] { "패턴 위치 (틱)", "CC 번호 (-1: 벤드)", "값 (CC 0~127)" };
+        for (int index = 0; index < 3; ++index) {
+            auto& field = fields_[index];
+            addAndMakeVisible(labels_[index]);
+            addAndMakeVisible(field);
+            labels_[index].setText(juce::String::fromUTF8(captions[index]), juce::dontSendNotification);
+            field.setTitle(juce::String::fromUTF8(captions[index]));
+            field.setInputRestrictions(19, "-0123456789");
+        }
+        fields_[0].setText("0", false);
+        fields_[1].setText("64", false);
+        fields_[2].setText("127", false);
+        fields_[2].setTooltip(juce::String::fromUTF8("피치벤드 0~16383, 중앙 8192"));
+        for (auto* button : { &add_, &apply_, &erase_ }) addAndMakeVisible(button);
+
+        add_.onClick = [this] { submit(project::PutMode::create); };
+        apply_.onClick = [this] { submit(project::PutMode::replace); };
+        erase_.onClick = [this] {
+            if (const auto* event = selected()) controller_.editMidi(project::EraseMidiControl { clip_, event->first }, source_);
+        };
+        addAndMakeVisible(status_);
+    }
+
+    void refresh(const project::ProjectSnapshot& source, const project::Id& clip, bool editable)
+    {
+        const auto found = source.project->midiClips.find(clip);
+        const bool available = found != source.project->midiClips.end();
+        if (clip_ != clip || source_.generation != source.generation || source_.revision != source.revision) {
+            const auto old = selected();
+            const auto previous = old && clip_ == clip && source_.generation == source.generation ? old->first : project::Id {};
+            clip_ = clip;
+            source_ = source;
+            controls_.clear();
+            events_.clear(juce::dontSendNotification);
+            if (available) {
+                const auto& controls = source.project->patterns.at(found->second.patternId).controls;
+                controls_.assign(controls.begin(), controls.end());
+                std::stable_sort(controls_.begin(), controls_.end(), [](const auto& a, const auto& b) {
+                    return std::pair { a.second.position, a.second.order } < std::pair { b.second.position, b.second.order };
+                });
+                for (const auto& [id, control] : controls_) {
+                    const auto label = control.controller == -1 ? juce::String::fromUTF8("피치벤드") : "CC " + juce::String(control.controller);
+                    events_.addItem(label + " · " + juce::String(control.value) + " @ "
+                        + juce::String(static_cast<juce::int64>(control.position.value)), events_.getNumItems() + 1);
+                    if (id == previous) events_.setSelectedId(events_.getNumItems(), juce::sendNotificationSync);
+                }
+            }
+        }
+
+        add_.setEnabled(editable && available);
+        apply_.setEnabled(editable && selected());
+        erase_.setEnabled(editable && selected());
+    }
+
+    void resized() override
+    {
+        events_.setBounds(0, 22, 230, 30);
+        for (int index = 0; index < 3; ++index) {
+            const int left = 244 + 120 * index;
+            labels_[index].setBounds(left, 0, 118, 21);
+            fields_[index].setBounds(left, 22, 108, 30);
+        }
+        add_.setBounds(610, 22, 104, 30);
+        apply_.setBounds(726, 22, 104, 30);
+        erase_.setBounds(842, 22, 104, 30);
+        status_.setBounds(0, 54, 948, 20);
+    }
+
+private:
+    const std::pair<project::Id, project::MidiControl>* selected() const
+    {
+        const auto index = events_.getSelectedItemIndex();
+        return index >= 0 && static_cast<std::size_t>(index) < controls_.size() ? &controls_[static_cast<std::size_t>(index)] : nullptr;
+    }
+
+    void submit(project::PutMode mode)
+    {
+        const auto* event = selected();
+        if (mode == project::PutMode::replace && !event) return;
+
+        project::MidiControl control;
+        const auto read = [](const juce::TextEditor& field, auto& value) {
+            const auto input = field.getText().toStdString();
+            const auto result = std::from_chars(input.data(), input.data() + input.size(), value);
+            return result.ec == std::errc {} && result.ptr == input.data() + input.size();
+        };
+        if (!read(fields_[0], control.position.value) || !read(fields_[1], control.controller) || !read(fields_[2], control.value)) {
+            status_.setText(juce::String::fromUTF8("위치, CC 번호, 값을 정수로 입력해주세요."), juce::dontSendNotification);
+            return;
+        }
+        if (mode == project::PutMode::replace) {
+            control.order = event->second.order;
+        } else {
+            for (const auto& item : controls_)
+                if (item.second.position == control.position && item.second.order < std::numeric_limits<int>::max())
+                    control.order = std::max(control.order, item.second.order + 1);
+        }
+
+        const auto id = mode == project::PutMode::create ? juce::Uuid().toString().toStdString() : event->first;
+        status_.setText({}, juce::dontSendNotification);
+        controller_.editMidi(project::SetMidiControl { clip_, id, control, mode }, source_);
+    }
+
+    DesktopController& controller_;
+    project::ProjectSnapshot source_;
+    project::Id clip_;
+    std::vector<std::pair<project::Id, project::MidiControl>> controls_;
+    juce::ComboBox events_;
+    juce::TextEditor fields_[3];
+    juce::Label labels_[3], status_;
+    juce::TextButton add_ { juce::String::fromUTF8("이벤트 추가") },
+        apply_ { juce::String::fromUTF8("선택 이벤트 적용") }, erase_ { juce::String::fromUTF8("이벤트 삭제") };
+};
+
 class PianoRollPanel final : public juce::Component, private juce::Timer {
 public:
     PianoRollPanel(DesktopController& controller, project::Id clip) : controller_(controller), roll_(controller)
     {
-        setSize(1000, 650); roll_.setClip(std::move(clip));
+        setSize(1000, 732);
+        addAndMakeVisible(controls_);
+        roll_.setClip(std::move(clip));
         addAndMakeVisible(viewport_); viewport_.setViewedComponent(&roll_, false); viewport_.setScrollBarsShown(true, true);
         viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
         viewport_.onScroll = [this] { repaint(0, 146, 1000, 28); };
@@ -68,7 +202,9 @@ public:
         for (int index = 0; index < 4; ++index) { labels_[index].setBounds(xs[index], 508, widths[index], 22); fields_[index].setBounds(xs[index], 534, widths[index], 30); }
         add_.setBounds(558, 534, 126, 30); apply_.setBounds(696, 534, 126, 30);
         grid_.setBounds(24, 582, 130, 28); all_.setBounds(168, 582, 112, 28); quantize_.setBounds(294, 582, 142, 28); erase_.setBounds(450, 582, 112, 28);
-        shared_.setBounds(578, 576, 398, 40); status_.setBounds(20, 620, 956, 24);
+        shared_.setBounds(578, 576, 398, 40);
+        controls_.setBounds(24, 620, 952, 76);
+        status_.setBounds(20, 700, 956, 24);
     }
 private:
     void refreshLists(bool lastTrack)
@@ -148,6 +284,7 @@ private:
     {
         refreshLists(false); grid_.refresh(); roll_.refresh(); refreshInspector();
         const bool available = !controller_.busy() && !controller_.inputActive();
+        controls_.refresh(controller_.snapshot(), roll_.clipId(), available);
         const bool hasClip = controller_.snapshot().project->midiClips.contains(roll_.clipId());
         for (auto* button : { &track_, &newClip_ }) button->setEnabled(available);
         for (auto* button : { &add_, &all_ }) button->setEnabled(available && hasClip);
@@ -162,6 +299,7 @@ private:
     }
     DesktopController& controller_;
     PianoRoll roll_;
+    MidiControlEditor controls_ { controller_ };
     NoteViewport viewport_;
     juce::ComboBox target_, clips_;
     GridSelector grid_ { controller_ };

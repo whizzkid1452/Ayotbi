@@ -104,7 +104,7 @@ void testContentAndSave()
     require(read(document) == originalBytes, "Missing content cannot replace last document");
     success(store.importContent(ContentKind::audio, source));
     auto future = originalBytes;
-    future.replace(future.find("\"schemaVersion\": 1"), std::string("\"schemaVersion\": 1").size(), "\"schemaVersion\": 2");
+    future.replace(future.find("\"schemaVersion\": 1"), std::string("\"schemaVersion\": 1").size(), ("\"schemaVersion\": " + std::to_string(ayotbi::project::latestProjectSchema + 1)));
     write(document, future);
     expectError(store.load(), "unsupported_schema");
     require(read(document) == future, "Unsupported schema is preserved for a compatible reader");

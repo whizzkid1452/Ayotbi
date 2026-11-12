@@ -2,6 +2,7 @@
 #include "PluginParameter.h"
 #include "AutomationRuntime.h"
 #include "PluginLatency.h"
+#include "project/MidiEdit.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -124,6 +125,13 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->state.setProperty("ayotbiId", juce::String(id), nullptr);
         target->setUsesProxy(false);
         target->getQuantisation().setProportion(0);
+        for (const auto& event : model::sliceMidiControls(pattern, clip.sourceOffset, clip.length)) {
+            const auto beat = tracktion::BeatPosition::fromBeats(static_cast<double>(event.position.value) / project.ticksPerQuarter);
+            const bool bend = event.controller == -1;
+            target->getSequence().addControllerEvent(beat, bend ? static_cast<int>(te::MidiControllerEvent::pitchWheelType) : event.controller,
+                bend ? event.value : event.value << 7, nullptr);
+        }
+
         for (const auto& [noteId, note] : pattern.notes) {
             const auto begin = std::max(note.position.value, clip.sourceOffset.value);
             const auto end = std::min(note.position.value + note.length.value, clip.sourceOffset.value + clip.length.value);

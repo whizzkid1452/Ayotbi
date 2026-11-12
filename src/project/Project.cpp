@@ -30,6 +30,13 @@ bool rangeFits(std::int64_t start, std::int64_t length, std::int64_t limit)
 
 }
 
+bool validMidiControl(const MidiControl& control, Ticks patternLength)
+{
+    return control.position.value >= 0 && control.position < patternLength
+        && control.controller >= -1 && control.controller <= 127 && control.order >= 0
+        && control.value >= 0 && control.value <= (control.controller == -1 ? 16383 : 127);
+}
+
 ValidationIssues validateProject(const Project& project)
 {
     ValidationIssues issues;
@@ -49,7 +56,8 @@ ValidationIssues validateProject(const Project& project)
     };
 
     registerId(project.id, "id");
-    check(project.schemaVersion == 1, "schemaVersion", "unsupported_schema", "Only schema version 1 is supported");
+    check(project.schemaVersion >= 1 && project.schemaVersion <= latestProjectSchema,
+          "schemaVersion", "unsupported_schema", "Project schema version is unsupported");
     check(project.ticksPerQuarter > 0, "ticksPerQuarter", "invalid_timebase", "Tick resolution must be positive");
     check(project.sampleRateHz > 0, "sampleRateHz", "invalid_sample_rate", "Sample rate must be positive");
     finite(project.masterGainDb, "masterGainDb");
@@ -150,6 +158,14 @@ ValidationIssues validateProject(const Project& project)
                   path + "/notes/" + noteId, "invalid_note_range", "Note must fit inside its pattern");
             check(note.pitch >= 0 && note.pitch <= 127 && note.velocity >= 1 && note.velocity <= 127,
                   path + "/notes/" + noteId, "invalid_midi_value", "Pitch must be 0-127 and note velocity 1-127");
+        }
+        check(project.schemaVersion >= 2 || pattern.controls.empty(), path + "/controls",
+              "unsupported_midi_controls", "MIDI controls require project schema 2 or newer");
+        for (const auto& [eventId, event] : pattern.controls) {
+            const auto eventPath = path + "/controls/" + eventId;
+            registerId(eventId, eventPath);
+            check(validMidiControl(event, pattern.length), eventPath, "invalid_midi_control",
+                  "MIDI controls must fit their pattern and have valid MIDI values");
         }
     }
     for (const auto& [id, clip] : project.midiClips) {

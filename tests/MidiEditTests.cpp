@@ -1,4 +1,6 @@
 #include "project/MidiEdit.h"
+#include "project/MusicDiff.h"
+#include "project/ProjectDiff.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -34,6 +36,33 @@ void run()
         require(result.accepted, "Editor rejected planned MIDI edit");
     };
     const auto undo = [&] { execute(Undo {}); require(*editor.snapshot().project == original, "Undo did not restore exact notes, IDs and linked clips"); };
+
+    const MidiControl pedal { { 240 }, 64, 127, 0 };
+    const MidiControl bend { { 600 }, -1, 12000, 1 };
+    execute(plan(original, SetMidiControl { "clip", "pedal", pedal, PutMode::create }));
+    const auto pedalOnly = editor.snapshot().project;
+    execute(plan(*pedalOnly, SetMidiControl { "clip", "bend", bend, PutMode::create }));
+    const auto expression = editor.snapshot().project;
+    require(expression->schemaVersion == 2 && expression->patterns.at("pattern").controls.at("bend") == bend, "Expression did not upgrade project");
+    auto bendOnly = *expression;
+    bendOnly.patterns.at("pattern").controls.erase("pedal");
+    const auto merged = mergeProjects(original, *pedalOnly, bendOnly);
+    require(merged.project == *expression && merged.conflicts.empty(), "Concurrent additions to a previously empty MIDI control map did not merge");
+    const auto bytes = std::get<std::string>(writeProjectJson(*expression));
+    require(std::get<Project>(readProjectJson(bytes)) == *expression, "MIDI controls did not round-trip");
+    const auto changes = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *expression));
+    require(changes.size() == 2 && changes.front().object.kind == MusicObjectKind::midiControl, "MIDI control changes lost object identity");
+    const auto slice = sliceMidiControls(expression->patterns.at("pattern"), { 480 }, { 480 });
+    require(slice.size() == 2 && slice[0] == MidiControl { {}, 64, 127, 0 }
+        && slice[1] == MidiControl { { 120 }, -1, 12000, 1 }, "Sliced MIDI did not chase the pedal and retain pitch bend");
+    execute(plan(*expression, EraseMidiControl { "clip", "bend" }));
+    require(editor.snapshot().project->patterns.at("pattern").controls.size() == 1, "MIDI control was not deleted");
+    execute(Undo {});
+    execute(Undo {});
+    undo();
+    reject(original, SetMidiControl { "clip", "invalid", { { 3840 }, 64, 127, 0 }, PutMode::create });
+    reject(original, SetMidiControl { "clip", "a", pedal, PutMode::create });
+    reject(original, SetMidiControl { "clip", "invalid", { {}, -1, 16384, 0 }, PutMode::create });
 
     execute(plan(original, MoveMidiClip { "linked", "midi", { 5760 } }));
     auto relocated = original;

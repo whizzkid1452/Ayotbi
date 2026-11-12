@@ -19,7 +19,7 @@ bool freshId(const Project& project, const Id& id)
         || project.midiClips.contains(id) || project.plugins.contains(id) || project.routes.contains(id) || project.automation.contains(id)) return false;
     for (const auto& point : project.tempoMap) if (point.id == id) return false;
     for (const auto& point : project.timeSignatures) if (point.id == id) return false;
-    for (const auto& [patternId, pattern] : project.patterns) { (void)patternId; if (pattern.notes.contains(id)) return false; }
+    for (const auto& [patternId, pattern] : project.patterns) { (void)patternId; if (pattern.notes.contains(id) || pattern.controls.contains(id)) return false; }
     for (const auto& [laneId, lane] : project.automation) { (void)laneId; if (lane.points.contains(id)) return false; }
     return true;
 }
@@ -47,6 +47,12 @@ Pattern slicePattern(const Pattern& source, Ticks start, Ticks length, const Id&
         copied.length = { end - begin };
         result.notes.emplace(patternId + "-note-" + std::to_string(result.notes.size() + 1), copied);
     }
+    int order = 0;
+    for (auto event : sliceMidiControls(source, start, length)) {
+        event.order = order++;
+        result.controls.emplace(patternId + "-cc-" + std::to_string(order), event);
+    }
+
     return result;
 }
 
@@ -82,6 +88,39 @@ bool validMidiNote(const Note& note, Ticks length)
     return note.position.value >= 0 && note.length.value > 0 && note.position.value <= length.value
         && note.length.value <= length.value - note.position.value
         && note.pitch >= 0 && note.pitch <= 127 && note.velocity >= 1 && note.velocity <= 127;
+}
+
+std::vector<MidiControl> sliceMidiControls(const Pattern& pattern, Ticks start, Ticks length)
+{
+    std::vector<MidiControl> ordered;
+    ordered.reserve(pattern.controls.size());
+    for (const auto& entry : pattern.controls) ordered.push_back(entry.second);
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+        return std::pair { a.position, a.order } < std::pair { b.position, b.order };
+    });
+
+    std::map<int, MidiControl> initial;
+    std::vector<MidiControl> result;
+    for (auto event : ordered) {
+        if (event.position < start) {
+            if (event.controller < 120 && event.controller != 96 && event.controller != 97)
+                initial.insert_or_assign(event.controller, event);
+            continue;
+        }
+        event.position.value -= start.value;
+        if (event.position >= length) break;
+        if (event.position.value == 0) initial.erase(event.controller);
+        result.push_back(event);
+    }
+
+    std::vector<MidiControl> chased;
+    for (const auto& entry : initial) chased.push_back(entry.second);
+    std::stable_sort(chased.begin(), chased.end(), [](const auto& a, const auto& b) {
+        return std::pair { a.position, a.order } < std::pair { b.position, b.order };
+    });
+    for (auto& event : chased) event.position = {};
+    result.insert(result.begin(), chased.begin(), chased.end());
+    return result;
 }
 
 MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
@@ -139,6 +178,18 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
                     if (!freshId(project, operation.noteId)) return failure(operation.clipId, "duplicate_id", "New MIDI note requires a unique ID");
                     if (!validMidiNote(operation.note, pattern.length)) return failure(operation.clipId, "invalid_note", "Note must fit the pattern with pitch 0-127 and velocity 1-127");
                     pattern.notes.emplace(operation.noteId, operation.note);
+                } else if constexpr (std::is_same_v<Operation, SetMidiControl>) {
+                    if ((operation.mode != PutMode::create && operation.mode != PutMode::replace)
+                        || (operation.mode == PutMode::create && !freshId(project, operation.eventId))
+                        || (operation.mode == PutMode::replace && !pattern.controls.contains(operation.eventId)))
+                        return failure(operation.clipId, "invalid_control_id", "MIDI 이벤트 ID를 확인해주세요.");
+                    if (!validMidiControl(operation.control, pattern.length))
+                        return failure(operation.clipId, "invalid_midi_control", "패턴 위치와 CC 또는 피치벤드 값의 범위를 확인해주세요.");
+
+                    pattern.controls.insert_or_assign(operation.eventId, operation.control);
+                } else if constexpr (std::is_same_v<Operation, EraseMidiControl>) {
+                    if (pattern.controls.erase(operation.eventId) != 1)
+                        return failure(operation.clipId, "missing_control", "선택한 MIDI 이벤트를 찾을 수 없습니다.");
                 } else if constexpr (std::is_same_v<Operation, ReplaceMidiNotes>) {
                     if (operation.notes.empty()) return failure(operation.clipId, "missing_notes", "Select MIDI notes to edit");
                     for (const auto& [id, note] : operation.notes) {

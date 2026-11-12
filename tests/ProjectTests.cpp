@@ -108,7 +108,7 @@ void testRoundTrip()
 
 void testInvalidState()
 {
-    auto p = fixture(); p.schemaVersion = 2; expectIssue(p, "unsupported_schema");
+    auto p = fixture(); p.schemaVersion = latestProjectSchema + 1; expectIssue(p, "unsupported_schema");
     p = fixture(); p.id = "../escape"; expectIssue(p, "invalid_id");
     p = fixture(); p.trackOrder.pop_back(); expectIssue(p, "incomplete_track_order");
     p = fixture(); p.trackOrder.push_back("vocal"); expectIssue(p, "duplicate_track");
@@ -144,7 +144,7 @@ void testInvalidJson()
 {
     const auto valid = serialise(fixture());
     const std::vector<std::pair<std::string, std::string>> replacements {
-        { "\"schemaVersion\": 1", "\"schemaVersion\": 2" },
+        { "\"schemaVersion\": 1", "\"schemaVersion\": 999" },
         { "\"ticksPerQuarter\": 960", "\"ticksPerQuarter\": 960.5" },
         { "\"sampleRateHz\": 48000", "\"sampleRateHz\": 18446744073709551615" },
         { "\"positionTicks\": 960", "\"positionTicks\": 9223372036854775808" },

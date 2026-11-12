@@ -55,7 +55,14 @@ private:
         model.tracks.at("b").solo = true; model.tracks.at("a").pluginChain = { "gain-plugin" };
         model.plugins.emplace("gain-plugin", project::Plugin { project::PluginFormat::vst3, registry_.begin()->first });
         model.routes.at("a-out").destinationTrackId = "bus"; model.assets.emplace(hash, project::AudioAsset { 48000, 2, { 96000 } });
-        for (const auto* id : { "a", "b" }) model.audioClips.emplace(std::string(id) + "-clip", project::AudioClip { id, hash, {}, {}, { 96000 } });
+        model.audioClips.emplace("a-clip", project::AudioClip { "a", hash, {}, {}, { 96000 } });
+        model.schemaVersion = 4;
+        project::TakeGroup takes;
+        takes.trackId = "b";
+        takes.audioTakes.emplace("b-first", project::AudioClip { "b", hash, {}, {}, { 96000 } });
+        takes.audioTakes.emplace("b-second", project::AudioClip { "b", hash, {}, {}, { 96000 }, {}, {}, -6 });
+        takes.sections = { { "b-first", {}, { 1920 } }, { "b-second", { 1920 }, { 3840 } } };
+        model.takeGroups.emplace("b-takes", std::move(takes));
         session_ = std::make_unique<session::ProjectSession>(model, "render-source", [this, store](const project::ProjectSnapshot& sourceSnapshot)
             -> storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> {
             return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, sourceSnapshot, store, registry_));
@@ -72,11 +79,11 @@ private:
         documentHash_ = stored(storage::saveProjectSnapshot(capture, session_->editor().snapshot(), store, {})).documentHash;
         source_ = stored(store.load()).project;
     }
-    void sample(const juce::File& file, double expected)
+    void sample(const juce::File& file, double expected, double seconds = 0.5)
     {
         juce::WavAudioFormat wav; std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
         require(reader != nullptr, "Cannot reopen output"); juce::AudioBuffer<float> audio(static_cast<int>(reader->numChannels), 4096);
-        require(reader->read(&audio, 0, 4096, static_cast<juce::int64>(reader->sampleRate / 2), true, true), "Cannot decode output samples");
+        require(reader->read(&audio, 0, 4096, static_cast<juce::int64>(reader->sampleRate * seconds), true, true), "Cannot decode output samples");
         for (int channel = 0; channel < audio.getNumChannels(); ++channel)
             require(std::abs(audio.getRMSLevel(channel, 0, audio.getNumSamples()) - expected) < 0.002, "Output sample level differs for " + file.getFileName().toStdString()
                 + ": " + std::to_string(audio.getRMSLevel(channel, 0, audio.getNumSamples())) + " vs " + std::to_string(expected));
@@ -88,7 +95,8 @@ private:
         full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
         require(full_.source == source_ && full_.plan.frames == 96000 && progress_.load() == 1, "Export identity/length differs");
         sample(full_.folder.getChildFile("mix.wav"), 0.25); sample(full_.folder.getChildFile("stem-a.wav"), 0.1);
-        sample(full_.folder.getChildFile("stem-b.wav"), 0.25); sample(full_.folder.getChildFile("stem-bus.wav"), 0.1);
+        sample(full_.folder.getChildFile("stem-b.wav"), 0.25);
+        sample(full_.folder.getChildFile("stem-b.wav"), 0.25 * std::pow(10.0, -6.0 / 20.0), 1.5); sample(full_.folder.getChildFile("stem-bus.wav"), 0.1);
         {
             storage::ProjectStore cache(root_.getChildFile("listening").getFullPathName().toStdString());
             stored(cache.importContent(storage::ContentKind::audio, full_.folder.getChildFile("mix.wav").getFullPathName().toStdString()));

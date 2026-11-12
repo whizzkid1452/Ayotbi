@@ -14,7 +14,7 @@ bool onlyControlsChanged(const project::Project& before, const project::Project&
         || before.tempoMap != after.tempoMap || before.timeSignatures != after.timeSignatures || before.trackOrder != after.trackOrder
         || before.assets != after.assets || before.audioClips != after.audioClips || before.patterns != after.patterns
         || before.midiClips != after.midiClips || before.plugins.size() != after.plugins.size() || before.routes != after.routes
-        || before.automation != after.automation || before.tracks.size() != after.tracks.size()) return false;
+        || before.takeGroups != after.takeGroups || before.automation != after.automation || before.tracks.size() != after.tracks.size()) return false;
     for (const auto& [id, previous] : before.tracks) {
         const auto found = after.tracks.find(id);
         if (found == after.tracks.end() || previous.name != found->second.name || previous.kind != found->second.kind

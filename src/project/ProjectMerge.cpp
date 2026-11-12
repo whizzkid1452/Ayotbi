@@ -84,7 +84,7 @@ std::optional<RootGroup> timeGroup(const Sides& values)
     constexpr std::array timeFields { "ticksPerQuarter", "sampleRateHz", "tempoMap", "timeSignatures" };
     constexpr std::array scaleFields { "ticksPerQuarter", "sampleRateHz" };
     constexpr std::array mapFields { "tempoMap", "timeSignatures" };
-    constexpr std::array timelineFields { "audioClips", "midiClips", "patterns", "automation", "markers" };
+    constexpr std::array timelineFields { "audioClips", "midiClips", "patterns", "automation", "markers", "takeGroups" };
 
     const auto& base = *values.base;
     const auto& left = *values.left;
@@ -441,7 +441,7 @@ private:
         if (equal(values.base, values.right)) return copy(values.left);
 
         constexpr std::string_view controls = "/controls";
-        if (path == "/markers" || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
+        if (path == "/markers" || path == "/takeGroups" || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
             const auto empty = Json::object();
             return object(path, { values.base ? values.base : &empty,
                 values.left ? values.left : &empty, values.right ? values.right : &empty });

@@ -325,6 +325,29 @@ void from_json(const Json& j, TimelineMarker& v)
     v = { text(j, "name"), { integer(j, "positionTicks") } };
 }
 
+void to_json(Json& j, const TakeSection& v)
+{
+    j = { { "takeId", v.takeId }, { "beginTicks", v.begin.value }, { "endTicks", v.end.value }, { "wholeTake", v.wholeTake } };
+}
+
+void from_json(const Json& j, TakeSection& v)
+{
+    fields(j, { "takeId", "beginTicks", "endTicks", "wholeTake" });
+    v = { text(j, "takeId"), { integer(j, "beginTicks") }, { integer(j, "endTicks") }, j.at("wholeTake").get<bool>() };
+}
+
+void to_json(Json& j, const TakeGroup& v)
+{
+    j = { { "trackId", v.trackId }, { "audioTakes", v.audioTakes }, { "midiTakes", v.midiTakes }, { "sections", v.sections } };
+}
+
+void from_json(const Json& j, TakeGroup& v)
+{
+    fields(j, { "trackId", "audioTakes", "midiTakes", "sections" });
+    v = { text(j, "trackId"), objectMap<AudioClip>(j, "audioTakes"),
+        objectMap<MidiClip>(j, "midiTakes"), j.at("sections").get<std::vector<TakeSection>>() };
+}
+
 void to_json(Json& j, const Project& v)
 {
     j = { { "schemaVersion", v.schemaVersion }, { "id", v.id }, { "name", v.name },
@@ -333,12 +356,13 @@ void to_json(Json& j, const Project& v)
           { "tracks", v.tracks }, { "assets", v.assets }, { "audioClips", v.audioClips }, { "patterns", v.patterns },
           { "midiClips", v.midiClips }, { "plugins", v.plugins }, { "routes", v.routes }, { "automation", v.automation } };
     if (!v.markers.empty()) j["markers"] = v.markers;
+    if (!v.takeGroups.empty()) j["takeGroups"] = v.takeGroups;
 }
 
 void from_json(const Json& j, Project& v)
 {
     fields(j, { "schemaVersion", "id", "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "tempoMap", "timeSignatures",
-                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers" });
+                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers", "takeGroups" });
     v.schemaVersion = smallInteger(j, "schemaVersion"); v.id = text(j, "id"); v.name = text(j, "name");
     v.ticksPerQuarter = smallInteger(j, "ticksPerQuarter"); v.sampleRateHz = smallInteger(j, "sampleRateHz");
     v.masterGainDb = number(j, "masterGainDb"); v.tempoMap = j.at("tempoMap").get<std::vector<TempoPoint>>();
@@ -349,6 +373,7 @@ void from_json(const Json& j, Project& v)
     v.plugins = objectMap<Plugin>(j, "plugins"); v.routes = objectMap<Route>(j, "routes");
     v.automation = objectMap<AutomationLane>(j, "automation");
     v.markers = j.contains("markers") ? objectMap<TimelineMarker>(j, "markers") : std::map<Id, TimelineMarker> {};
+    v.takeGroups = j.contains("takeGroups") ? objectMap<TakeGroup>(j, "takeGroups") : std::map<Id, TakeGroup> {};
 }
 
 Json detail::parseCheckedJson(std::string_view input)

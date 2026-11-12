@@ -1,6 +1,7 @@
 #include "MidiFileExchange.h"
 
 #include "project/MidiEdit.h"
+#include "project/TakeEdit.h"
 #include "storage/FileIO.h"
 
 #include <algorithm>
@@ -174,7 +175,8 @@ storage::StoreResult<std::size_t> writeMidiFile(const juce::File& path, const pr
         return error("midi_file_format", "Type 0·1과 PPQ 1~32767 범위만 내보낼 수 있습니다.");
 
     std::map<model::Id, std::vector<const model::MidiClip*>> clips;
-    for (const auto& entry : project.midiClips) clips[entry.second.trackId].push_back(&entry.second);
+    const auto arrangement = model::arrangementClips(project);
+    for (const auto& entry : arrangement.midi) clips[entry.second.trackId].push_back(&entry.second);
     if (clips.empty()) return error("midi_file_empty", "내보낼 MIDI 클립이 없습니다.");
     if (format == 0 && clips.size() > 16)
         return error("midi_file_channels", "Type 0은 최대 16개 MIDI 트랙을 채널로 구분합니다. Type 1을 선택해주세요.");

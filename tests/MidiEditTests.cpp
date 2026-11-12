@@ -1,6 +1,7 @@
 #include "project/MidiEdit.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
+#include "project/TakeEdit.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -63,6 +64,21 @@ void run()
     reject(original, SetMidiControl { "clip", "invalid", { { 3840 }, 64, 127, 0 }, PutMode::create });
     reject(original, SetMidiControl { "clip", "a", pedal, PutMode::create });
     reject(original, SetMidiControl { "clip", "invalid", { {}, -1, 16384, 0 }, PutMode::create });
+
+    auto withTakes = original;
+    withTakes.midiClips.emplace("alternate", MidiClip { "midi", "pattern", { 240 }, { 240 }, { 1920 } });
+    Editor takes(withTakes, "takes");
+    auto created = std::get<Apply>(planTakeEdit(withTakes, CreateTakeGroup { "midi-takes", "clip", { "clip", "alternate" } }));
+    require(takes.execute({ "create", "takes", 0, std::move(created) }).accepted, "MIDI take grouping failed");
+    auto range = std::get<Apply>(planTakeEdit(*takes.snapshot().project,
+        ReplaceCompRange { "midi-takes", { "alternate", { 480 }, { 960 } } }));
+    require(takes.execute({ "range", "takes", 1, std::move(range) }).accepted, "MIDI comp edit failed");
+    const auto arrangement = compileCompClips(*takes.snapshot().project);
+    require(arrangement.midi.size() == 3 && arrangement.midi.at("midi-takes/comp/1") == MidiClip { "midi", "pattern", { 480 }, { 480 }, { 480 } },
+        "MIDI comp changed pattern identity, timing or offset");
+    auto removeLinked = plan(*takes.snapshot().project, DeleteMidiClip { "linked" });
+    require(takes.execute({ "remove-linked", "takes", 2, std::move(removeLinked) }).accepted
+        && takes.snapshot().project->patterns.contains("pattern"), "Deleting the last arranged clip lost a pattern used by a take");
 
     execute(plan(original, MoveMidiClip { "linked", "midi", { 5760 } }));
     auto relocated = original;

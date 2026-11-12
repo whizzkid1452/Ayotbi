@@ -1,5 +1,6 @@
 #include "project/RenderPlan.h"
 #include "project/RoutingEdit.h"
+#include "project/TakeEdit.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -44,6 +45,42 @@ void run()
     model = original; const std::string hash(64, 'a'); model.assets.emplace(hash, AudioAsset { 44100, 2, { 441000 } });
     model.audioClips.emplace("audio", AudioClip { "a", hash, { 1920 }, {}, { 441000 } });
     require(projectEndSeconds(model) == 11, "Audio source rate/tick position lost");
+
+    model.audioClips.emplace("alternate", AudioClip { "a", hash, { 3840 }, { 44100 }, { 88200 } });
+    Editor editor(model, "comp-generation");
+    const auto edit = [&](TakeEdit change) {
+        const auto source = editor.snapshot();
+        auto planned = planTakeEdit(*source.project, change);
+        require(std::holds_alternative<Apply>(planned), "Valid take edit did not plan");
+        const auto result = editor.execute({ "comp-" + std::to_string(source.revision), source.generation, source.revision,
+            std::get<Apply>(std::move(planned)) });
+        require(result.accepted, "Planned take edit did not apply");
+    };
+    edit(CreateTakeGroup { "take-group", "audio", { "audio", "alternate" } });
+    const auto whole = editor.snapshot().project;
+    require(whole->schemaVersion == 4 && whole->audioClips.empty() && projectEndSeconds(*whole) == 11,
+        "Grouping did not retain the original whole take or mute its alternative");
+    auto tempo = *whole;
+    tempo.tempoMap.front().bpm = 75;
+    require(projectEndSeconds(tempo) == 11.6, "Changing BPM trimmed an entire selected take");
+
+    edit(ReplaceCompRange { "take-group", { "alternate", { 4320 }, { 5280 } } });
+    const auto comp = editor.snapshot().project;
+    const auto clips = compileCompClips(*comp);
+    require(clips.audio.size() == 3 && clips.audio.at("take-group/comp/1").position == Ticks { 4320 }
+        && clips.audio.at("take-group/comp/1").sourceOffset == Samples { 55125 }
+        && clips.audio.at("take-group/comp/1").sourceLength == Samples { 22050 },
+        "Comp boundaries did not map back to the selected source samples");
+    require(std::get<Project>(readProjectJson(std::get<std::string>(writeProjectJson(*comp)))) == *comp, "Comp did not round-trip");
+    require(std::holds_alternative<ValidationIssues>(planTakeEdit(*comp,
+        ReplaceCompRange { "take-group", { "alternate", { 1920 }, { 2880 } } })), "Out-of-range comp accepted");
+    edit(DissolveTakeGroup { "take-group" });
+    require(editor.snapshot().project->audioClips == model.audioClips && editor.snapshot().project->takeGroups.empty(),
+        "Dissolve lost the original clips");
+    auto source = editor.snapshot();
+    require(editor.execute({ "undo-comp", source.generation, source.revision, Undo {} }).accepted
+        && editor.snapshot().project == comp, "Undo did not restore the complete comp");
+
 }
 }
 int main()

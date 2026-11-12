@@ -1,6 +1,7 @@
 #include "ClipSelection.h"
 #include "AudioClipEdit.h"
 #include "MidiEdit.h"
+#include "TakeEdit.h"
 
 #include <algorithm>
 #include <iterator>
@@ -57,7 +58,8 @@ ClipEditPlan planDeleteClips(const Project& project, const std::set<Id>& ids)
 
     for (const auto& [id, clip] : project.midiClips)
         if (!ids.contains(id)) patterns.erase(clip.patternId);
-    for (const auto& pattern : patterns) result.commands.push_back(Erase<Pattern> { pattern });
+    for (const auto& pattern : patterns)
+        if (!usedByTake(project, pattern)) result.commands.push_back(Erase<Pattern> { pattern });
     return result;
 }
 

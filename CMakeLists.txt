@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/ProjectMerge.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/ClipSelection.cpp src/project/TimeGrid.cpp src/project/MidiEdit.cpp src/project/RoutingEdit.cpp src/project/PluginChainEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/ProjectMerge.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/ClipSelection.cpp src/project/TimeGrid.cpp src/project/MidiEdit.cpp src/project/TakeEdit.cpp src/project/RoutingEdit.cpp src/project/PluginChainEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -107,7 +107,7 @@ if(AYOTBI_BUILD_DESKTOP)
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
         src/desktop/DesktopController.cpp
-        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/Workspace.cpp
+        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/Workspace.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp

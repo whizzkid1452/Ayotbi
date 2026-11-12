@@ -3,6 +3,7 @@
 #include "AutomationRuntime.h"
 #include "PluginLatency.h"
 #include "project/MidiEdit.h"
+#include "project/TakeEdit.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -89,7 +90,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             external->setEnabled(!plugin.bypassed);
         }
     }
-    for (const auto& [id, clip] : project.audioClips) {
+    const auto arrangement = model::arrangementClips(project);
+    for (const auto& [id, clip] : arrangement.audio) {
         const auto& asset = project.assets.at(clip.assetHash);
         const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60.0 / project.tempoMap[0].bpm;
         const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
@@ -114,7 +116,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
         target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
     }
-    for (const auto& [id, clip] : project.midiClips) {
+    for (const auto& [id, clip] : arrangement.midi) {
         const auto& pattern = project.patterns.at(clip.patternId);
         const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;
         const double length = static_cast<double>(clip.length.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;

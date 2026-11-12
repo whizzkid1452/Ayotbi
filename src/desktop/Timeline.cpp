@@ -44,20 +44,32 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
 
     selectClips(std::move(valid), primary_);
     refreshTrackMenus(project);
+    if (compSource_ != snapshot.project) {
+        comp_ = project::compileCompClips(project);
+        compSource_ = snapshot.project;
+    }
 
     double duration = 16;
     if (const auto loop = controller_.playbackLoop())
         duration = std::max(duration, project::secondsAtTicks(project, loop->end) + 4);
-    for (const auto& [id, clip] : project.audioClips) {
-        (void)id;
-        const auto& asset = project.assets.at(clip.assetHash);
-        duration = std::max(duration, project::secondsAtTicks(project, clip.position)
-            + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz + 4);
-    }
-    for (const auto& [id, clip] : project.midiClips) {
-        (void)id;
-        duration = std::max(duration, project::secondsAtTicks(project, { clip.position.value + clip.length.value }) + 4);
-    }
+    const auto audioDuration = [&](const auto& clips) {
+        for (const auto& [id, clip] : clips) {
+            (void)id;
+            const auto& asset = project.assets.at(clip.assetHash);
+            duration = std::max(duration, project::secondsAtTicks(project, clip.position)
+                + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz + 4);
+        }
+    };
+    const auto midiDuration = [&](const auto& clips) {
+        for (const auto& [id, clip] : clips) {
+            (void)id;
+            duration = std::max(duration, project::secondsAtTicks(project, { clip.position.value + clip.length.value }) + 4);
+        }
+    };
+    audioDuration(project.audioClips);
+    audioDuration(comp_.audio);
+    midiDuration(project.midiClips);
+    midiDuration(comp_.midi);
     for (const auto& [id, marker] : project.markers) {
         (void)id;
         duration = std::max(duration, std::min(86400.0, project::secondsAtTicks(project, marker.position)) + 4);
@@ -382,17 +394,17 @@ void Timeline::paint(juce::Graphics& g)
         if (track.kind == project::TrackKind::midi) kind = "MIDI";
         if (track.kind == project::TrackKind::bus) kind = "BUS";
         g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + "  /  " + kind, 25, y + 53, 170, 20, juce::Justification::centredLeft);
-        for (const auto& [id, stored] : project.midiClips) {
+        const auto paintMidi = [&](const project::Id& id, const project::MidiClip& stored, bool comp) {
             const auto& clip = clipForPaint(id, stored);
-            if (clip.trackId != trackId) continue;
+            if (clip.trackId != trackId) return;
             const auto bounds = clipBounds(project, clip);
-            if (!bounds.intersects(visible)) continue;
+            if (!bounds.intersects(visible)) return;
             juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(bounds);
             g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
             g.setColour(selected_.contains(id) ? colour : colour.withAlpha(0.65f));
             g.drawRoundedRectangle(bounds.toFloat().reduced(1), 5, selected_.contains(id) ? 2.0f : 1.0f);
             g.setColour(colour);
-            g.drawText(juce::String::fromUTF8("MIDI · ") + juce::String(static_cast<int>(project.patterns.at(clip.patternId).notes.size())) + juce::String::fromUTF8(" 노트"), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
+            g.drawText(juce::String::fromUTF8(comp ? "컴프 · " : "MIDI · ") + juce::String(static_cast<int>(project.patterns.at(clip.patternId).notes.size())) + juce::String::fromUTF8(" 노트"), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
             for (const auto& [noteId, note] : project.patterns.at(clip.patternId).notes) {
                 (void)noteId;
                 const auto begin = std::max(note.position.value, clip.sourceOffset.value);
@@ -403,19 +415,23 @@ void Timeline::paint(juce::Graphics& g)
                 g.fillRect(headerWidth + static_cast<int>(left * pixelsPerSecond_), bounds.getBottom() - 8 - note.pitch * 34 / 127,
                     std::max(2, static_cast<int>((right - left) * pixelsPerSecond_)), 3);
             }
-        }
-        for (const auto& [id, stored] : project.audioClips) {
+        };
+        for (const auto& [id, clip] : project.midiClips) paintMidi(id, clip, false);
+        for (const auto& [id, clip] : comp_.midi) paintMidi(id, clip, true);
+
+        const auto paintAudio = [&](const project::Id& id, const project::AudioClip& stored, bool comp) {
             const auto& clip = clipForPaint(id, stored);
-            if (clip.trackId != trackId) continue;
+            if (clip.trackId != trackId) return;
             const auto& asset = project.assets.at(clip.assetHash);
             const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
             const auto bounds = clipBounds(project, clip);
-            if (!bounds.intersects(visible)) continue;
+            if (!bounds.intersects(visible)) return;
             g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
             g.setColour(selected_.contains(id) ? colour : colour.withAlpha(0.65f));
             g.drawRoundedRectangle(bounds.toFloat().reduced(1.0f), 5, selected_.contains(id) ? 2.0f : 1.0f);
             g.setColour(colour); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-            g.drawText(juce::String(track.name), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
+            const auto label = comp ? juce::String::fromUTF8("컴프") : juce::String(track.name);
+            g.drawText(label, bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
             auto wave = bounds.reduced(3).withTrimmedTop(24);
             const auto drawn = wave.getIntersection(visible);
             if (!drawn.isEmpty()) {
@@ -435,7 +451,9 @@ void Timeline::paint(juce::Graphics& g)
                 g.fillRect(bounds.getX() + 3, bounds.getCentreY() - 10, 2, 20);
                 g.fillRect(bounds.getRight() - 5, bounds.getCentreY() - 10, 2, 20);
             }
-        }
+        };
+        for (const auto& [id, clip] : project.audioClips) paintAudio(id, clip, false);
+        for (const auto& [id, clip] : comp_.audio) paintAudio(id, clip, true);
     }
     if (project.trackOrder.empty()) {
         auto area = getLocalBounds().withTrimmedLeft(headerWidth).withTrimmedTop(rulerHeight).reduced(40);

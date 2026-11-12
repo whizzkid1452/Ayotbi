@@ -150,7 +150,22 @@ struct TimelineMarker {
     bool operator==(const TimelineMarker&) const = default;
 };
 
-inline constexpr int latestProjectSchema = 3;
+struct TakeSection {
+    Id takeId;
+    Ticks begin, end;
+    bool wholeTake = false;
+    bool operator==(const TakeSection&) const = default;
+};
+
+struct TakeGroup {
+    Id trackId;
+    std::map<Id, AudioClip> audioTakes;
+    std::map<Id, MidiClip> midiTakes;
+    std::vector<TakeSection> sections;
+    bool operator==(const TakeGroup&) const = default;
+};
+
+inline constexpr int latestProjectSchema = 4;
 
 struct Project {
     int schemaVersion = 1;
@@ -171,6 +186,7 @@ struct Project {
     std::map<Id, Route> routes;
     std::map<Id, AutomationLane> automation;
     std::map<Id, TimelineMarker> markers;
+    std::map<Id, TakeGroup> takeGroups;
     bool operator==(const Project&) const = default;
 };
 

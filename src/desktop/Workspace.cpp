@@ -4,6 +4,7 @@
 #include "PianoRollPanel.h"
 #include "MixerPanel.h"
 #include "MarkerPanel.h"
+#include "TakePanel.h"
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
 
@@ -20,6 +21,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(mixer_); mixer_.onClick = [this] { mixerWindow_ = createMixerWindow(controller_); };
     addAndMakeVisible(midi_); midi_.onClick = [this] { midiWindow_ = createMidiInputWindow(controller_); };
     addAndMakeVisible(markers_); markers_.onClick = [this] { markerWindow_ = createMarkerWindow(controller_); };
+    addAndMakeVisible(takes_); takes_.onClick = [this] { takeWindow_ = createTakeWindow(controller_, timeline_); };
     addAndMakeVisible(render_); render_.onClick = [this] { renderWindow_ = createRenderWindow(controller_); };
     addAndMakeVisible(sourceControl_);
     sourceControl_.onToggle = [this] { resized(); repaint(); };
@@ -142,6 +144,7 @@ void Workspace::refresh()
     const bool looping = loop && loop->enabled;
     loop_.setEnabled(available && !editingLocked);
     markers_.setEnabled(available && !editingLocked);
+    takes_.setEnabled(available && !editingLocked);
     loop_.setToggleState(looping, juce::dontSendNotification);
     loop_.setButtonText(looping ? juce::String::fromUTF8("루프 켜짐") : juce::String::fromUTF8("루프 꺼짐"));
     metronome_.setSelectedId(static_cast<int>(controller_.metronome()), juce::dontSendNotification);
@@ -214,6 +217,7 @@ void Workspace::resized()
     place(grid_, 640, 20, 140, 28);
     place(loop_, 640, 51, 140, 22);
     place(markers_, 792, 51, 84, 22);
+    place(takes_, 886, 51, 84, 22);
     place(metronome_, 158, 51, 160, 22);
     place(countIn_, 328, 51, 182, 22);
     place(open_, 24, 76, 64, 32);

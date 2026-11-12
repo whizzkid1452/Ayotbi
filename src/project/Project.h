@@ -87,6 +87,13 @@ struct Plugin {
     std::optional<std::string> stateHash;
     std::map<std::string, double> parameters;
     bool bypassed = false;
+    std::map<std::string, double> parameterOverrides {};
+
+    [[nodiscard]] const std::map<std::string, double>& parameterSettings() const
+    {
+        return stateHash ? parameterOverrides : parameters;
+    }
+
     bool operator==(const Plugin&) const = default;
 };
 

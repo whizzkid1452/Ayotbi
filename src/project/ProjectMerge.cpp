@@ -183,7 +183,7 @@ std::optional<std::string> objectPolicy(const std::string& path, const Sides& va
         constexpr std::array identity { "identifier", "format" };
         if (changes(identity)) return "opaque_plugin_state";
 
-        constexpr std::array snapshot { "identifier", "format", "stateHash", "parameters" };
+        constexpr std::array snapshot { "identifier", "format", "stateHash", "parameters", "parameterOverrides" };
         if (changes(std::array { "stateHash" }) && !fieldsEqual(base, left, snapshot) && !fieldsEqual(base, right, snapshot))
             return "opaque_plugin_state";
     }

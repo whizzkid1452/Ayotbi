@@ -136,7 +136,8 @@ private:
 MusicUnit unit(Kind kind, const std::string& property, const std::optional<MusicContext>& context)
 {
     using Unit = MusicUnit;
-    if (kind == Kind::plugin && property.starts_with("/parameters/")) return Unit::normalized;
+    if (kind == Kind::plugin && (property.starts_with("/parameters/") || property.starts_with("/parameterOverrides/")))
+        return Unit::normalized;
     if (kind == Kind::automationPoint && property == "/value" && context && context->automationTarget) {
         switch (*context->automationTarget) {
         case AutomationTarget::trackGain: return Unit::decibels;

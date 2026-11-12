@@ -104,6 +104,7 @@ StoreResult<project::ProjectSnapshot> materialiseProjectSnapshot(const CapturedP
         auto& plugin = document.plugins.at(id);
         plugin.stateHash = std::get<std::string>(std::move(imported));
         plugin.parameters = state.parameters;
+        plugin.parameterOverrides.clear();
     }
     // The persisted representation gains content references without creating an edit.
     return project::ProjectSnapshot { std::make_shared<const project::Project>(std::move(document)),

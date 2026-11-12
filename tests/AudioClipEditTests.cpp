@@ -67,6 +67,33 @@ void run()
     execute(plan(original, FadeAudioClip { "clip", { 4410 }, { 8820 } }));
     require(editor.snapshot().project->audioClips.at("clip").fadeOut.value == 8820, "Fade lengths must reach the model");
     execute(Undo {}); require(*editor.snapshot().project == original, "Fade edit must undo exactly");
+    execute(plan(original, GainAudioClip { "clip", -12 }));
+    require(editor.snapshot().project->audioClips.at("clip").gainDb == -12, "Clip gain edit did not reach the model");
+    execute(Undo {});
+    require(*editor.snapshot().project == original, "Clip gain Undo must restore the source clip");
+    reject(original, GainAudioClip { "clip", 7 });
+    reject(original, GainAudioClip { "clip", std::numeric_limits<double>::quiet_NaN() });
+
+    auto overlap = original;
+    const auto rightHash = std::string(64, 'b');
+    overlap.assets.emplace(rightHash, AudioAsset { 48000, 1, { 48000 } });
+    overlap.audioClips.emplace("next", AudioClip { "audio-a", rightHash, { 1920 }, { 0 }, { 48000 }, { 0 }, { 1200 } });
+    Editor crossfadeEditor(overlap, "crossfade");
+    auto crossfade = planAudioCrossfade(overlap, "next", "clip");
+    require(std::holds_alternative<Apply>(crossfade), "Crossfade must accept either selection order");
+    require(crossfadeEditor.execute({ "apply", "crossfade", 0, std::get<Apply>(std::move(crossfade)) }).accepted,
+        "Crossfade must commit both clips together");
+    const auto faded = crossfadeEditor.snapshot().project;
+    require(faded->audioClips.at("clip").fadeOut.value == 22050 && faded->audioClips.at("next").fadeIn.value == 24000,
+        "The same timeline overlap must use each source sample rate");
+    require(faded->audioClips.at("clip").fadeIn.value == 2205 && faded->audioClips.at("next").fadeOut.value == 1200,
+        "Crossfade must preserve the outer fades");
+    require(crossfadeEditor.execute({ "undo", "crossfade", 1, Undo {} }).accepted
+        && *crossfadeEditor.snapshot().project == overlap, "One Undo must restore both clips");
+    overlap.audioClips.at("next").position = { 2880 };
+    require(std::holds_alternative<ValidationIssues>(planAudioCrossfade(overlap, "clip", "next")),
+        "Touching clip edges have no crossfade overlap");
+
     reject(original, MoveAudioClip { "missing", "audio-a", { 0 } });
     reject(original, MoveAudioClip { "clip", "missing", { 0 } });
     reject(original, MoveAudioClip { "clip", "audio-a", { -1 } });

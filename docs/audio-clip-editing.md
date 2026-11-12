@@ -47,3 +47,7 @@ flowchart LR
 2026-11-05 코어 편집 세부 검사 47개, 장치 없는 CTest 9/9, macOS 전체 CTest 15/15이 통과했다.
 
 근거: `src/project/AudioClipEdit.cpp`, `src/desktop/Timeline.cpp`, `src/desktop/Workspace.cpp`, `tests/AudioClipEditTests.cpp`, `tests/DesktopWorkflow.cpp`.
+
+## 클립 게인과 크로스페이드
+
+오디오 클립 하나를 선택해 **클립 dB**에 -60~+6 dB를 입력하고 **게인 적용**을 누른다. 같은 트랙에서 앞 클립의 끝과 뒤 클립의 시작이 겹치도록 배치한 뒤, 두 클립을 Shift+클릭으로 선택해 **크로스페이드**를 누른다. 겹친 길이는 각 오디오 파일의 샘플레이트로 환산한다. 바깥쪽 페이드와 원본 오디오는 유지되며, Undo 한 번으로 두 페이드를 함께 되돌릴 수 있다.

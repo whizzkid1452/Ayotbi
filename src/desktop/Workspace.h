@@ -28,6 +28,8 @@ private:
     void chooseProject();
     void refreshClipInspector();
     void applyFades();
+    void applyClipGain();
+    void applyCrossfade();
     void refreshTempo();
     void applyTempo();
     DesktopController controller_;
@@ -43,12 +45,14 @@ private:
     juce::ComboBox metronome_, countIn_;
     project::ProjectSnapshot tempoSource_;
     juce::Label status_, position_, recoveryStatus_;
-    juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_;
+    juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_, clipGainLabel_;
     juce::ComboBox clipSelector_;
     std::vector<project::Id> clipOptions_;
-    juce::TextEditor fadeIn_, fadeOut_;
+    juce::TextEditor fadeIn_, fadeOut_, clipGain_;
     juce::TextButton split_ { juce::String::fromUTF8("재생 위치에서 분할") },
         fades_ { juce::String::fromUTF8("페이드 적용") }, erase_ { juce::String::fromUTF8("클립 삭제") };
+    juce::TextButton setClipGain_ { juce::String::fromUTF8("게인 적용") },
+        crossfade_ { juce::String::fromUTF8("크로스페이드") };
     std::optional<project::AudioClip> shownClip_;
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;

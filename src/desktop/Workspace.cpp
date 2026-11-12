@@ -40,23 +40,32 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
     viewport_.setScrollBarsShown(true, true);
     viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
-    for (auto* button : { &split_, &fades_, &erase_ }) {
+    for (auto* button : { &split_, &fades_, &erase_, &setClipGain_, &crossfade_ }) {
         addAndMakeVisible(button);
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff29343f));
     }
     split_.onClick = [this] { timeline_.splitSelected(); };
     erase_.onClick = [this] { timeline_.deleteSelected(); };
     fades_.onClick = [this] { applyFades(); };
+    setClipGain_.onClick = [this] { applyClipGain(); };
+    crossfade_.onClick = [this] { applyCrossfade(); };
+    crossfade_.setTooltip(juce::String::fromUTF8("같은 트랙에서 겹치는 오디오 클립 두 개를 Shift+클릭으로 선택합니다."));
+    addAndMakeVisible(clipGain_);
+    clipGain_.setTitle(juce::String::fromUTF8("클립 게인 dB"));
+    clipGain_.setInputRestrictions(10, "-0123456789.");
+    clipGain_.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff222b35));
+    clipGain_.onReturnKey = [this] { applyClipGain(); };
     for (auto* field : { &fadeIn_, &fadeOut_ }) {
         addAndMakeVisible(field); field->setInputRestrictions(10, "0123456789.");
         field->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff222b35));
         field->onReturnKey = [this] { applyFades(); };
     }
     fadeIn_.setTitle(juce::String::fromUTF8("페이드 인 밀리초")); fadeOut_.setTitle(juce::String::fromUTF8("페이드 아웃 밀리초"));
-    for (auto* label : { &clipInfo_, &fadeInLabel_, &fadeOutLabel_ }) {
+    for (auto* label : { &clipInfo_, &fadeInLabel_, &fadeOutLabel_, &clipGainLabel_ }) {
         addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xff9baabd));
         label->setFont(juce::Font(juce::FontOptions(12.0f)));
     }
+    clipGainLabel_.setText(juce::String::fromUTF8("클립 dB"), juce::dontSendNotification);
     fadeInLabel_.setText(juce::String::fromUTF8("인 (ms)"), juce::dontSendNotification);
     fadeOutLabel_.setText(juce::String::fromUTF8("아웃 (ms)"), juce::dontSendNotification);
     addAndMakeVisible(clipSelector_); clipSelector_.setTitle(juce::String::fromUTF8("편집할 클립"));
@@ -219,7 +228,11 @@ void Workspace::resized()
 
     place(render_, 24, getHeight() - 90, 190, 28);
     place(recovery_, 220, getHeight() - 90, 154, 28);
-    recoveryStatus_.setBounds(left + w(390), getHeight() - 90, width - w(414), 28);
+    place(recoveryStatus_, 390, getHeight() - 90, 350, 28);
+    place(clipGainLabel_, 755, getHeight() - 90, 55, 28);
+    place(clipGain_, 810, getHeight() - 90, 56, 28);
+    place(setClipGain_, 875, getHeight() - 90, 86, 28);
+    place(crossfade_, 971, getHeight() - 90, 112, 28);
     viewport_.setBounds(left, 128, width, getHeight() - 268);
 
     const int inspectorY = getHeight() - 130;
@@ -272,8 +285,16 @@ void Workspace::refreshClipInspector()
     for (const auto& [id, clip] : project.audioClips) addClipOption(id, clip);
     for (const auto& [id, clip] : project.midiClips) addClipOption(id, clip);
 
-    if (timeline_.selectedClips().size() > 1) {
-        const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
+    const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
+    const auto& selectedClips = timeline_.selectedClips();
+    crossfade_.setEnabled(editable && selectedClips.size() == 2 && std::all_of(selectedClips.begin(), selectedClips.end(),
+        [&](const auto& id) { return project.audioClips.contains(id); }));
+    const bool gainEditable = editable && selectedClips.size() == 1 && project.audioClips.contains(timeline_.selectedClip());
+    clipGain_.setEnabled(gainEditable);
+    setClipGain_.setEnabled(gainEditable);
+
+    if (selectedClips.size() > 1) {
+        clipGain_.clear();
         clipInfo_.setText(juce::String(static_cast<int>(timeline_.selectedClips().size()))
             + juce::String::fromUTF8("개 클립 선택 · 오른쪽 클릭으로 편집"), juce::dontSendNotification);
         split_.setEnabled(false);
@@ -289,7 +310,6 @@ void Workspace::refreshClipInspector()
     const auto selected = project.audioClips.find(timeline_.selectedClip());
     const bool enabled = selected != project.audioClips.end();
     const auto midi = project.midiClips.find(timeline_.selectedClip());
-    const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
     const bool hasSelection = enabled || midi != project.midiClips.end();
     split_.setEnabled(editable && hasSelection);
     erase_.setEnabled(editable && hasSelection);
@@ -297,6 +317,7 @@ void Workspace::refreshClipInspector()
     fadeIn_.setEnabled(editable && enabled);
     fadeOut_.setEnabled(editable && enabled);
     if (!enabled) {
+        clipGain_.clear();
         const auto hint = midi != project.midiClips.end()
             ? juce::String::fromUTF8("미디 클립 · 길이 ") + juce::String(static_cast<double>(midi->second.length.value) / project.ticksPerQuarter, 2)
                 + juce::String::fromUTF8("박 · 양쪽 끝 드래그로 트림")
@@ -312,10 +333,33 @@ void Workspace::refreshClipInspector()
         + juce::String::fromUTF8("초 · 길이 ") + juce::String(static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz, 3)
         + juce::String::fromUTF8("초"), juce::dontSendNotification);
     if (!shownClip_ || *shownClip_ != clip || shownId_ != selected->first) {
+        clipGain_.setText(juce::String(clip.gainDb, 2), false);
         fadeIn_.setText(juce::String(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * 1000, 2), false);
         fadeOut_.setText(juce::String(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * 1000, 2), false);
         shownClip_ = clip; shownId_ = selected->first;
     }
+}
+
+void Workspace::applyClipGain()
+{
+    const auto input = clipGain_.getText().trim();
+    const auto digits = input.startsWithChar('-') ? input.substring(1) : input;
+    if (digits.removeCharacters(".").isEmpty() || !digits.containsOnly("0123456789.")
+        || digits.indexOfChar('.') != digits.lastIndexOfChar('.')) {
+        status_.setText(juce::String::fromUTF8("클립 게인은 -60~+6 dB로 입력해주세요."), juce::dontSendNotification);
+        return;
+    }
+
+    controller_.editClip(project::GainAudioClip { timeline_.selectedClip(), input.getDoubleValue() }, controller_.snapshot());
+}
+
+void Workspace::applyCrossfade()
+{
+    const auto& selected = timeline_.selectedClips();
+    if (selected.size() != 2) return;
+
+    const auto source = controller_.snapshot();
+    controller_.applyClipCommands(project::planAudioCrossfade(*source.project, *selected.begin(), *selected.rbegin()), source);
 }
 
 void Workspace::applyFades()

@@ -81,6 +81,10 @@ AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdi
                 || operation.fadeOut.value > clip.sourceLength.value - operation.fadeIn.value)
                 return failure(operation.clipId, "invalid_fade", "Fade lengths must fit inside the audio clip");
             clip.fadeIn = operation.fadeIn; clip.fadeOut = operation.fadeOut;
+        } else if constexpr (std::is_same_v<Operation, GainAudioClip>) {
+            if (!std::isfinite(operation.gainDb) || operation.gainDb < -60 || operation.gainDb > 6)
+                return failure(operation.clipId, "invalid_clip_gain", "클립 게인은 -60~+6 dB로 입력해주세요.");
+            clip.gainDb = operation.gainDb;
         } else if constexpr (std::is_same_v<Operation, SplitAudioClip>) {
             if (operation.rightClipId.empty() || project.audioClips.contains(operation.rightClipId))
                 return failure(operation.clipId, "duplicate_clip", "The right clip requires a fresh ID");
@@ -103,6 +107,45 @@ AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdi
         }
         return Apply { { Put<AudioClip> { operation.clipId, clip, PutMode::replace } } };
     }, edit);
+}
+
+AudioClipEditResult planAudioCrossfade(const Project& project, const Id& first, const Id& second)
+{
+    auto left = project.audioClips.find(first);
+    auto right = project.audioClips.find(second);
+    if (left == project.audioClips.end() || right == project.audioClips.end() || left == right
+        || left->second.trackId != right->second.trackId)
+        return failure(first, "invalid_crossfade_selection", "같은 트랙의 오디오 클립 두 개를 선택해주세요.");
+
+    if (left->second.position > right->second.position) std::swap(left, right);
+    auto earlier = left->second;
+    auto later = right->second;
+    const auto leftAsset = project.assets.find(earlier.assetHash);
+    const auto rightAsset = project.assets.find(later.assetHash);
+    if (leftAsset == project.assets.end() || rightAsset == project.assets.end()
+        || leftAsset->second.sampleRateHz <= 0 || rightAsset->second.sampleRateHz <= 0)
+        return failure(first, "missing_asset", "클립의 원본 오디오를 확인해주세요.");
+
+    const auto leftRate = leftAsset->second.sampleRateHz;
+    const auto rightRate = rightAsset->second.sampleRateHz;
+    const long double leftStart = secondsAtTicks(project, earlier.position);
+    const long double rightStart = secondsAtTicks(project, later.position);
+    const auto leftEnd = leftStart + static_cast<long double>(earlier.sourceLength.value) / leftRate;
+    const auto rightEnd = rightStart + static_cast<long double>(later.sourceLength.value) / rightRate;
+    if (!(leftStart < rightStart && rightStart < leftEnd && leftEnd < rightEnd))
+        return failure(first, "invalid_crossfade_overlap", "앞 클립의 끝과 뒤 클립의 시작이 겹치는 구간이 필요합니다.");
+
+    const auto overlap = leftEnd - rightStart;
+    const auto fadeOut = std::round(overlap * leftRate);
+    const auto fadeIn = std::round(overlap * rightRate);
+    if (fadeOut < 1 || fadeIn < 1 || fadeOut > earlier.sourceLength.value - earlier.fadeIn.value
+        || fadeIn > later.sourceLength.value - later.fadeOut.value)
+        return failure(first, "crossfade_conflicts_with_fade", "겹치는 구간과 기존 바깥쪽 페이드가 클립 길이 안에 있어야 합니다.");
+
+    earlier.fadeOut.value = static_cast<std::int64_t>(fadeOut);
+    later.fadeIn.value = static_cast<std::int64_t>(fadeIn);
+    return Apply { { Put<AudioClip> { left->first, earlier, PutMode::replace },
+        Put<AudioClip> { right->first, later, PutMode::replace } } };
 }
 
 }

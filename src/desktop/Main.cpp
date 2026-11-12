@@ -123,10 +123,11 @@ public:
             });
             return;
         }
-        if (commandLine.trim() == "--recording-workflow-test") {
+        const auto recordingCountInTest = commandLine.trim() == "--recording-count-in-workflow-test";
+        if (recordingCountInTest || commandLine.trim() == "--recording-workflow-test") {
             workflow_ = desktop::testing::startRecordingWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
-            });
+            }, recordingCountInTest);
             return;
         }
         if (commandLine.trim() == "--workflow-test") {

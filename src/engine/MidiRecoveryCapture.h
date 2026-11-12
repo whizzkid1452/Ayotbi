@@ -8,12 +8,13 @@ namespace ayotbi::engine {
 // raw messages to the control thread; input callbacks never allocate or write.
 class MidiRecoveryCapture final : private tracktion::engine::InputDeviceInstance::Consumer {
 public:
-    MidiRecoveryCapture(tracktion::engine::InputDeviceInstance&, project::ProjectSnapshot, project::Ticks origin);
+    MidiRecoveryCapture(tracktion::engine::InputDeviceInstance&, project::ProjectSnapshot);
     ~MidiRecoveryCapture() override;
+    void setOrigin(project::Ticks origin) { origin_ = origin; }
     void drain();
     [[nodiscard]] bool failed() const { return failed_.load(); }
     [[nodiscard]] storage::StoreResult<std::optional<MidiBackup>> snapshot();
-    [[nodiscard]] project::Ticks origin() const { return origin_; }
+    [[nodiscard]] project::Ticks origin() const { return origin_.value_or(project::Ticks {}); }
 private:
     void handleIncomingMidiMessage(const juce::MidiMessage&, tracktion::engine::MPESourceID) override;
     struct Packet { double seconds = 0; int size = 0; std::array<juce::uint8, 1024> bytes; };
@@ -24,7 +25,7 @@ private:
     juce::WeakReference<tracktion::engine::InputDeviceInstance> instance_;
     tracktion::engine::EditPlaybackContext& context_;
     project::ProjectSnapshot source_;
-    project::Ticks origin_;
+    std::optional<project::Ticks> origin_;
     juce::MidiMessageSequence messages_;
     std::size_t bytes_ = 0;
     std::string id_ = juce::Uuid().toString().toStdString();

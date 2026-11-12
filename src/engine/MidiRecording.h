@@ -3,6 +3,7 @@
 #include "TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
 #include "PluginLatency.h"
+#include "RecordingCountIn.h"
 
 namespace ayotbi::engine {
 class MidiRecoveryCapture;
@@ -20,7 +21,7 @@ public:
     explicit MidiRecording(tracktion::engine::Engine&);
     ~MidiRecording() override;
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const project::ProjectSnapshot&,
-        const juce::String& inputId, const project::Id& trackId, bool record);
+        const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn = RecordingCountIn::off);
     void stop();
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }
@@ -31,6 +32,7 @@ public:
     std::function<void(MidiRecordingResult)> onFinished;
 
 private:
+    void recordingStarted(tracktion::engine::SyncPoint, std::optional<tracktion::TimeRange>) override;
     void recordingAboutToStart(tracktion::engine::InputDeviceInstance&, tracktion::engine::EditItemID) override;
     void recordingFinished(tracktion::engine::InputDeviceInstance&, tracktion::engine::EditItemID,
         const juce::ReferenceCountedArray<tracktion::engine::Clip>&) override;

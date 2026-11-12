@@ -2,6 +2,7 @@
 
 #include "TracktionProjectRuntime.h"
 #include "PluginLatency.h"
+#include "RecordingCountIn.h"
 
 #include <atomic>
 
@@ -55,7 +56,7 @@ public:
     // Device configuration is separate, allowing the same path to accept physical
     // and hosted devices. The Edit must remain alive until detach().
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const project::Id& target,
-        const juce::File& destination, const AudioDeviceConfiguration&, bool record, bool monitor);
+        const juce::File& destination, const AudioDeviceConfiguration&, bool record, bool monitor, RecordingCountIn = RecordingCountIn::off);
     void stop();
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }

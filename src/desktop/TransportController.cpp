@@ -74,4 +74,29 @@ void DesktopController::applyPlaybackLoop()
     transport.looping = loop->enabled;
 }
 
+void DesktopController::setMetronome(MetronomeMode mode)
+{
+    if (editingLocked() || inputActive() || metronome_ == mode) return;
+
+    metronome_ = mode;
+    applyMetronome();
+    if (onChange) onChange();
+}
+
+void DesktopController::setRecordingCountIn(engine::RecordingCountIn countIn)
+{
+    if (editingLocked() || inputActive() || countIn_ == countIn) return;
+
+    countIn_ = countIn;
+    if (onChange) onChange();
+}
+
+void DesktopController::applyMetronome()
+{
+    auto& edit = runtime().edit();
+    edit.clickTrackEmphasiseBars = true;
+    edit.clickTrackRecordingOnly = metronome_ == MetronomeMode::recordingOnly;
+    edit.clickTrackEnabled = metronome_ != MetronomeMode::off;
+}
+
 }

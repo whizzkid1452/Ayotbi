@@ -63,7 +63,7 @@ MidiRecording::MidiRecording(te::Engine& engine) : engine_(engine) {}
 MidiRecording::~MidiRecording() { onFinished = {}; detach(); }
 
 juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot& source,
-    const juce::String& inputId, const project::Id& trackId, bool record)
+    const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 MIDI 입력 중입니다."));
     const auto track = source.project->tracks.find(trackId);
@@ -84,7 +84,9 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     input_->setManualAdjustmentMs(0); input_->quantisation.setProportion(0);
     input_->mergeRecordings = false; input_->replaceExistingClips = false; input_->recordToNoteAutomation = false;
     flushDeviceUpdates(engine_);
-    auto& transport = edit.getTransport(); transport.looping = false; edit.setCountInMode(te::Edit::CountIn::none);
+    auto& transport = edit.getTransport();
+    transport.looping = false;
+    edit.setCountInMode(countInMode(countIn, record));
     transport.ensureContextAllocated();
     bool assigned = false;
     for (auto* instance : edit.getAllInputDevices()) {
@@ -146,12 +148,19 @@ void MidiRecording::recordingAboutToStart(te::InputDeviceInstance& input, te::Ed
         captureStarted_ = true;
         if (record_) {
             try {
-                const auto origin = project::ticksAtSeconds(*source_.project, edit_->getTransport().getPosition().inSeconds());
-                if (!origin) throw std::runtime_error("MIDI 복구 시작 위치가 유효하지 않습니다.");
-                recovery_ = std::make_unique<MidiRecoveryCapture>(input, source_, *origin);
+                recovery_ = std::make_unique<MidiRecoveryCapture>(input, source_);
             } catch (const std::exception& error) { recoveryError_ = storage::StoreError { "midi_recovery_capture", error.what(), {} }; }
         }
     }
+}
+
+void MidiRecording::recordingStarted(te::SyncPoint start, std::optional<tracktion::TimeRange>)
+{
+    if (!recovery_) return;
+
+    const auto origin = project::ticksAtSeconds(*source_.project, start.time.inSeconds());
+    if (origin) recovery_->setOrigin(*origin);
+    else recoveryError_ = storage::StoreError { "midi_recovery_capture", "MIDI 복구 시작 위치가 유효하지 않습니다.", {} };
 }
 
 void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
@@ -202,6 +211,11 @@ void MidiRecording::timerCallback()
         if (!pending_) pending_ = MidiRecordingResult { {}, {}, storage::StoreError { "midi_disconnected", "MIDI 입력이 해제되었거나 녹음 시간 제한에 도달했습니다.", {} }, true };
         else pending_->interrupted = true;
     } else if (record_ && !edit_->getTransport().isRecording() && !edit_->getTransport().isRecordingStopping()) {
+        if (stopRequested_) {
+            pending_ = MidiRecordingResult {};
+            return;
+        }
+
         pending_ = MidiRecordingResult { {}, {}, storage::StoreError { "midi_not_recording", "MIDI 녹음을 시작하지 못했습니다.", {} }, false };
     }
 }

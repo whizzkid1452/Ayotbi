@@ -59,7 +59,7 @@ AudioRecording::AudioRecording(te::Engine& engine, RecordingDiagnostics& diagnos
 AudioRecording::~AudioRecording() { onFinished = {}; detach(); }
 
 juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, const juce::File& destination,
-    const AudioDeviceConfiguration& configuration, bool record, bool monitor)
+    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
     auto& devices = engine_.getDeviceManager();
@@ -92,7 +92,7 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
     input->setRecordAdjustmentMs(configuration.manualAdjustmentMs);
     if (record) input->setFilenameMask(destination.getChildFile("take_%take%").getFullPathName());
     input->setMonitorMode(monitor ? te::InputDevice::MonitorMode::on : te::InputDevice::MonitorMode::off);
-    edit.setCountInMode(te::Edit::CountIn::none);
+    edit.setCountInMode(countInMode(countIn, record));
     auto& transport = edit.getTransport();
     transport.looping = false;
     transport.ensureContextAllocated();

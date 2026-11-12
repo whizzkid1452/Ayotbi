@@ -121,8 +121,10 @@ private:
     {
         result_.reset(); stopped_ = false; injection_.store(-1); outputPeak_.store(0);
         edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
-        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record);
+        const auto countIn = phase_ == 0 ? engine::RecordingCountIn::twoBars : engine::RecordingCountIn::off;
+        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn);
         require(started.wasOk(), started.getErrorMessage().toStdString());
+        if (phase_ == 0) require(edit().getNumCountInBeats() == 8, "MIDI recording did not configure two count-in bars");
     }
     void publishAndRender(const engine::MidiRecordingResult& result)
     {
@@ -162,7 +164,11 @@ private:
                 require(lastPeak_.load() < 0.00001f, "Held MIDI note remained audible after disconnect/panic");
                 phase_ = 4; startTake(true); return;
             }
-            if (injection_.load() == -1 && edit().getTransport().isPlaying()) injection_.store(phase_);
+            const auto& transport = edit().getTransport();
+            if (phase_ == 0 && transport.isPlaying() && transport.getPosition().inSeconds() < 0.0)
+                observedCountIn_ = true;
+            if (injection_.load() == -1 && transport.isPlaying() && (phase_ != 0 || transport.getPosition().inSeconds() >= 0.0))
+                injection_.store(phase_);
             if (!stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
                 if (phase_ == 0 || phase_ == 1) {
                     const auto progress = stored(recorder_->recoveryBackup()); require(progress.has_value(), "Ongoing MIDI recovery is missing");
@@ -189,6 +195,7 @@ private:
             auto result = std::move(*result_); result_.reset(); recorder_->detach();
             require(outputPeak_.load() > 0.01f, "Live MIDI monitoring emitted silence");
             if (phase_ == 0) {
+                require(observedCountIn_, "MIDI recording began without the count-in");
                 stopAudio(); publishAndRender(result); phase_ = 1;
                 // Restart the same real-time driver after the offline/save checks.
                 stopping_.store(false); prepareNextAudio(); startTake(true);
@@ -256,6 +263,7 @@ private:
     std::atomic<float> outputPeak_ { 0 }, lastPeak_ { 0 };
     double began_ = juce::Time::getMillisecondCounterHiRes();
     int phase_ = 0, stoppedAt_ = 0;
+    bool observedCountIn_ = false;
     bool stopped_ = false;
 };
 }

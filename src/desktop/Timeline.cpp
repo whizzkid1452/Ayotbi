@@ -124,7 +124,20 @@ void Timeline::paint(juce::Graphics& g)
     g.setFont(juce::FontOptions(12.0f));
     g.setColour(juce::Colour(0xff94a2b3));
     g.drawText(juce::String::fromUTF8("트랙 / 원본 샘플레이트"), 20, 0, headerWidth - 28, rulerHeight, juce::Justification::centredLeft);
-    const double secondsPerBar = 240.0 / project.tempoMap.front().bpm;
+    const auto barStep = project::gridStep(project, project::GridDivision::bar).value();
+    const double secondsPerBar = project::secondsAtTicks(project, barStep);
+    const auto snapStep = controller_.snapStep();
+    const double snapPixels = project::secondsAtTicks(project, snapStep) * pixelsPerSecond_;
+    if (snapStep.value > 0 && snapStep < barStep && snapPixels >= 8.0) {
+        const int first = std::max(0, static_cast<int>((visible.getX() - headerWidth) / snapPixels));
+        const int last = static_cast<int>((visible.getRight() - headerWidth) / snapPixels) + 1;
+        g.setColour(grid.withMultipliedAlpha(0.55f));
+        for (int index = first; index <= last; ++index) {
+            const int x = headerWidth + static_cast<int>(index * snapPixels);
+            g.drawVerticalLine(x, static_cast<float>(rulerHeight), static_cast<float>(getHeight()));
+        }
+    }
+
     const int firstBar = std::max(0, static_cast<int>((visible.getX() - headerWidth) / pixelsPerSecond_ / secondsPerBar));
     const int lastBar = static_cast<int>((visible.getRight() - headerWidth) / pixelsPerSecond_ / secondsPerBar) + 1;
     for (int bar = firstBar; bar <= lastBar; ++bar) {
@@ -234,12 +247,12 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         const auto bounds = clipBounds(project, hit->second);
         const auto mode = event.x - bounds.getX() < 8 ? DragMode::trimLeft
             : bounds.getRight() - event.x < 8 ? DragMode::trimRight : DragMode::move;
-        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, mode, event.position.x };
+        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, mode, event.position.x, controller_.snapStep() };
         selectClip(hit->first);
         return;
     }
     if (const auto* hit = clipAt(project, project.midiClips, event.getPosition())) {
-        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, DragMode::move, event.position.x };
+        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, DragMode::move, event.position.x, controller_.snapStep() };
         selectClip(hit->first);
         return;
     }
@@ -257,7 +270,7 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         gesture.preview = std::visit([&](auto clip) -> TimelineClip {
             const double start = project::secondsAtTicks(project, clip.position);
             if (const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, start + delta)))
-                clip.position = *position;
+                clip.position = delta == 0.0 ? clip.position : project::snapTicks(*position, gesture.snapStep);
 
             if (event.y >= rulerHeight) {
                 const auto row = static_cast<std::size_t>((event.y - rulerHeight) / trackHeight);
@@ -276,16 +289,24 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     const auto& asset = project.assets.at(original.assetHash);
     auto preview = original;
     const double start = project::secondsAtTicks(project, original.position);
+    const auto snappedDelta = [&](double edge) {
+        if (gesture.snapStep.value == 0 || delta == 0.0) return delta;
+        const auto ticks = project::ticksAtSeconds(project, std::max(0.0, edge + delta));
+        if (!ticks) return delta;
+        return project::secondsAtTicks(project, project::snapTicks(*ticks, gesture.snapStep)) - edge;
+    };
+
     if (gesture.mode == DragMode::trimLeft) {
         const auto earliest = std::max(-original.sourceOffset.value, -static_cast<std::int64_t>(std::floor(start * asset.sampleRateHz)));
-        const auto samples = juce::jlimit(earliest, original.sourceLength.value - 1, static_cast<std::int64_t>(std::llround(delta * asset.sampleRateHz)));
+        const auto samples = juce::jlimit(earliest, original.sourceLength.value - 1, static_cast<std::int64_t>(std::llround(snappedDelta(start) * asset.sampleRateHz)));
         preview.sourceOffset.value += samples; preview.sourceLength.value -= samples;
         const auto position = project::ticksAtSeconds(project, std::max(0.0, start + static_cast<double>(samples) / asset.sampleRateHz));
         if (!position) return;
         preview.position = *position;
     } else {
+        const auto end = start + static_cast<double>(original.sourceLength.value) / asset.sampleRateHz;
         preview.sourceLength.value = juce::jlimit(std::int64_t { 1 }, asset.length.value - original.sourceOffset.value,
-            original.sourceLength.value + static_cast<std::int64_t>(std::llround(delta * asset.sampleRateHz)));
+            original.sourceLength.value + static_cast<std::int64_t>(std::llround(snappedDelta(end) * asset.sampleRateHz)));
     }
     preview.fadeIn.value = std::min(preview.fadeIn.value, preview.sourceLength.value);
     preview.fadeOut.value = std::min(preview.fadeOut.value, preview.sourceLength.value - preview.fadeIn.value);

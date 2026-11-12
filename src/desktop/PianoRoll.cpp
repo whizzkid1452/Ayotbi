@@ -29,7 +29,6 @@ void PianoRoll::setClip(project::Id id)
     if (clipId_ == id) return;
     clipId_ = std::move(id); gesture_.reset(); selectNotes({}); refresh();
 }
-void PianoRoll::setGrid(project::Ticks grid) { if (grid.value > 0) grid_ = grid; }
 void PianoRoll::refresh()
 {
     const auto source = controller_.snapshot();
@@ -78,7 +77,7 @@ void PianoRoll::paint(juce::Graphics& g)
         if (pitch % 12 == 0 || rowHeight >= 16) g.drawText(juce::MidiMessage::getMidiNoteName(pitch, true, true, 4), 4, y, keyWidth - 8, rowHeight, juce::Justification::centredLeft);
     }
     const double tickWidth = pixelsPerQuarter_ / source.project->ticksPerQuarter;
-    const double desired = static_cast<double>(grid_.value) * tickWidth;
+    const double desired = static_cast<double>(controller_.snapStep().value) * tickWidth;
     const auto stride = static_cast<std::int64_t>(std::max(1.0, std::ceil(8.0 / std::max(0.000001, desired))));
     const double gridPixels = desired * static_cast<double>(stride);
     if (gridPixels > 0) {
@@ -130,7 +129,7 @@ void PianoRoll::mouseDown(const juce::MouseEvent& event)
     selectNotes(std::move(selected)); if (!selected_.contains(hit)) return;
     const bool resize = event.position.x >= bounds(current->notes.at(hit), source.project->ticksPerQuarter).getRight() - 6;
     if (resize) selectNotes({ hit });
-    Gesture gesture { source, {}, {}, event.position, resize };
+    Gesture gesture { source, {}, {}, event.position, resize, controller_.snapStep() };
     for (const auto& id : selected_) gesture.original.emplace(id, current->notes.at(id));
     gesture.preview = gesture.original; gesture_ = std::move(gesture);
 }
@@ -141,8 +140,12 @@ void PianoRoll::mouseDoubleClick(const juce::MouseEvent& event)
     if (!current) return;
     for (const auto& [id, note] : current->notes) { (void)id; if (bounds(note, source.project->ticksPerQuarter).contains(event.position)) return; }
     const auto raw = (event.x - keyWidth) / pixelsPerQuarter_ * source.project->ticksPerQuarter;
-    auto tick = roundedWithin(raw, 0, current->length.value - 1); tick -= tick % grid_.value;
-    project::Note note { { tick }, { std::min(grid_.value, current->length.value - tick) }, juce::jlimit(0, 127, 127 - (event.y - rulerHeight) / rowHeight), 100 };
+    auto tick = roundedWithin(raw, 0, current->length.value - 1);
+    const auto step = controller_.snapStep().value;
+    if (step > 0) tick -= tick % step;
+    const auto defaultLength = step > 0 ? step : std::max(1, source.project->ticksPerQuarter / 4);
+    project::Note note { { tick }, { std::min(defaultLength, current->length.value - tick) },
+        juce::jlimit(0, 127, 127 - (event.y - rulerHeight) / rowHeight), 100 };
     const auto id = juce::Uuid().toString().toStdString();
     gesture_.reset();
     if (controller_.editMidi(project::AddMidiNote { clipId_, id, note }, source)) { selectNotes({ id }); refresh(); }
@@ -159,14 +162,17 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& event)
     }
     // Movement limits are shared by the selection, preserving relative spacing.
     const long double raw = (event.position.x - gesture.origin.x) / pixelsPerQuarter_ * gesture.source.project->ticksPerQuarter;
-    const auto delta = roundedWithin(std::round(raw / grid_.value) * grid_.value, left, right);
+    const auto dragTicks = roundedWithin(raw, left, right);
+    const auto delta = std::clamp(project::snapTicks({ dragTicks }, gesture.snapStep).value, left, right);
     const auto pitchDelta = juce::jlimit(lowPitch, highPitch, static_cast<int>(std::round((gesture.origin.y - event.position.y) / rowHeight)));
     gesture.preview = gesture.original;
     for (auto& [id, note] : gesture.preview) {
         (void)id;
         if (gesture.resize) {
             const auto length = static_cast<long double>(note.length.value) + raw;
-            note.length.value = roundedWithin(std::round(length / grid_.value) * grid_.value, 1, current->length.value - note.position.value);
+            const auto available = current->length.value - note.position.value;
+            const auto requested = roundedWithin(length, 1, available);
+            note.length.value = std::clamp(project::snapTicks({ requested }, gesture.snapStep).value, std::int64_t { 1 }, available);
         } else { note.position.value += delta; note.pitch += pitchDelta; }
     }
     repaint();
@@ -186,7 +192,9 @@ void PianoRoll::selectAll()
 }
 void PianoRoll::quantizeSelected()
 {
-    if (!selected_.empty()) controller_.editMidi(project::QuantizeMidiNotes { clipId_, { selected_.begin(), selected_.end() }, grid_ }, controller_.snapshot());
+    const auto step = controller_.snapStep();
+    if (step.value > 0 && !selected_.empty())
+        controller_.editMidi(project::QuantizeMidiNotes { clipId_, { selected_.begin(), selected_.end() }, step }, controller_.snapshot());
     refresh();
 }
 void PianoRoll::deleteSelected()

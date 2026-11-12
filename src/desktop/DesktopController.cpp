@@ -171,6 +171,44 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     return true;
 }
 
+bool DesktopController::editTempo(double bpm, const model::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision) {
+        changed(juce::String::fromUTF8("BPM 입력 중 프로젝트가 바뀌었습니다. 다시 입력해주세요."));
+        return false;
+    }
+
+    auto planned = model::planTempoEdit(*current.project, bpm);
+    if (const auto* issues = std::get_if<model::ValidationIssues>(&planned)) {
+        const auto message = issues->front().code == "invalid_bpm"
+            ? juce::String::fromUTF8("BPM은 20~300 사이의 숫자를 입력해주세요.")
+            : juce::String::fromUTF8("단일 BPM 프로젝트에서 템포를 변경할 수 있습니다.");
+        changed(message);
+        return false;
+    }
+
+    return execute(std::get<model::Apply>(std::move(planned)));
+}
+
+model::GridDivision DesktopController::gridDivision() const
+{
+    return model::gridStep(*snapshot().project, gridDivision_) ? gridDivision_ : model::GridDivision::quarter;
+}
+
+model::Ticks DesktopController::snapStep() const
+{
+    return model::gridStep(*snapshot().project, gridDivision()).value_or(model::Ticks {});
+}
+
+void DesktopController::setGridDivision(model::GridDivision division)
+{
+    if (gridDivision_ == division || !model::gridStep(*snapshot().project, division)) return;
+
+    gridDivision_ = division;
+    if (onChange) onChange();
+}
+
 bool DesktopController::editClip(const model::AudioClipEdit& edit, const model::ProjectSnapshot& expected)
 {
     const auto current = snapshot();

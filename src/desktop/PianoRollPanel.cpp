@@ -1,4 +1,6 @@
 #include "PianoRollPanel.h"
+#include "GridSelector.h"
+
 #include <cmath>
 #include <limits>
 
@@ -18,16 +20,13 @@ public:
         addAndMakeVisible(viewport_); viewport_.setViewedComponent(&roll_, false); viewport_.setScrollBarsShown(true, true);
         viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
         viewport_.onScroll = [this] { repaint(0, 146, 1000, 28); };
-        for (auto* combo : { &target_, &clips_, &grid_ }) addAndMakeVisible(combo);
+        for (auto* combo : { &target_, &clips_ }) addAndMakeVisible(combo);
+        addAndMakeVisible(grid_);
         target_.setTitle(juce::String::fromUTF8("새 클립의 MIDI 트랙")); clips_.setTitle(juce::String::fromUTF8("편집할 MIDI 클립"));
         clips_.onChange = [this] {
             const auto index = clips_.getSelectedItemIndex();
             if (index >= 0 && index < static_cast<int>(clipIds_.size())) { roll_.setClip(clipIds_[static_cast<std::size_t>(index)]); refreshInspector(); }
         };
-        grid_.setTitle(juce::String::fromUTF8("노트 편집 격자"));
-        for (const auto& [id, name] : std::vector<std::pair<int, juce::String>> { { 1, "1/4" }, { 2, "1/8" }, { 4, "1/16" }, { 8, "1/32" } }) grid_.addItem(name, id);
-        grid_.setSelectedId(4, juce::dontSendNotification);
-        grid_.onChange = [this] { updateGrid(); };
         for (auto* button : { &track_, &newClip_, &all_, &quantize_, &erase_, &add_, &apply_, &undo_, &redo_, &play_ }) addAndMakeVisible(button);
         track_.onClick = [this] { controller_.addMidiTrack(); refreshLists(true); };
         newClip_.onClick = [this] { createClip(); };
@@ -47,7 +46,7 @@ public:
         fields_[0].setText("1"); fields_[1].setText("1"); fields_[2].setText("60"); fields_[3].setText("100");
         for (auto* label : { &shared_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffa9b8c9)); }
         roll_.onSelection = [this] { refreshInspector(); };
-        refreshLists(false); updateGrid(); timerCallback(); startTimerHz(10);
+        refreshLists(false); timerCallback(); startTimerHz(10);
         viewport_.setViewPosition(0, (127 - 72) * PianoRoll::rowHeight);
     }
     ~PianoRollPanel() override { stopTimer(); roll_.onSelection = {}; viewport_.setViewedComponent(nullptr, false); }
@@ -72,13 +71,6 @@ public:
         shared_.setBounds(578, 576, 398, 40); status_.setBounds(20, 620, 956, 24);
     }
 private:
-    void updateGrid()
-    {
-        const auto resolution = controller_.snapshot().project->ticksPerQuarter;
-        for (int divisor : { 1, 2, 4, 8 }) grid_.setItemEnabled(divisor, resolution % divisor == 0);
-        if (resolution % std::max(1, grid_.getSelectedId()) != 0) grid_.setSelectedId(1, juce::dontSendNotification);
-        roll_.setGrid({ std::max(1, resolution / std::max(1, grid_.getSelectedId())) }); roll_.repaint();
-    }
     void refreshLists(bool lastTrack)
     {
         const auto source = controller_.snapshot();
@@ -99,7 +91,7 @@ private:
         }
         if (clips_.getSelectedId() == 0 && !clipIds_.empty()) { clips_.setSelectedId(1, juce::dontSendNotification); roll_.setClip(clipIds_.front()); }
         if (clipIds_.empty()) roll_.setClip({});
-        generation_ = source.generation; revision_ = source.revision; updateGrid();
+        generation_ = source.generation; revision_ = source.revision;
     }
     void createClip()
     {
@@ -107,7 +99,7 @@ private:
         const auto source = controller_.snapshot(); const auto position = project::ticksAtSeconds(*source.project, controller_.positionSeconds());
         if (!position) return;
         const auto id = juce::Uuid().toString().toStdString();
-        if (controller_.editMidi(project::CreateMidiClip { id, juce::Uuid().toString().toStdString(), trackIds_[static_cast<std::size_t>(index)], *position,
+        if (controller_.editMidi(project::CreateMidiClip { id, juce::Uuid().toString().toStdString(), trackIds_[static_cast<std::size_t>(index)], project::snapTicks(*position, controller_.snapStep()),
             { static_cast<std::int64_t>(source.project->ticksPerQuarter) * 16 } }, source)) { roll_.setClip(id); refreshLists(false); }
     }
     void refreshInspector()
@@ -154,12 +146,14 @@ private:
     }
     void timerCallback() override
     {
-        refreshLists(false); roll_.refresh(); refreshInspector();
+        refreshLists(false); grid_.refresh(); roll_.refresh(); refreshInspector();
         const bool available = !controller_.busy() && !controller_.inputActive();
         const bool hasClip = controller_.snapshot().project->midiClips.contains(roll_.clipId());
         for (auto* button : { &track_, &newClip_ }) button->setEnabled(available);
         for (auto* button : { &add_, &all_ }) button->setEnabled(available && hasClip);
-        for (auto* button : { &quantize_, &erase_ }) button->setEnabled(available && !roll_.selectedNotes().empty());
+        const bool hasSelection = !roll_.selectedNotes().empty();
+        erase_.setEnabled(available && hasSelection);
+        quantize_.setEnabled(available && hasSelection && controller_.snapStep().value > 0);
         apply_.setEnabled(available && shown_.has_value());
         undo_.setEnabled(!controller_.inputActive() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && controller_.canRedo());
         roll_.setEnabled(!controller_.inputActive());
@@ -169,7 +163,8 @@ private:
     DesktopController& controller_;
     PianoRoll roll_;
     NoteViewport viewport_;
-    juce::ComboBox target_, clips_, grid_;
+    juce::ComboBox target_, clips_;
+    GridSelector grid_ { controller_ };
     juce::TextEditor fields_[4]; juce::Label labels_[4], shared_, status_;
     juce::TextButton track_ { juce::String::fromUTF8("트랙 추가") }, newClip_ { juce::String::fromUTF8("현재 위치에 4마디") },
         all_ { juce::String::fromUTF8("전체 선택") }, quantize_ { juce::String::fromUTF8("선택 퀀타이즈") }, erase_ { juce::String::fromUTF8("선택 삭제") },

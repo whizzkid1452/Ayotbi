@@ -164,6 +164,7 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     const bool replaced = &session_->runtime() != previousRuntime;
     if (!result.changedPaths.empty()) pristine_ = false;
     if (replaced) {
+        applyPlaybackLoop();
         seek(position);
     }
     changed(juce::String::fromUTF8("편집 반영됨"));
@@ -430,7 +431,12 @@ void DesktopController::playPause()
         engine::flushDeviceUpdates(*self.engine_);
         self.runtime().edit().dispatchPendingUpdatesSynchronously();
         auto& transport = self.runtime().edit().getTransport();
-        transport.looping = false; transport.play(false);
+        self.applyPlaybackLoop();
+        if (transport.looping) {
+            const auto range = transport.getLoopRange();
+            if (!range.contains(transport.getPosition())) transport.setPosition(range.getStart());
+        }
+        transport.play(false);
         self.changed(transport.isPlaying() ? juce::String::fromUTF8("재생 중")
             : juce::String::fromUTF8("재생을 시작하지 못했습니다. 출력 장치 상태를 확인해주세요."));
     });

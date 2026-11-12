@@ -106,7 +106,8 @@ if(AYOTBI_BUILD_DESKTOP)
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
-        src/desktop/DesktopController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
+        src/desktop/DesktopController.cpp
+        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/Workspace.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp

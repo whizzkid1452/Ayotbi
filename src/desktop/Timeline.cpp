@@ -28,6 +28,8 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
 {
     const auto snapshot = controller_.snapshot();
     if (gesture_ && (gesture_->source.generation != snapshot.generation || gesture_->source.revision != snapshot.revision)) gesture_.reset();
+    if (loopGesture_ && (loopGesture_->source.generation != snapshot.generation || loopGesture_->source.revision != snapshot.revision))
+        loopGesture_.reset();
     const auto& project = *snapshot.project;
     auto valid = selected_;
     std::erase_if(valid, [&](const auto& id) { return !project.audioClips.contains(id) && !project.midiClips.contains(id); });
@@ -43,6 +45,8 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     selectClips(std::move(valid), primary_);
 
     double duration = 16;
+    if (const auto loop = controller_.playbackLoop())
+        duration = std::max(duration, project::secondsAtTicks(project, loop->end) + 4);
     for (const auto& [id, clip] : project.audioClips) {
         (void)id;
         const auto& asset = project.assets.at(clip.assetHash);
@@ -216,6 +220,37 @@ juce::AudioThumbnail& Timeline::thumbnail(const std::string& hash)
     return *thumbnail;
 }
 
+void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& project) const
+{
+    auto loop = controller_.playbackLoop();
+    if (loopGesture_) {
+        const auto begin = std::min(loopGesture_->origin, loopGesture_->current);
+        const auto end = std::max(loopGesture_->origin, loopGesture_->current);
+        loop = PlaybackLoop { begin, end, true };
+    }
+    if (!loop || loop->begin == loop->end) return;
+
+    const auto left = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->begin) * pixelsPerSecond_);
+    const auto right = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->end) * pixelsPerSecond_);
+    if (right <= left) return;
+
+    const auto colour = juce::Colour(0xff5dd6c5);
+    g.setColour(colour.withAlpha(loop->enabled ? 0.16f : 0.06f));
+    g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
+    g.setColour(colour.withAlpha(loop->enabled ? 0.9f : 0.35f));
+    g.fillRect(left, rulerHeight - 5, right - left, 3);
+    g.fillRect(left, rulerHeight - 10, 2, 8);
+    g.fillRect(right - 2, rulerHeight - 10, 2, 8);
+}
+
+std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& project, float x, project::Ticks snapStep) const
+{
+    const auto seconds = juce::jlimit(0.0, 86400.0, (static_cast<double>(x) - headerWidth) / pixelsPerSecond_);
+    if (const auto ticks = project::ticksAtSeconds(project, seconds))
+        return project::snapTicks(*ticks, snapStep);
+    return {};
+}
+
 void Timeline::paint(juce::Graphics& g)
 {
     g.fillAll(background);
@@ -224,6 +259,7 @@ void Timeline::paint(juce::Graphics& g)
     g.setColour(juce::Colour(0xff1c232c));
     g.fillRect(0, 0, headerWidth, getHeight());
     g.fillRect(0, 0, getWidth(), rulerHeight);
+    paintPlaybackLoop(g, project);
     g.setFont(juce::FontOptions(12.0f));
     g.setColour(juce::Colour(0xff94a2b3));
     g.drawText(juce::String::fromUTF8("트랙 / 원본 샘플레이트"), 20, 0, headerWidth - 28, rulerHeight, juce::Justification::centredLeft);
@@ -343,10 +379,17 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     const bool popup = event.mods.isPopupMenu();
     if (!event.mods.isLeftButtonDown() && !popup) return;
     if (isShowing()) grabKeyboardFocus();
-    if (event.y < rulerHeight) return;
-
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
+    if (event.y < rulerHeight) {
+        if (!popup && event.mods.isShiftDown() && event.x >= headerWidth) {
+            const auto step = controller_.snapStep();
+            if (const auto position = tickAtRuler(project, event.position.x, step))
+                loopGesture_ = LoopGesture { source, *position, *position, step };
+        }
+        return;
+    }
+
     const auto beginDrag = [&](const auto* hit) {
         if (!hit) return false;
 
@@ -425,6 +468,13 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
 
 void Timeline::mouseDrag(const juce::MouseEvent& event)
 {
+    if (loopGesture_) {
+        if (const auto position = tickAtRuler(*loopGesture_->source.project, event.position.x, loopGesture_->snapStep))
+            loopGesture_->current = *position;
+        repaint();
+        return;
+    }
+
     if (!gesture_) return;
     auto& gesture = *gesture_;
     const auto& project = *gesture.source.project;
@@ -492,6 +542,17 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
 
 void Timeline::mouseUp(const juce::MouseEvent& event)
 {
+    if (loopGesture_) {
+        const auto pending = std::exchange(loopGesture_, std::nullopt);
+        const auto source = controller_.snapshot();
+        const auto end = tickAtRuler(*source.project, event.position.x, pending->snapStep);
+        if (end && *end != pending->origin && source.generation == pending->source.generation
+            && source.revision == pending->source.revision)
+            controller_.setPlaybackLoop(std::min(pending->origin, *end), std::max(pending->origin, *end));
+        repaint();
+        return;
+    }
+
     if (!gesture_) {
         const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight };
         if (event.mods.isLeftButtonDown() && event.mouseWasClicked()
@@ -549,7 +610,12 @@ void Timeline::deleteSelected()
 
 bool Timeline::keyPressed(const juce::KeyPress& key)
 {
-    if (key == juce::KeyPress::escapeKey) { gesture_.reset(); repaint(); return true; }
+    if (key == juce::KeyPress::escapeKey) {
+        gesture_.reset();
+        loopGesture_.reset();
+        repaint();
+        return true;
+    }
     if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
     if (key.getModifiers().isCommandDown()) {
         switch (key.getKeyCode()) {

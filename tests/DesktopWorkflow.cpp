@@ -48,6 +48,7 @@ private:
                     verifyMidiGestures();
                     verifyMidiClipTrimSplit();
                     verifyClipSelection();
+                    verifyPlaybackLoop();
                     verifyMixerControls();
                     verifyRoutingControls();
                     verifyAutomationControls();
@@ -375,6 +376,36 @@ private:
         for (int index = 0; index < 3; ++index)
             require(controller_.execute(project::Undo {}), "Clip selection fixture cleanup failed");
         require(*controller_.snapshot().project == *original.project, "Clip selection fixture changed the original song");
+    }
+
+    void verifyPlaybackLoop()
+    {
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 450);
+        const auto source = controller_.snapshot();
+        const auto event = [&](float x, float down) {
+            const auto flags = juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier;
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, 20 }, juce::ModifierKeys(flags),
+                0, 0, 0, 0, 0, &timeline, &timeline, now, { down, 20 }, now, 1, x != down);
+        };
+        controller_.seek(0.5);
+        timeline.mouseDown(event(310, 310));
+        timeline.mouseDrag(event(490, 310));
+        require(!controller_.playbackLoop(), "Loop drag preview configured playback before release");
+        timeline.mouseUp(event(490, 310));
+        const PlaybackLoop expected { { 1920 }, { 5760 }, true };
+        require(controller_.playbackLoop() == expected && controller_.snapshot().revision == source.revision
+            && std::abs(controller_.positionSeconds() - 0.5) < 0.001, "Loop selection changed the project or playhead");
+        require(!controller_.setPlaybackLoop({ 1920 }, { 1920 }) && controller_.playbackLoop() == expected,
+            "Invalid loop discarded the current region");
+
+        require(controller_.editTempo(90, source) && controller_.playbackLoop() == expected,
+            "Runtime replacement did not preserve the tick loop");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *source.project
+            && controller_.playbackLoop() == expected, "Undo changed workspace transport settings");
+        controller_.togglePlaybackLoop();
+        require(controller_.playbackLoop() == PlaybackLoop { { 1920 }, { 5760 }, false }, "Loop toggle discarded its range");
     }
 
     void verifyGestures()

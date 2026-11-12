@@ -18,6 +18,10 @@ struct CompClips {
     std::map<Id, MidiClip> midi;
 };
 
+[[nodiscard]] std::optional<TakeRange> clipTickRange(const Project&, const AudioClip&);
+[[nodiscard]] std::optional<TakeRange> clipTickRange(const Project&, const MidiClip&);
+[[nodiscard]] std::optional<AudioClip> sliceClip(const Project&, const AudioClip&, TakeRange);
+[[nodiscard]] std::optional<MidiClip> sliceClip(const Project&, const MidiClip&, TakeRange);
 [[nodiscard]] std::optional<TakeRange> takeRange(const Project&, const TakeGroup&, const Id& takeId);
 [[nodiscard]] bool validTakeSection(const Project&, const TakeGroup&, const TakeSection&);
 [[nodiscard]] bool usedByTake(const Project&, const Id& patternId);

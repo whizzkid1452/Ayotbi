@@ -43,6 +43,7 @@ private:
     juce::TextButton loop_ { juce::String::fromUTF8("루프 꺼짐") };
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
+    juce::TextButton punch_ { juce::String::fromUTF8("펀치 꺼짐") };
     GridSelector grid_ { controller_ };
     juce::ComboBox metronome_, countIn_;
     project::ProjectSnapshot tempoSource_;

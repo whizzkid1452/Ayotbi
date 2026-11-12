@@ -134,8 +134,9 @@ private:
         for (const auto& [id, group] : project.takeGroups) {
             groups_.push_back(id);
             const auto name = juce::String(project.tracks.at(group.trackId).name);
-            const auto begin = project::secondsAtTicks(project, group.sections.front().begin);
-            group_.addItem(name + " · " + juce::String(begin, 2) + " s", static_cast<int>(groups_.size()));
+            const auto location = group.sections.empty() ? tr("재생 구간 없음")
+                : juce::String(project::secondsAtTicks(project, group.sections.front().begin), 2) + " s";
+            group_.addItem(name + tr(" · ") + location, static_cast<int>(groups_.size()));
             if (id == selectedGroup) group_.setSelectedId(static_cast<int>(groups_.size()), juce::dontSendNotification);
         }
         if (group_.getSelectedId() == 0 && !groups_.empty()) group_.setSelectedId(1, juce::dontSendNotification);

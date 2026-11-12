@@ -1,4 +1,5 @@
 #include "MidiWorkflow.h"
+#include "project/PunchEdit.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
 #include "storage/RecoveryStore.h"
@@ -122,7 +123,8 @@ private:
         result_.reset(); stopped_ = false; injection_.store(-1); outputPeak_.store(0);
         edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
         const auto countIn = phase_ == 0 ? engine::RecordingCountIn::twoBars : engine::RecordingCountIn::off;
-        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn);
+        const auto stopAt = phase_ == 5 ? std::optional(0.4) : std::nullopt;
+        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn, stopAt);
         require(started.wasOk(), started.getErrorMessage().toStdString());
         if (phase_ == 0) require(edit().getNumCountInBeats() == 8, "MIDI recording did not configure two count-in bars");
     }
@@ -189,7 +191,7 @@ private:
                 observedCountIn_ = true;
             if (injection_.load() == -1 && transport.isPlaying() && (phase_ != 0 || transport.getPosition().inSeconds() >= 0.0))
                 injection_.store(phase_);
-            if (!stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
+            if (phase_ != 5 && !stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
                 if (phase_ == 0 || phase_ == 1) {
                     const auto progress = stored(recorder_->recoveryBackup()); require(progress.has_value(), "Ongoing MIDI recovery is missing");
                     storage::RecoveryRecord checkpoint; checkpoint.source = session_->editor().snapshot(); checkpoint.kind = storage::RecoveryKind::midiTake;
@@ -238,13 +240,49 @@ private:
                     const auto& message = file.getTrack(0)->getEventPointer(index)->message; retained |= message.isSysEx() && message.getSysExDataSize() == 1500;
                 }
                 require(retained, "Bounded recovery failure discarded the native original SysEx");
-                stopAudio(); stopTimer(); completion_(true, "Synth scan/state, sample-offset recording, ongoing MIDI SQLite recovery with note/CC/SysEx, oversized-input stop/original backup, Undo and disconnect panic passed"); return;
+                phase_ = 5;
+                startTake(true);
+                return;
+            } else if (phase_ == 5) {
+                verifyPunch(result);
+                stopAudio();
+                stopTimer();
+                completion_(true, "Synth state, MIDI recording offsets, recovery, disconnect panic and hosted MIDI punch passed");
+                return;
             } else {
                 require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
                 phase_ = 3; stoppedAt_ = blocks_.load();
             }
         } catch (const std::exception& failure) { stopTimer(); stopAudio(); completion_(false, juce::String::fromUTF8(failure.what())); }
     }
+    void verifyPunch(const engine::MidiRecordingResult& result)
+    {
+        require(!result.error && !result.interrupted && result.commands.commands.size() == 2 && result.backups.size() == 1,
+            "MIDI punch did not auto-stop and retain its backup");
+        auto original = model_;
+        original.patterns.emplace("prior-pattern", project::Pattern { { 1920 }, { { "prior-note", { {}, { 1920 }, 52, 80 } } } });
+        original.midiClips.emplace("prior", project::MidiClip { "midi", "prior-pattern", {}, {}, { 1920 } });
+        project::Editor editor(original, "midi-punch");
+        auto plan = project::planPunchRecording(original, "midi", { { 240 }, { 768 } }, result.commands, [] { return "prior-tail"; });
+        require(std::holds_alternative<project::Apply>(plan)
+            && editor.execute({ "apply-punch", "midi-punch", 0, std::get<project::Apply>(std::move(plan)) }).accepted, "MIDI punch could not be applied");
+
+        const auto& project = *editor.snapshot().project;
+        const auto& tail = project.midiClips.at("prior-tail");
+        require(project.midiClips.at("prior").length.value == 240 && tail.position.value == 768
+            && tail.sourceOffset.value == 768 && tail.length.value == 1152, "MIDI punch changed the prior material outside its range");
+        const auto recorded = std::find_if(project.midiClips.begin(), project.midiClips.end(), [](const auto& entry) {
+            return entry.second.position.value == 240;
+        });
+        require(recorded != project.midiClips.end() && recorded->second.length.value == 528, "MIDI punch clip extends beyond the intended bounds");
+        const auto& pattern = project.patterns.at(recorded->second.patternId);
+        require(pattern.notes.size() == 2 && std::count_if(pattern.notes.begin(), pattern.notes.end(), [&](const auto& entry) {
+            return entry.second.position.value + entry.second.length.value <= recorded->second.sourceOffset.value;
+        }) == 1, "MIDI punch did not preserve an out-of-range note in the original source window");
+        require(editor.execute({ "undo-punch", "midi-punch", 1, project::Undo {} }).accepted
+            && *editor.snapshot().project == original, "MIDI punch Undo did not restore the prior arrangement");
+    }
+
     void prepareNextAudio()
     {
         auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
@@ -255,6 +293,8 @@ private:
                 const int injection = injection_.load(); if (injection != observed) { observed = injection; frame = 0; }
                 audio.clear(); midi.clear();
                 if (injection >= 0) {
+                    if (injection == 5 && frame == 4) midi.addEvent(juce::MidiMessage::noteOn(1, 65, static_cast<juce::uint8>(70)), 0);
+                    if (injection == 5 && frame == 12) midi.addEvent(juce::MidiMessage::noteOff(1, 65), 0);
                     if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);
                     if (frame == 12 && injection == 0) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 20);
                     if (frame == 25 && injection == 0) midi.addEvent(juce::MidiMessage::pitchWheel(1, 12000), 60);

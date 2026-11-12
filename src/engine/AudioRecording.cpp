@@ -59,9 +59,13 @@ AudioRecording::AudioRecording(te::Engine& engine, RecordingDiagnostics& diagnos
 AudioRecording::~AudioRecording() { onFinished = {}; detach(); }
 
 juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, const juce::File& destination,
-    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn)
+    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
+    if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
+        || *stopAtSeconds <= edit.getTransport().getPosition().inSeconds()))
+        return juce::Result::fail(juce::String::fromUTF8("펀치 종료 위치가 유효하지 않습니다."));
+
     auto& devices = engine_.getDeviceManager();
     flushDeviceUpdates(engine_);
     auto* device = devices.deviceManager.getCurrentAudioDevice();
@@ -110,6 +114,7 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
     diagnostics_.clear(); latencyGuard_.reset(); edit_ = &edit; target_ = target; targetItem_ = track->itemID;
     recording_ = record; finished_ = false; captureStarted_ = false; stopRequested_ = false; pending_.reset();
     initialXruns_ = device->getXRunCount(); audioDeviceName_ = device->getName(); sampleRate_ = device->getCurrentSampleRate();
+    stopAtSeconds_ = stopAtSeconds;
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
     pendingStart_ = std::make_shared<PendingStart>(PendingStart { record });
     // InputDeviceInstance posts its routing/arming update before this message.
@@ -140,6 +145,7 @@ void AudioRecording::stop()
 
 void AudioRecording::detach()
 {
+    stopAtSeconds_.reset();
     stopTimer();
     pendingStart_.reset();
     latencyGuard_.reset();
@@ -202,8 +208,10 @@ void AudioRecording::timerCallback()
     }
     if (!recording_) return;
     if (juce::Time::getMillisecondCounterHiRes() - startedMs_ > 3600000) diagnostics_.report(RecordingFault::deadline);
+    const auto& transport = edit_->getTransport();
     if (diagnostics_.fault() != RecordingFault::none) stop();
-    else if (!edit_->getTransport().isRecording() && !edit_->getTransport().isRecordingStopping()) {
+    else if (!stopRequested_ && stopAtSeconds_ && transport.isRecording() && transport.getPosition().inSeconds() >= *stopAtSeconds_) stop();
+    else if (!transport.isRecording() && !transport.isRecordingStopping()) {
         pending_ = AudioRecordingResult { {}, RecordingFault::engineWarning, juce::String::fromUTF8("녹음이 시작되지 않았거나 유효한 클립을 만들지 못했습니다. 원본 녹음 폴더를 확인하세요.") };
     }
 }

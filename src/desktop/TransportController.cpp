@@ -32,15 +32,17 @@ bool DesktopController::setPlaybackLoop(project::Ticks begin, project::Ticks end
     if (editingLocked() || busy() || inputActive()) return false;
 
     const auto source = snapshot();
-    const PlaybackLoop range { begin, end, true };
+    const bool keepPunch = punchRange().has_value();
+    const PlaybackLoop range { begin, end, !keepPunch };
     if (!loopTimeRange(*source.project, range)) {
         changed(juce::String::fromUTF8("루프의 끝은 시작보다 뒤에 있어야 합니다."));
         return false;
     }
 
     playbackLoop_ = WorkspaceLoop { source.project->id, folder_, range };
+    punchEnabled_ = keepPunch;
     applyPlaybackLoop();
-    changed(juce::String::fromUTF8("루프 구간 설정됨"));
+    changed(juce::String::fromUTF8(keepPunch ? "펀치 구간 설정됨" : "루프 구간 설정됨"));
     return true;
 }
 
@@ -56,8 +58,34 @@ void DesktopController::togglePlaybackLoop()
     }
 
     playbackLoop_->range.enabled = !current->enabled;
+    if (playbackLoop_->range.enabled) punchEnabled_ = false;
     applyPlaybackLoop();
     changed(playbackLoop_->range.enabled ? juce::String::fromUTF8("루프 켜짐") : juce::String::fromUTF8("루프 꺼짐"));
+}
+
+std::optional<project::PunchRange> DesktopController::punchRange() const
+{
+    const auto loop = playbackLoop();
+    if (!punchEnabled_ || !loop) return {};
+
+    const project::PunchRange range { loop->begin, loop->end };
+    return project::validPunchRange(*snapshot().project, range) ? std::optional(range) : std::nullopt;
+}
+
+void DesktopController::togglePunchRecording()
+{
+    if (editingLocked() || busy() || inputActive()) return;
+
+    const auto loop = playbackLoop();
+    if (!loop) {
+        changed(juce::String::fromUTF8("타임라인 눈금에서 Shift+드래그로 펀치 구간을 지정해주세요."));
+        return;
+    }
+
+    punchEnabled_ = !punchEnabled_;
+    if (punchEnabled_) playbackLoop_->range.enabled = false;
+    applyPlaybackLoop();
+    changed(juce::String::fromUTF8(punchEnabled_ ? "펀치 녹음 켜짐 · 지정 구간만 등록합니다." : "펀치 녹음 꺼짐"));
 }
 
 void DesktopController::applyPlaybackLoop()

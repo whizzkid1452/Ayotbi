@@ -21,9 +21,11 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
         || clip.position.value < 0 || clip.position.value == std::numeric_limits<std::int64_t>::max()) return {};
 
     const auto begin = secondsAtTicks(project, clip.position);
-    const auto end = ticksAtSeconds(project, begin + static_cast<double>(clip.sourceLength.value) / asset->second.sampleRateHz);
+    const auto stop = begin + static_cast<double>(clip.sourceLength.value) / asset->second.sampleRateHz;
+    auto end = ticksAtSeconds(project, stop);
     if (!end) return {};
 
+    if (secondsAtTicks(project, *end) < stop - 0.5 / asset->second.sampleRateHz) ++end->value;
     return TakeRange { clip.position, { std::max(clip.position.value + 1, end->value) } };
 }
 
@@ -81,16 +83,63 @@ TakeEditResult createGroup(const Project& project, const CreateTakeGroup& create
 
 }
 
+std::optional<TakeRange> clipTickRange(const Project& project, const AudioClip& clip)
+{
+    return audioRange(project, clip);
+}
+
+std::optional<TakeRange> clipTickRange(const Project&, const MidiClip& clip)
+{
+    if (clip.position.value < 0 || clip.length.value <= 0
+        || clip.length.value > std::numeric_limits<std::int64_t>::max() - clip.position.value) return {};
+
+    return TakeRange { clip.position, { clip.position.value + clip.length.value } };
+}
+
 std::optional<TakeRange> takeRange(const Project& project, const TakeGroup& group, const Id& id)
 {
-    if (const auto found = group.audioTakes.find(id); found != group.audioTakes.end()) return audioRange(project, found->second);
-    if (const auto found = group.midiTakes.find(id); found != group.midiTakes.end()) {
-        const auto& clip = found->second;
-        if (clip.position.value >= 0 && clip.length.value > 0
-            && clip.length.value <= std::numeric_limits<std::int64_t>::max() - clip.position.value)
-            return TakeRange { clip.position, { clip.position.value + clip.length.value } };
-    }
+    if (const auto found = group.audioTakes.find(id); found != group.audioTakes.end()) return clipTickRange(project, found->second);
+    if (const auto found = group.midiTakes.find(id); found != group.midiTakes.end()) return clipTickRange(project, found->second);
     return {};
+}
+
+std::optional<AudioClip> sliceClip(const Project& project, const AudioClip& original, TakeRange requested)
+{
+    const auto range = clipTickRange(project, original);
+    if (!range) return {};
+
+    const auto begin = std::max(requested.begin, range->begin);
+    const auto end = std::min(requested.end, range->end);
+    if (begin >= end) return {};
+
+    const auto first = sampleAt(project, original, *range, begin);
+    const auto last = sampleAt(project, original, *range, end);
+    if (first >= last) return {};
+
+    auto clip = original;
+    clip.position = begin;
+    clip.sourceOffset.value += first;
+    clip.sourceLength.value = last - first;
+    clip.fadeIn.value = first == 0 ? std::min(clip.fadeIn.value, clip.sourceLength.value) : 0;
+    clip.fadeOut.value = last == original.sourceLength.value
+        ? std::min(clip.fadeOut.value, clip.sourceLength.value - clip.fadeIn.value) : 0;
+    return clip;
+}
+
+std::optional<MidiClip> sliceClip(const Project& project, const MidiClip& original, TakeRange requested)
+{
+    const auto range = clipTickRange(project, original);
+    if (!range) return {};
+
+    const auto begin = std::max(requested.begin, range->begin);
+    const auto end = std::min(requested.end, range->end);
+    if (begin >= end) return {};
+
+    auto clip = original;
+    clip.sourceOffset.value += begin.value - range->begin.value;
+    clip.position = begin;
+    clip.length.value = end.value - begin.value;
+    return clip;
 }
 
 bool validTakeSection(const Project& project, const TakeGroup& group, const TakeSection& section)
@@ -189,29 +238,12 @@ CompClips compileCompClips(const Project& project)
             const auto range = takeRange(project, group, section.takeId);
             if (!range) continue;
 
-            section.begin = section.wholeTake ? range->begin : std::max(section.begin, range->begin);
-            section.end = section.wholeTake ? range->end : std::min(section.end, range->end);
-            if (section.begin >= section.end) continue;
-            // Slashes keep derived playback IDs distinct from persistent model object IDs.
             const auto id = groupId + "/comp/" + std::to_string(index);
+            const auto span = section.wholeTake ? *range : TakeRange { section.begin, section.end };
             if (const auto audio = group.audioTakes.find(section.takeId); audio != group.audioTakes.end()) {
-                auto clip = audio->second;
-                const auto first = sampleAt(project, clip, *range, section.begin);
-                const auto last = sampleAt(project, clip, *range, section.end);
-                if (first >= last) continue;
-                clip.position = section.begin;
-                clip.sourceOffset.value += first;
-                clip.sourceLength.value = last - first;
-                clip.fadeIn.value = first == 0 ? std::min(clip.fadeIn.value, clip.sourceLength.value) : 0;
-                clip.fadeOut.value = last == audio->second.sourceLength.value
-                    ? std::min(clip.fadeOut.value, clip.sourceLength.value - clip.fadeIn.value) : 0;
-                result.audio.emplace(id, std::move(clip));
-            } else {
-                auto clip = group.midiTakes.at(section.takeId);
-                clip.sourceOffset.value += section.begin.value - clip.position.value;
-                clip.position = section.begin;
-                clip.length.value = section.end.value - section.begin.value;
-                result.midi.emplace(id, std::move(clip));
+                if (auto clip = sliceClip(project, audio->second, span)) result.audio.emplace(id, std::move(*clip));
+            } else if (auto clip = sliceClip(project, group.midiTakes.at(section.takeId), span)) {
+                result.midi.emplace(id, std::move(*clip));
             }
         }
     }

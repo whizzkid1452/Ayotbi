@@ -242,14 +242,20 @@ void Workspace::refreshClipInspector()
 
     const auto selected = project.audioClips.find(timeline_.selectedClip());
     const bool enabled = selected != project.audioClips.end();
-    const bool available = enabled && !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
-    for (auto* button : { &split_, &fades_, &erase_ }) button->setEnabled(available);
-    fadeIn_.setEnabled(available); fadeOut_.setEnabled(available);
+    const auto midi = project.midiClips.find(timeline_.selectedClip());
+    const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
+    const bool hasSelection = enabled || midi != project.midiClips.end();
+    split_.setEnabled(editable && hasSelection);
+    erase_.setEnabled(editable && hasSelection);
+    fades_.setEnabled(editable && enabled);
+    fadeIn_.setEnabled(editable && enabled);
+    fadeOut_.setEnabled(editable && enabled);
     if (!enabled) {
-        const auto* hint = project.midiClips.contains(timeline_.selectedClip())
-            ? "미디 클립 · 드래그로 이동 · 더블클릭으로 피아노롤"
-            : "눈금 클릭으로 재생 위치 이동 · 클립 드래그로 편집";
-        clipInfo_.setText(juce::String::fromUTF8(hint), juce::dontSendNotification);
+        const auto hint = midi != project.midiClips.end()
+            ? juce::String::fromUTF8("미디 클립 · 길이 ") + juce::String(static_cast<double>(midi->second.length.value) / project.ticksPerQuarter, 2)
+                + juce::String::fromUTF8("박 · 양쪽 끝 드래그로 트림")
+            : juce::String::fromUTF8("눈금 클릭으로 재생 위치 이동 · 클립 드래그로 편집");
+        clipInfo_.setText(hint, juce::dontSendNotification);
         shownClip_.reset();
         shownId_.clear();
         return;

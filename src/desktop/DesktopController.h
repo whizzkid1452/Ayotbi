@@ -45,7 +45,7 @@ struct PlaybackLoop {
 
 class DesktopController : private juce::Timer {
 public:
-    explicit DesktopController(juce::File workspaceFolder);
+    explicit DesktopController(juce::File workspaceFolder, juce::File pluginCatalogue = {});
     ~DesktopController() override;
     [[nodiscard]] project::ProjectSnapshot snapshot() const;
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;

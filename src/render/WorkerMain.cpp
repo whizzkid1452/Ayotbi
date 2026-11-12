@@ -42,7 +42,9 @@ public:
             if (const auto* error = std::get_if<storage::StoreError>(&loaded)) throw std::runtime_error(error->message);
             const auto saved = std::get<storage::StoredProject>(std::move(loaded));
             require(saved.documentHash == job.at("documentHash"), "렌더 준비 중 저장 파일이 변경되었습니다.");
-            source_ = saved.project; sourceHash_ = textHash(canonicalProject(source_));
+            sourceDocumentHash_ = saved.documentHash;
+            source_ = saved.project;
+            sourceHash_ = textHash(canonicalProject(source_));
             for (const auto& [id, plugin] : source_.plugins) {
                 (void) id;
                 require(plugin.stateHash.has_value(), "플러그인 전체 상태가 없는 저장본입니다. 프로젝트를 다시 저장해주세요.");
@@ -110,7 +112,8 @@ private:
                 plugins.push_back({ { "id", id }, { "identity", plugin.identifier }, { "version", description.version.toStdString() },
                     { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) }, { "bypassed", plugin.bypassed } });
             }
-            json("render.json", { { "version", 1 }, { "complete", true }, { "sourceHash", sourceHash_ }, { "settings", settingsJson(plan_.settings) },
+            json("render.json", { { "version", currentRenderPackageVersion }, { "complete", true },
+                { "sourceHash", sourceHash_ }, { "sourceDocumentHash", sourceDocumentHash_ }, { "settings", settingsJson(plan_.settings) },
                 { "outputs", outputs_ }, { "plugins", plugins }, { "environment", { { "appVersion", build::version }, { "juce", build::juceRevision },
                     { "tracktion", build::tracktionRevision }, { "patch", build::tracktionPatchSha256 },
                     { "os", juce::SystemStats::getOperatingSystemName().toStdString() }, { "cpu", juce::SystemStats::getCpuVendor().toStdString() },
@@ -121,7 +124,7 @@ private:
     juce::File folder_;
     project::Project source_;
     project::RenderPlan plan_;
-    std::string sourceHash_, name_;
+    std::string sourceHash_, sourceDocumentHash_, name_;
     engine::PluginRegistry registry_;
     std::unique_ptr<storage::ProjectStore> store_;
     std::unique_ptr<te::Engine> engine_;

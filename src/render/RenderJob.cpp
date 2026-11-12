@@ -1,8 +1,11 @@
 #include "RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
+#include "project/ProjectJson.h"
 #include "storage/FileIO.h"
 #include <juce_cryptography/juce_cryptography.h>
+#include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace ayotbi::render {
 namespace {
@@ -19,7 +22,46 @@ void writeJson(const juce::File& file, const Json& value)
 {
     storage::detail::atomicWrite(path(file.getParentDirectory()), path(file), value.dump(2));
 }
-Json readJson(const juce::File& file) { return Json::parse(storage::detail::readText(path(file), 8 * 1024 * 1024)); }
+Json readJson(const juce::File& file)
+{
+    return project::detail::parseCheckedJson(storage::detail::readText(path(file), 8 * 1024 * 1024));
+}
+
+bool hexDigest(const Json& value, std::size_t digits)
+{
+    if (!value.is_string()) return false;
+
+    const auto& text = value.get_ref<const std::string&>();
+    return text.size() == digits && std::all_of(text.begin(), text.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+void verifyProvenance(const Json& manifest, const project::Project& project)
+{
+    const auto& plugins = manifest.at("plugins");
+    require(plugins.is_array() && plugins.size() == project.plugins.size(), "렌더 플러그인 목록이 원본과 다릅니다.");
+    std::set<project::Id> ids;
+    for (const auto& entry : plugins) {
+        const auto id = entry.at("id").get<project::Id>();
+        const auto found = project.plugins.find(id);
+        require(found != project.plugins.end() && ids.insert(id).second, "렌더 플러그인 ID가 원본과 다릅니다.");
+        const auto& plugin = found->second;
+        require(plugin.stateHash && entry.at("identity") == plugin.identifier && entry.at("stateHash") == *plugin.stateHash
+            && entry.at("bypassed") == plugin.bypassed && entry.at("version").is_string(),
+            "렌더 플러그인 상태가 원본과 다릅니다.");
+    }
+
+    const auto& environment = manifest.at("environment");
+    for (const auto* name : { "appVersion", "os" })
+        require(environment.at(name).is_string() && !environment.at(name).get_ref<const std::string&>().empty(),
+            "렌더 환경 정보가 유효하지 않습니다.");
+    require(hexDigest(environment.at("juce"), 40) && hexDigest(environment.at("tracktion"), 40)
+        && hexDigest(environment.at("patch"), 64) && environment.at("cpu").is_string()
+        && environment.at("pointerBits").is_number_integer()
+        && (environment.at("pointerBits") == 32 || environment.at("pointerBits") == 64),
+        "렌더 엔진 버전 정보가 유효하지 않습니다.");
+}
 }
 
 std::string canonicalProject(const project::Project& model)
@@ -76,23 +118,38 @@ VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool(
 {
     storage::detail::rejectSymlink(path(folder));
     const auto manifest = readJson(folder.getChildFile("render.json"));
-    require(manifest.at("version") == 1 && manifest.at("complete") == true, "완성된 렌더 패키지가 아닙니다.");
-    auto source = project::readProjectJson(storage::detail::readText(path(folder.getChildFile("source.json"))));
+    const auto& version = manifest.at("version");
+    require(version.is_number_integer() && (version == 1 || version == currentRenderPackageVersion)
+        && manifest.at("complete") == true, "완성된 렌더 패키지가 아닙니다.");
+
+    const auto sourceBytes = storage::detail::readText(path(folder.getChildFile("source.json")));
+    auto source = project::readProjectJson(sourceBytes);
     require(std::holds_alternative<project::Project>(source), "렌더 원본 문서가 유효하지 않습니다.");
-    VerifiedRender result; result.source = std::get<project::Project>(std::move(source)); result.folder = folder;
-    result.sourceHash = textHash(canonicalProject(result.source));
-    require(manifest.at("sourceHash") == result.sourceHash, "렌더와 원본 프로젝트의 해시가 다릅니다.");
+    VerifiedRender result;
+    result.source = std::get<project::Project>(std::move(source));
+    result.folder = folder;
+    result.sourceHash = textHash(sourceBytes);
+    require(manifest.at("sourceHash") == result.sourceHash && sourceBytes == canonicalProject(result.source),
+        "렌더와 원본 프로젝트의 해시가 다릅니다.");
+    if (version == currentRenderPackageVersion) {
+        const auto& documentHash = manifest.at("sourceDocumentHash");
+        require(hexDigest(documentHash, 64), "렌더에 사용한 저장 파일의 해시가 유효하지 않습니다.");
+        result.sourceDocumentHash = documentHash.get<std::string>();
+    }
+
+    verifyProvenance(manifest, result.source);
     const auto planned = project::planRender(result.source, readSettings(manifest.at("settings")));
     require(std::holds_alternative<project::RenderPlan>(planned), "렌더 설정이 유효하지 않습니다.");
     result.plan = std::get<project::RenderPlan>(planned);
+    require(manifest.at("settings") == settingsJson(result.plan.settings), "렌더 설정이 샘플 단위로 정규화되지 않았습니다.");
+
     const auto& outputs = manifest.at("outputs");
     require(outputs.is_array() && outputs.size() == 1 + result.plan.settings.stems.size(), "렌더 파일 목록이 다릅니다.");
     for (std::size_t index = 0; index < outputs.size(); ++index) {
         const auto name = index == 0 ? "mix.wav" : "stem-" + result.plan.settings.stems[index - 1] + ".wav";
         require(outputs[index].at("file") == name, "렌더 파일 이름이 유효하지 않습니다.");
         const auto actual = inspectWav(folder.getChildFile(name), result.plan, cancelled);
-        require(actual.at("sha256") == outputs[index].at("sha256") && actual.at("bytes") == outputs[index].at("bytes")
-            && actual.at("frames") == outputs[index].at("frames"), "렌더 파일이 기록된 해시·크기와 다릅니다.");
+        require(actual == outputs[index], "렌더 파일이 기록된 해시·크기·피크와 다릅니다.");
         if (index == 0) result.mixHash = actual.at("sha256").get<std::string>();
     }
     return result;
@@ -165,7 +222,9 @@ storage::StoreResult<VerifiedRender> exportProject(const juce::File& projectFold
             throw std::runtime_error(report.existsAsFile() ? readJson(report).at("error").get<std::string>() : "렌더 도구가 비정상 종료되었습니다.");
         }
         auto result = verifyPackage(stage, cancelled);
-        require(result.sourceHash == textHash(canonicalProject(loaded.project)) && result.plan.settings == plan.settings, "요청과 다른 렌더 결과입니다.");
+        require(result.sourceHash == textHash(canonicalProject(loaded.project))
+            && result.sourceDocumentHash == expectedDocumentHash && result.plan.settings == plan.settings,
+            "요청과 다른 렌더 결과입니다.");
         storage::detail::removeFile(path(stage.getChildFile("job.json")));
         if (stage.getChildFile("progress.json").existsAsFile()) storage::detail::removeFile(path(stage.getChildFile("progress.json")));
         require(!cancelled || !cancelled(), "렌더 게시를 취소했습니다.");

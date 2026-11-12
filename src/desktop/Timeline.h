@@ -22,13 +22,21 @@ public:
     void splitSelected();
     void deleteSelected();
     void selectClip(project::Id);
-    [[nodiscard]] const project::Id& selectedClip() const { return selected_; }
+    [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
+    [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;
     std::function<void(project::Id)> onMidiEdit;
     [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { repaint(); }
+    void selectClips(std::set<project::Id>, project::Id primary = {});
+    void selectAll();
+    void copySelected(bool cut);
+    void pasteCopied();
+    void duplicateSelected();
+    void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&);
+    void showEditMenu(juce::Point<int> screenPosition);
     juce::AudioThumbnail& thumbnail(const std::string& hash);
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::Id& trackId,
         double startSeconds, double lengthSeconds) const;
@@ -49,13 +57,19 @@ private:
         DragMode mode;
         float originX;
         project::Ticks snapStep;
+        std::set<project::Id> moving;
+        std::map<project::Id, TimelineClip> moved;
     };
+    void previewMove(Gesture&, const juce::MouseEvent&, double delta);
     DesktopController& controller_;
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 32 };
     std::map<std::string, std::unique_ptr<juce::AudioThumbnail>> thumbnails_;
     project::Id generation_;
-    project::Id selected_;
+    project::Id primary_;
+    std::set<project::Id> selected_;
+    std::optional<project::ClipClipboard> clipboard_;
+    juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     double pixelsPerSecond_ = 90;
     static constexpr int headerWidth = 220;

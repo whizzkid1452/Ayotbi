@@ -240,6 +240,20 @@ void Workspace::refreshClipInspector()
     for (const auto& [id, clip] : project.audioClips) addClipOption(id, clip);
     for (const auto& [id, clip] : project.midiClips) addClipOption(id, clip);
 
+    if (timeline_.selectedClips().size() > 1) {
+        const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
+        clipInfo_.setText(juce::String(static_cast<int>(timeline_.selectedClips().size()))
+            + juce::String::fromUTF8("개 클립 선택 · 오른쪽 클릭으로 편집"), juce::dontSendNotification);
+        split_.setEnabled(false);
+        erase_.setEnabled(editable);
+        fades_.setEnabled(false);
+        fadeIn_.setEnabled(false);
+        fadeOut_.setEnabled(false);
+        shownClip_.reset();
+        shownId_.clear();
+        return;
+    }
+
     const auto selected = project.audioClips.find(timeline_.selectedClip());
     const bool enabled = selected != project.audioClips.end();
     const auto midi = project.midiClips.find(timeline_.selectedClip());

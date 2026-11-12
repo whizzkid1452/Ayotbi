@@ -1,5 +1,6 @@
 #pragma once
 
+#include "project/ClipSelection.h"
 #include "project/TimeGrid.h"
 #include "AudioImport.h"
 #include "engine/TracktionProjectRuntime.h"
@@ -114,6 +115,7 @@ public:
     [[nodiscard]] project::GridDivision gridDivision() const;
     [[nodiscard]] project::Ticks snapStep() const;
     void setGridDivision(project::GridDivision);
+    bool applyClipCommands(project::ClipEditPlan, const project::ProjectSnapshot& expected);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;

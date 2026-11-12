@@ -209,6 +209,22 @@ void DesktopController::setGridDivision(model::GridDivision division)
     if (onChange) onChange();
 }
 
+bool DesktopController::applyClipCommands(model::ClipEditPlan planned, const model::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision) {
+        changed(juce::String::fromUTF8("클립 편집 중 프로젝트가 바뀌었습니다. 다시 시도해주세요."));
+        return false;
+    }
+
+    if (const auto* issues = std::get_if<model::ValidationIssues>(&planned)) {
+        changed(juce::String::fromUTF8(issues->front().message.c_str()));
+        return false;
+    }
+
+    return execute(std::get<model::Apply>(std::move(planned)));
+}
+
 bool DesktopController::editClip(const model::AudioClipEdit& edit, const model::ProjectSnapshot& expected)
 {
     const auto current = snapshot();

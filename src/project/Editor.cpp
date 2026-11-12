@@ -95,6 +95,7 @@ auto& objects(Project& p)
     else if constexpr (std::is_same_v<T, Plugin>) return p.plugins;
     else if constexpr (std::is_same_v<T, Route>) return p.routes;
     else if constexpr (std::is_same_v<T, AutomationLane>) return p.automation;
+    else if constexpr (std::is_same_v<T, TimelineMarker>) return p.markers;
 }
 
 std::optional<ValidationIssue> applyCommand(Project& p, const SetSettings& c)
@@ -127,6 +128,8 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
     values.insert_or_assign(c.id, c.value);
     if constexpr (std::is_same_v<T, Pattern>)
         if (!c.value.controls.empty()) p.schemaVersion = std::max(p.schemaVersion, 2);
+    if constexpr (std::is_same_v<T, TimelineMarker>)
+        p.schemaVersion = std::max(p.schemaVersion, 3);
     return std::nullopt;
 }
 template <typename T>
@@ -169,6 +172,7 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
     changedObjects(changes, "plugins", before.plugins, after.plugins);
     changedObjects(changes, "routes", before.routes, after.routes);
     changedObjects(changes, "automation", before.automation, after.automation);
+    changedObjects(changes, "markers", before.markers, after.markers);
     std::sort(changes.begin(), changes.end());
     return changes;
 }

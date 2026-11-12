@@ -84,7 +84,7 @@ std::optional<RootGroup> timeGroup(const Sides& values)
     constexpr std::array timeFields { "ticksPerQuarter", "sampleRateHz", "tempoMap", "timeSignatures" };
     constexpr std::array scaleFields { "ticksPerQuarter", "sampleRateHz" };
     constexpr std::array mapFields { "tempoMap", "timeSignatures" };
-    constexpr std::array timelineFields { "audioClips", "midiClips", "patterns", "automation" };
+    constexpr std::array timelineFields { "audioClips", "midiClips", "patterns", "automation", "markers" };
 
     const auto& base = *values.base;
     const auto& left = *values.left;
@@ -290,8 +290,7 @@ public:
         std::set<std::string> grouped;
         if (const auto group = timeGroup(values)) applyGroup(*group, values, grouped, merged);
         if (routingContext(values)) applyGroup({ "routes", "routing_context", {} }, values, grouped, merged);
-        for (const auto& entry : values.base->items()) {
-            const auto& key = entry.key();
+        for (const auto& key : objectKeys(values)) {
             if (grouped.contains(key)) continue;
 
             if (auto value = node("/" + escape(key), children(values, key))) merged[key] = std::move(*value);
@@ -396,14 +395,18 @@ private:
         return order.size() == members.size() && std::set<Id>(order.begin(), order.end()) == members;
     }
 
-    Json object(const std::string& path, const Sides& values)
+    static std::set<std::string> objectKeys(const Sides& values)
     {
         std::set<std::string> keys;
         for (const auto* side : { values.base, values.left, values.right })
-            for (const auto& entry : side->items()) keys.insert(entry.key());
+            if (side) for (const auto& entry : side->items()) keys.insert(entry.key());
+        return keys;
+    }
 
+    Json object(const std::string& path, const Sides& values)
+    {
         Json result = Json::object();
-        for (const auto& key : keys)
+        for (const auto& key : objectKeys(values))
             if (auto value = node(path + "/" + escape(key), children(values, key))) result[key] = std::move(*value);
         return result;
     }
@@ -431,12 +434,14 @@ private:
 
     std::optional<Json> node(const std::string& path, const Sides& values)
     {
+        if (path == "/schemaVersion")
+            return std::max({ values.base->get<int>(), values.left->get<int>(), values.right->get<int>() });
         if (equal(values.left, values.right)) return copy(values.left);
         if (equal(values.base, values.left)) return copy(values.right);
         if (equal(values.base, values.right)) return copy(values.left);
 
         constexpr std::string_view controls = "/controls";
-        if (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/")) {
+        if (path == "/markers" || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
             const auto empty = Json::object();
             return object(path, { values.base ? values.base : &empty,
                 values.left ? values.left : &empty, values.right ? values.right : &empty });

@@ -41,6 +41,7 @@ private:
     juce::Slider zoom_;
     juce::TextEditor tempo_;
     juce::TextButton loop_ { juce::String::fromUTF8("루프 꺼짐") };
+    juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     GridSelector grid_ { controller_ };
     juce::ComboBox metronome_, countIn_;
     project::ProjectSnapshot tempoSource_;
@@ -57,7 +58,7 @@ private:
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
-    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_, recoveryWindow_, renderWindow_;
+    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_, recoveryWindow_, renderWindow_, markerWindow_;
     juce::TextButton render_ { juce::String::fromUTF8("WAV 내보내기·청취") };
     juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
     juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") }, mixer_ { juce::String::fromUTF8("믹서") };

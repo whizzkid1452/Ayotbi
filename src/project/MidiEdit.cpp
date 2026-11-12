@@ -16,7 +16,8 @@ bool freshId(const Project& project, const Id& id)
 {
     if (!isObjectId(id)) return false;
     if (id == project.id || project.tracks.contains(id) || project.audioClips.contains(id) || project.patterns.contains(id)
-        || project.midiClips.contains(id) || project.plugins.contains(id) || project.routes.contains(id) || project.automation.contains(id)) return false;
+        || project.midiClips.contains(id) || project.plugins.contains(id) || project.routes.contains(id) || project.automation.contains(id)
+        || project.markers.contains(id)) return false;
     for (const auto& point : project.tempoMap) if (point.id == id) return false;
     for (const auto& point : project.timeSignatures) if (point.id == id) return false;
     for (const auto& [patternId, pattern] : project.patterns) { (void)patternId; if (pattern.notes.contains(id) || pattern.controls.contains(id)) return false; }

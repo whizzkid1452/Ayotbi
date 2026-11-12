@@ -84,6 +84,16 @@ ValidationIssues validateProject(const Project& project)
                   && (meter.denominator & (meter.denominator - 1)) == 0,
               "timeSignatures/" + meter.id, "invalid_meter", "Numerator must be positive and denominator a power of two");
 
+    check(project.schemaVersion >= 3 || project.markers.empty(), "markers",
+          "unsupported_markers", "Timeline markers require project schema 3 or newer");
+    for (const auto& [id, marker] : project.markers) {
+        const auto path = "markers/" + id;
+        registerId(id, path);
+        check(!marker.name.empty() && marker.name.size() <= 240, path + "/name", "invalid_marker_name",
+              "Marker name must contain 1-240 UTF-8 bytes");
+        check(marker.position.value >= 0, path + "/positionTicks", "invalid_marker_position", "Marker position must be nonnegative");
+    }
+
     std::set<Id> orderedTracks;
     for (const auto& id : project.trackOrder) {
         trackExists(id, "trackOrder");

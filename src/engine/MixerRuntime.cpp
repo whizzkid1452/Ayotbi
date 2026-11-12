@@ -9,7 +9,7 @@ namespace te = tracktion::engine;
 namespace {
 bool onlyControlsChanged(const project::Project& before, const project::Project& after)
 {
-    if (before.id != after.id || before.schemaVersion != after.schemaVersion || before.name != after.name
+    if (before.id != after.id || before.name != after.name
         || before.ticksPerQuarter != after.ticksPerQuarter || before.sampleRateHz != after.sampleRateHz
         || before.tempoMap != after.tempoMap || before.timeSignatures != after.timeSignatures || before.trackOrder != after.trackOrder
         || before.assets != after.assets || before.audioClips != after.audioClips || before.patterns != after.patterns

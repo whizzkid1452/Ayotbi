@@ -6,7 +6,7 @@ namespace ayotbi::project {
 
 enum class MusicObjectKind {
     project, track, audioAsset, audioClip, pattern, note, midiClip,
-    plugin, route, automationLane, automationPoint, tempoPoint, timeSignature, midiControl
+    plugin, route, automationLane, automationPoint, tempoPoint, timeSignature, midiControl, timelineMarker
 };
 enum class MusicChangeKind { added, removed, modified, orderChanged };
 enum class MusicUnit { none, ticks, samples, decibels, hertz, bpm, midiPitch, midiVelocity, pan, normalized, sha256 };

@@ -1,4 +1,6 @@
-#include "project/Project.h"
+#include "project/Editor.h"
+#include "project/MusicDiff.h"
+#include "project/ProjectDiff.h"
 
 #include <algorithm>
 #include <iostream>
@@ -166,6 +168,44 @@ void testInvalidJson()
     require(std::holds_alternative<ValidationIssues>(readProjectJson(std::string(70, '[') + "0" + std::string(70, ']'))), "Excessive nesting must fail");
 }
 
+void testMarkers()
+{
+    const auto original = fixture();
+    Editor editor(original, "marker-generation");
+    const TimelineMarker verse { "Verse", { 1920 } };
+    const auto apply = [&](EditAction edit) {
+        const auto revision = editor.snapshot().revision;
+        return editor.execute({ "marker-" + std::to_string(revision), "marker-generation", revision, std::move(edit) }).accepted;
+    };
+
+    require(apply(Apply { { Put<TimelineMarker> { "verse", verse } } }), "Valid timeline marker failed");
+    const auto withVerse = editor.snapshot().project;
+    require(withVerse->schemaVersion == 3 && std::get<Project>(readProjectJson(serialise(*withVerse))) == *withVerse,
+        "Marker did not round-trip with upgraded schema");
+    const auto changes = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *withVerse));
+    require(changes.size() == 1 && changes.front().object.kind == MusicObjectKind::timelineMarker
+        && changes.front().after.context->position == verse.position, "Marker diff lost identity or position");
+
+    auto withChorus = original;
+    withChorus.schemaVersion = 3;
+    withChorus.markers.emplace("chorus", TimelineMarker { "Chorus", { 7680 } });
+    const auto merged = mergeProjects(original, *withVerse, withChorus);
+    require(merged.project && merged.project->markers.size() == 2 && merged.conflicts.empty(),
+        "First markers on separate branches were lost or conflicted");
+
+    require(apply(Apply { { Put<TimelineMarker> { "verse", { "Intro", { 960 } }, PutMode::replace } } })
+        && editor.snapshot().project->markers.at("verse").name == "Intro", "Marker rename or position change failed");
+    require(apply(Apply { { Erase<TimelineMarker> { "verse" } } }) && editor.snapshot().project->markers.empty(), "Marker deletion failed");
+    require(apply(Undo {}) && apply(Undo {}) && apply(Undo {}) && *editor.snapshot().project == original, "Marker edits lost exact Undo states");
+
+    auto invalid = *withVerse;
+    invalid.markers.at("verse").position = { -1 };
+    expectIssue(invalid, "invalid_marker_position");
+    invalid = *withVerse;
+    invalid.schemaVersion = 2;
+    expectIssue(invalid, "unsupported_markers");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -191,6 +231,7 @@ int main()
         testRoundTrip();
         testInvalidState();
         testInvalidJson();
+        testMarkers();
         testDeepRouting();
         std::cout << checks << " project checks passed\n";
         return 0;

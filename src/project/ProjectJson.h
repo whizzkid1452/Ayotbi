@@ -20,4 +20,5 @@ void to_json(nlohmann::json&, const AutomationLane&);
 void from_json(const nlohmann::json&, AutomationLane&);
 void to_json(nlohmann::json&, const TempoPoint&);
 void to_json(nlohmann::json&, const TimeSignature&);
+void to_json(nlohmann::json&, const TimelineMarker&);
 }

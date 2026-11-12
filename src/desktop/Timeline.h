@@ -1,5 +1,7 @@
 #pragma once
 
+#include "project/TakeEdit.h"
+
 #include "DesktopController.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -77,6 +79,8 @@ private:
     juce::AudioThumbnailCache cache_ { 32 };
     std::map<std::string, std::unique_ptr<juce::AudioThumbnail>> thumbnails_;
     project::Id generation_;
+    std::shared_ptr<const project::Project> compSource_;
+    project::CompClips comp_;
     project::Id primary_;
     std::set<project::Id> selected_;
     std::optional<project::ClipClipboard> clipboard_;

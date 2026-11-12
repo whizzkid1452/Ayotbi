@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "TakeEdit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -139,9 +140,7 @@ ValidationIssues validateProject(const Project& project)
         check(asset.sampleRateHz > 0 && asset.channels > 0 && asset.length.value > 0,
               "assets/" + hash, "invalid_asset", "Audio assets must have a positive rate, channel count and sample length");
     }
-    for (const auto& [id, clip] : project.audioClips) {
-        const auto path = "audioClips/" + id;
-        registerId(id, path);
+    const auto audioClip = [&](const AudioClip& clip, const std::string& path) {
         trackExists(clip.trackId, path + "/trackId");
         if (const auto track = project.tracks.find(clip.trackId); track != project.tracks.end())
             check(track->second.kind == TrackKind::audio, path, "invalid_clip_track", "Audio clips require an audio track");
@@ -156,6 +155,11 @@ ValidationIssues validateProject(const Project& project)
                   && clip.fadeOut.value <= clip.sourceLength.value - clip.fadeIn.value,
               path, "invalid_fade", "Fades must fit inside the source range");
         finite(clip.gainDb, path + "/gainDb");
+    };
+    for (const auto& [id, clip] : project.audioClips) {
+        const auto path = "audioClips/" + id;
+        registerId(id, path);
+        audioClip(clip, path);
     }
 
     for (const auto& [id, pattern] : project.patterns) {
@@ -178,9 +182,7 @@ ValidationIssues validateProject(const Project& project)
                   "MIDI controls must fit their pattern and have valid MIDI values");
         }
     }
-    for (const auto& [id, clip] : project.midiClips) {
-        const auto path = "midiClips/" + id;
-        registerId(id, path);
+    const auto midiClip = [&](const MidiClip& clip, const std::string& path) {
         trackExists(clip.trackId, path + "/trackId");
         if (const auto track = project.tracks.find(clip.trackId); track != project.tracks.end())
             check(track->second.kind == TrackKind::midi, path, "invalid_clip_track", "MIDI clips require a MIDI track");
@@ -191,6 +193,46 @@ ValidationIssues validateProject(const Project& project)
         if (pattern != project.patterns.end())
             check(rangeFits(clip.sourceOffset.value, clip.length.value, pattern->second.length.value),
                   path, "invalid_range", "MIDI source range exceeds the pattern");
+    };
+    for (const auto& [id, clip] : project.midiClips) {
+        const auto path = "midiClips/" + id;
+        registerId(id, path);
+        midiClip(clip, path);
+    }
+
+    check(project.schemaVersion >= 4 || project.takeGroups.empty(), "takeGroups",
+          "unsupported_takes", "Take groups require project schema 4 or newer");
+    for (const auto& [id, group] : project.takeGroups) {
+        const auto path = "takeGroups/" + id;
+        registerId(id, path);
+        trackExists(group.trackId, path + "/trackId");
+        check((group.audioTakes.size() >= 2 && group.midiTakes.empty())
+            || (group.midiTakes.size() >= 2 && group.audioTakes.empty()),
+            path, "invalid_take_group", "A take group requires at least two audio takes or two MIDI takes");
+        for (const auto& [takeId, clip] : group.audioTakes) {
+            const auto takePath = path + "/audioTakes/" + takeId;
+            registerId(takeId, takePath);
+            check(clip.trackId == group.trackId, takePath, "invalid_take_track", "Take must belong to its group's track");
+            audioClip(clip, takePath);
+        }
+        for (const auto& [takeId, clip] : group.midiTakes) {
+            const auto takePath = path + "/midiTakes/" + takeId;
+            registerId(takeId, takePath);
+            check(clip.trackId == group.trackId, takePath, "invalid_take_track", "Take must belong to its group's track");
+            midiClip(clip, takePath);
+        }
+        check(!group.sections.empty(), path, "missing_take_sections", "Select a whole take or one or more comp sections");
+        Ticks end;
+        for (std::size_t index = 0; index < group.sections.size(); ++index) {
+            const auto& section = group.sections[index];
+            const bool hasTake = group.audioTakes.contains(section.takeId) || group.midiTakes.contains(section.takeId);
+            const bool bounds = group.audioTakes.contains(section.takeId) || validTakeSection(project, group, section);
+            check(hasTake && bounds && section.begin >= end && section.end > section.begin
+                && (!section.wholeTake || group.sections.size() == 1),
+                path + "/sections/" + std::to_string(index), "invalid_take_section",
+                "Sections must reference a take and have valid ordered boundaries");
+            end = section.end;
+        }
     }
 
     std::map<Id, int> outputs;

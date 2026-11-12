@@ -1,0 +1,29 @@
+#pragma once
+
+#include "Editor.h"
+
+namespace ayotbi::project {
+
+struct TakeRange { Ticks begin, end; };
+struct CreateTakeGroup { Id groupId, primary; std::set<Id> clips; };
+struct UseWholeTake { Id groupId, takeId; };
+struct ReplaceCompRange { Id groupId; TakeSection section; };
+struct DissolveTakeGroup { Id groupId; };
+
+using TakeEdit = std::variant<CreateTakeGroup, UseWholeTake, ReplaceCompRange, DissolveTakeGroup>;
+using TakeEditResult = std::variant<Apply, ValidationIssues>;
+
+struct CompClips {
+    std::map<Id, AudioClip> audio;
+    std::map<Id, MidiClip> midi;
+};
+
+[[nodiscard]] std::optional<TakeRange> takeRange(const Project&, const TakeGroup&, const Id& takeId);
+[[nodiscard]] bool validTakeSection(const Project&, const TakeGroup&, const TakeSection&);
+[[nodiscard]] bool usedByTake(const Project&, const Id& patternId);
+[[nodiscard]] bool isTakeObjectId(const Project&, const Id&);
+[[nodiscard]] TakeEditResult planTakeEdit(const Project&, const TakeEdit&);
+[[nodiscard]] CompClips compileCompClips(const Project&);
+[[nodiscard]] CompClips arrangementClips(const Project&);
+
+}

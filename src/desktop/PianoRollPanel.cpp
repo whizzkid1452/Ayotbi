@@ -1,5 +1,6 @@
 #include "PianoRollPanel.h"
 #include "GridSelector.h"
+#include "project/TakeEdit.h"
 
 #include <algorithm>
 #include <charconv>
@@ -312,7 +313,12 @@ private:
         refreshLists(false); grid_.refresh(); roll_.refresh(); refreshInspector();
         const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
         importMidi_.setEnabled(available);
-        exportMidi0_.setEnabled(available && !controller_.snapshot().project->midiClips.empty());
+        const auto source = controller_.snapshot();
+        const bool hasMidi = !source.project->midiClips.empty()
+            || std::any_of(source.project->takeGroups.begin(), source.project->takeGroups.end(), [](const auto& item) {
+                return !item.second.midiTakes.empty();
+            });
+        exportMidi0_.setEnabled(available && hasMidi);
         exportMidi1_.setEnabled(exportMidi0_.isEnabled());
         controls_.refresh(controller_.snapshot(), roll_.clipId(), available);
         const bool hasClip = controller_.snapshot().project->midiClips.contains(roll_.clipId());

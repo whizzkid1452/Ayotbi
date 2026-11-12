@@ -1,4 +1,5 @@
 #include "RenderPlan.h"
+#include "TakeEdit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,12 +11,13 @@ namespace ayotbi::project {
 double projectEndSeconds(const Project& model)
 {
     double end = 0;
-    for (const auto& [id, clip] : model.audioClips) {
+    const auto arrangement = arrangementClips(model);
+    for (const auto& [id, clip] : arrangement.audio) {
         (void) id;
         end = std::max(end, secondsAtTicks(model, clip.position)
             + static_cast<double>(clip.sourceLength.value) / model.assets.at(clip.assetHash).sampleRateHz);
     }
-    for (const auto& [id, clip] : model.midiClips) {
+    for (const auto& [id, clip] : arrangement.midi) {
         (void) id;
         end = std::max(end, secondsAtTicks(model, { clip.position.value + clip.length.value }));
     }

@@ -115,6 +115,12 @@ public:
             if (object.kind == Kind::automationPoint) result.position = lane.points.at(id).position;
             break;
         }
+        case Kind::takeGroup: {
+            const auto& group = project_.takeGroups.at(id);
+            result.trackIds = { group.trackId };
+            result.position = group.sections.front().begin;
+            break;
+        }
         case Kind::timelineMarker: result.position = project_.markers.at(id).position; break;
         case Kind::project:
         case Kind::tempoPoint:
@@ -170,7 +176,7 @@ constexpr Collection collections[] {
     { "tracks", Kind::track }, { "assets", Kind::audioAsset }, { "audioClips", Kind::audioClip },
     { "patterns", Kind::pattern, "notes", Kind::note }, { "midiClips", Kind::midiClip }, { "plugins", Kind::plugin },
     { "routes", Kind::route }, { "automation", Kind::automationLane, "points", Kind::automationPoint },
-    { "tempoMap", Kind::tempoPoint }, { "timeSignatures", Kind::timeSignature }, { "markers", Kind::timelineMarker }
+    { "tempoMap", Kind::tempoPoint }, { "timeSignatures", Kind::timeSignature }, { "markers", Kind::timelineMarker }, { "takeGroups", Kind::takeGroup }
 };
 
 class Compare {
@@ -272,7 +278,7 @@ MusicDiffResult diffMusicProjects(const Project& before, const Project& after)
 std::string_view musicName(MusicObjectKind value)
 {
     static constexpr std::string_view names[] { "project", "track", "audioAsset", "audioClip", "pattern", "note", "midiClip",
-        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl", "timelineMarker" };
+        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl", "timelineMarker", "takeGroup" };
     return name(value, names);
 }
 

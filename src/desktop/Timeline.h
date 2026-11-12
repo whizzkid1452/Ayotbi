@@ -48,6 +48,7 @@ private:
         TimelineClip preview;
         DragMode mode;
         float originX;
+        project::Ticks snapStep;
     };
     DesktopController& controller_;
     juce::AudioFormatManager formats_;

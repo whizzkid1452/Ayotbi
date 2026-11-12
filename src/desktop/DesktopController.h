@@ -1,5 +1,6 @@
 #pragma once
 
+#include "project/TimeGrid.h"
 #include "AudioImport.h"
 #include "engine/TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
@@ -109,6 +110,10 @@ public:
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
     bool setPluginBypassed(const project::Id&, bool, const project::ProjectSnapshot& expected);
     [[nodiscard]] storage::StoreResult<PluginLatencyStatus> pluginLatencyStatus() const;
+    bool editTempo(double bpm, const project::ProjectSnapshot& expected);
+    [[nodiscard]] project::GridDivision gridDivision() const;
+    [[nodiscard]] project::Ticks snapStep() const;
+    void setGridDivision(project::GridDivision);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;
@@ -198,6 +203,7 @@ private:
     std::vector<engine::MidiBackup> midiBackups_;
     bool busy_ = false;
     bool pristine_ = true;
+    project::GridDivision gridDivision_ = project::GridDivision::sixteenth;
     bool devicesReady_ = false;
     std::optional<project::Id> playbackRequest_;
     storage::RecoveryListing recoveries_;

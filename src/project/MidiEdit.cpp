@@ -1,4 +1,6 @@
 #include "MidiEdit.h"
+#include "TimeGrid.h"
+
 #include <algorithm>
 #include <set>
 #include <limits>
@@ -85,12 +87,10 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
                     if (operation.grid.value <= 0) return failure(operation.clipId, "invalid_grid", "Quantize grid must be positive");
                     for (const auto& id : selected) {
                         auto& note = pattern.notes.at(id);
-                        const auto remainder = note.position.value % operation.grid.value;
-                        const auto floor = note.position.value - remainder;
-                        // Round half upward without adding grid/2 near INT64_MAX.
-                        const bool up = remainder >= operation.grid.value - remainder;
+                        const auto snapped = snapTicks(note.position, operation.grid);
                         const auto available = pattern.length.value - note.length.value;
-                        note.position.value = up && operation.grid.value <= available - floor ? floor + operation.grid.value : floor;
+                        note.position = snapped.value <= available
+                            ? snapped : Ticks { note.position.value - note.position.value % operation.grid.value };
                     }
                 }
             }

@@ -274,6 +274,28 @@ private:
             require(*controller_.snapshot().project == *original.project, "One Undo did not restore the whole gesture");
             timeline.refresh(1100, 450);
         };
+        require(controller_.editTempo(90.0, original), "Desktop tempo request failed");
+        const auto tempoEdited = controller_.snapshot();
+        require(tempoEdited.project->tempoMap.front().bpm == 90.0 && tempoEdited.project->audioClips == original.project->audioClips,
+            "Tempo changed audio source ranges");
+        require(!controller_.editTempo(160.0, original), "Stale tempo entry was accepted");
+        undo();
+
+        const auto dragAt = [&](project::GridDivision division, project::Ticks position) {
+            controller_.setGridDivision(division);
+            timeline.mouseDown(event(350, 100));
+            timeline.mouseDrag(event(363, 100));
+            timeline.mouseUp(event(363, 100));
+            require(controller_.snapshot().project->audioClips.at(clipId).position == position,
+                "Timeline drag did not use the selected project grid");
+            undo();
+        };
+        dragAt(project::GridDivision::sixteenth, { 240 });
+        const auto freePosition = project::ticksAtSeconds(*original.project, 13.0 / timeline.zoom());
+        require(freePosition.has_value(), "Fixture time cannot be expressed in ticks");
+        dragAt(project::GridDivision::off, *freePosition);
+        controller_.setGridDivision(project::GridDivision::sixteenth);
+
         timeline.mouseDown(event(350, 100));
         const auto revision = controller_.snapshot().revision;
         for (int step = 1; step <= 10; ++step) timeline.mouseDrag(event(350.0f + static_cast<float>(step) * 9, 100));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GridSelector.h"
 #include "Timeline.h"
 #include "SourceControlPanel.h"
 
@@ -27,6 +28,8 @@ private:
     void chooseProject();
     void refreshClipInspector();
     void applyFades();
+    void refreshTempo();
+    void applyTempo();
     DesktopController controller_;
     Timeline timeline_;
     SourceControlPanel sourceControl_;
@@ -34,6 +37,9 @@ private:
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     juce::Slider zoom_;
+    juce::TextEditor tempo_;
+    GridSelector grid_ { controller_ };
+    project::ProjectSnapshot tempoSource_;
     juce::Label status_, position_, recoveryStatus_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_;
     juce::ComboBox clipSelector_;

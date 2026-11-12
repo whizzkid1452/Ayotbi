@@ -1,4 +1,5 @@
 #include "project/AudioClipEdit.h"
+#include "project/TimeGrid.h"
 
 #include <cmath>
 #include <iostream>
@@ -79,6 +80,27 @@ void run()
     reject(original, SplitAudioClip { "clip", "right", { std::numeric_limits<std::int64_t>::max() } });
     reject(original, FadeAudioClip { "clip", { -1 }, { 0 } });
     reject(original, FadeAudioClip { "clip", { 44100 }, { 1 } });
+    require(gridStep(original, GridDivision::sixteenth) == Ticks { 240 }
+        && gridStep(original, GridDivision::bar) == Ticks { 3840 }, "Grid uses the project tick resolution");
+    require(gridStep(original, GridDivision::off) == Ticks { 0 }
+        && snapTicks({ 359 }, { 0 }) == Ticks { 359 }, "Disabling snap preserves the requested tick");
+    require(snapTicks({ 359 }, { 240 }) == Ticks { 240 } && snapTicks({ 360 }, { 240 }) == Ticks { 480 }
+        && snapTicks({ -360 }, { 240 }) == Ticks { -480 }, "Nearest grid is symmetric with ties away from zero");
+    auto oddResolution = original;
+    oddResolution.ticksPerQuarter = 961;
+    require(!gridStep(oddResolution, GridDivision::sixteenth) && gridStep(oddResolution, GridDivision::quarter) == Ticks { 961 },
+        "An unavailable subdivision must not alter the project tick resolution");
+
+    require(std::holds_alternative<ValidationIssues>(planTempoEdit(original, 301))
+        && std::holds_alternative<ValidationIssues>(planTempoEdit(original, std::numeric_limits<double>::quiet_NaN())),
+        "Tempo edit rejects values outside the host range");
+    execute(std::get<Apply>(planTempoEdit(original, 60)));
+    const auto atNewTempo = editor.snapshot().project;
+    require(atNewTempo->audioClips == original.audioClips && atNewTempo->assets == original.assets
+        && secondsAtTicks(*atNewTempo, { 960 }) == 1.0, "Tempo moves audio by beats while preserving the source range");
+    execute(Undo {});
+    require(*editor.snapshot().project == original, "Tempo Undo restores the time map and source clips");
+
     auto tempo = original;
     tempo.tempoMap.push_back({ "tempo-b", { 1920 }, 60 });
     require(std::abs(secondsAtTicks(tempo, { 3840 }) - 3) < 0.000001, "Tempo-aware time conversion is incorrect");

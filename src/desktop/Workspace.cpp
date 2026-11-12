@@ -67,6 +67,15 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     };
     timeline_.onMidiEdit = [this](project::Id id) { pianoWindow_ = createPianoRollWindow(controller_, std::move(id)); };
     timeline_.onSelection = [this] { refreshClipInspector(); };
+    addAndMakeVisible(tempo_);
+    tempo_.setTitle("BPM");
+    tempo_.setInputRestrictions(12, "0123456789.");
+    tempo_.setSelectAllWhenFocused(true);
+    tempo_.onReturnKey = [this] { applyTempo(); };
+    tempo_.onEscapeKey = [this] { refreshTempo(); timeline_.grabKeyboardFocus(); };
+    tempo_.onFocusLost = [this] { refreshTempo(); };
+    addAndMakeVisible(grid_);
+
     addAndMakeVisible(zoom_); zoom_.setRange(24, 240, 1); zoom_.setValue(90);
     zoom_.setSliderStyle(juce::Slider::LinearHorizontal); zoom_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     zoom_.setTitle(juce::String::fromUTF8("타임라인 확대")); zoom_.onValueChange = [this] { timeline_.setZoom(zoom_.getValue()); refresh(); };
@@ -80,7 +89,13 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     else if (demo) controller_.createDemo();
 }
 
-Workspace::~Workspace() { stopTimer(); controller_.onChange = {}; viewport_.setViewedComponent(nullptr, false); }
+Workspace::~Workspace()
+{
+    stopTimer();
+    tempo_.onFocusLost = {};
+    controller_.onChange = {};
+    viewport_.setViewedComponent(nullptr, false);
+}
 
 void Workspace::refresh()
 {
@@ -91,6 +106,10 @@ void Workspace::refresh()
     input_.setEnabled(!editingLocked); midi_.setEnabled(!editingLocked); mixer_.setEnabled(!editingLocked);
     undo_.setEnabled(controller_.canUndo() && !editingLocked); redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
+    tempo_.setEnabled(available && !editingLocked);
+    grid_.setEnabled(!editingLocked);
+    if (!tempo_.hasKeyboardFocus(true)) refreshTempo();
+    grid_.refresh();
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
     demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
     status_.setText(controller_.status(), juce::dontSendNotification);
@@ -130,8 +149,9 @@ void Workspace::paint(juce::Graphics& g)
 
     g.setColour(juce::Colour(0xff8797a9));
     g.setFont(juce::FontOptions(11.0f));
-    g.drawText(juce::String(controller_.snapshot().project->tempoMap.front().bpm, 1) + " BPM   /   4:4   /   "
-        + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz", x(548), 20, w(230), 28, juce::Justification::centredLeft);
+    g.drawText("BPM", x(596), 20, w(36), 28, juce::Justification::centredLeft);
+    g.drawText("4/4  /  " + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz",
+        x(527), 50, w(210), 20, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("축소"), getWidth() - w(212), 78, w(35), 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("확대"), getWidth() - w(49), 78, w(35), 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("프로젝트 폴더: ") + controller_.folder().getFullPathName(), x(24),
@@ -149,6 +169,8 @@ void Workspace::resized()
     };
 
     sourceControl_.setBounds(0, 0, left, getHeight());
+    place(tempo_, 526, 20, 66, 28);
+    place(grid_, 640, 20, 140, 28);
     place(open_, 24, 76, 64, 32);
     place(save_, 94, 76, 64, 32);
     place(import_, 172, 76, 132, 32);
@@ -181,6 +203,25 @@ void Workspace::resized()
     status_.setBounds(left + w(20), getHeight() - 34, width - w(40), 24);
 
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+}
+
+void Workspace::refreshTempo()
+{
+    tempoSource_ = controller_.snapshot();
+    tempo_.setText(juce::String(tempoSource_.project->tempoMap.front().bpm, 2), false);
+}
+
+void Workspace::applyTempo()
+{
+    const auto input = tempo_.getText().trim();
+    if (input.removeCharacters(".").isEmpty() || !input.containsOnly("0123456789.")
+        || input.indexOfChar('.') != input.lastIndexOfChar('.')) {
+        status_.setText(juce::String::fromUTF8("BPM은 20~300 사이의 숫자를 입력해주세요."), juce::dontSendNotification);
+        return;
+    }
+
+    if (controller_.editTempo(input.getDoubleValue(), tempoSource_)) timeline_.grabKeyboardFocus();
+    refreshTempo();
 }
 
 void Workspace::refreshClipInspector()

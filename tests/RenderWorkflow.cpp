@@ -93,7 +93,8 @@ private:
         prepare(); const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
         project::RenderSettings settings; settings.endSeconds = 2; settings.stems = { "a", "b", "bus" };
         full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
-        require(full_.source == source_ && full_.plan.frames == 96000 && progress_.load() == 1, "Export identity/length differs");
+        require(full_.source == source_ && full_.sourceDocumentHash == documentHash_
+            && full_.plan.frames == 96000 && progress_.load() == 1, "Export identity/length differs");
         sample(full_.folder.getChildFile("mix.wav"), 0.25); sample(full_.folder.getChildFile("stem-a.wav"), 0.1);
         sample(full_.folder.getChildFile("stem-b.wav"), 0.25);
         sample(full_.folder.getChildFile("stem-b.wav"), 0.25 * std::pow(10.0, -6.0 / 20.0), 1.5); sample(full_.folder.getChildFile("stem-bus.wav"), 0.1);
@@ -146,6 +147,35 @@ private:
         rejected = false; try { (void) render::verifyPackage(full_.folder); } catch (const std::exception&) { rejected = true; }
         require(rejected, "Changed source model accepted");
         storage::detail::atomicWrite(full_.folder.getFullPathName().toStdString(), sourceFile.getFullPathName().toStdString(), sourceText);
+        const auto manifestFile = full_.folder.getChildFile("render.json");
+        const auto manifest = nlohmann::json::parse(manifestFile.loadFileAsString().toStdString());
+        const auto writeManifest = [&](const auto& value) {
+            storage::detail::atomicWrite(full_.folder.getFullPathName().toStdString(),
+                manifestFile.getFullPathName().toStdString(), value.dump(2));
+        };
+        const auto rejectManifest = [&](const auto& mutation, const char* message) {
+            auto changed = manifest;
+            mutation(changed);
+            writeManifest(changed);
+            bool refused = false;
+            try { (void)render::verifyPackage(full_.folder); }
+            catch (const std::exception&) { refused = true; }
+            require(refused, message);
+        };
+        rejectManifest([](auto& json) { json["plugins"][0]["identity"] = "different-plugin"; }, "Changed plugin identity accepted");
+        rejectManifest([](auto& json) { json["plugins"][0]["stateHash"] = std::string(64, '0'); }, "Changed plugin state hash accepted");
+        rejectManifest([](auto& json) { json["outputs"][0]["peak"] = 0; }, "Changed output peak accepted");
+        rejectManifest([](auto& json) { json["settings"]["bitDepth"] = 24.5; }, "Fractional render format accepted");
+        rejectManifest([](auto& json) { json["sourceDocumentHash"] = "invalid"; }, "Invalid document hash accepted");
+        rejectManifest([](auto& json) { json["environment"]["patch"] = "unknown"; }, "Invalid engine patch provenance accepted");
+        auto legacy = manifest;
+        legacy["version"] = 1;
+        legacy.erase("sourceDocumentHash");
+        writeManifest(legacy);
+        const auto compatible = render::verifyPackage(full_.folder);
+        require(compatible.source == source_ && !compatible.sourceDocumentHash, "Legacy v1 render package failed to reopen");
+        writeManifest(manifest);
+
         const auto child = plugins::runChildProcess({ AYOTBI_PROCESS_FIXTURE }, 40);
         require(child.started && child.stopped && child.timedOut, "Child timeout not reaped");
         const auto control = plugins::runChildProcess({ AYOTBI_PROCESS_FIXTURE }, 5000, [] { return true; });

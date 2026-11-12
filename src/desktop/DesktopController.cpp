@@ -92,7 +92,7 @@ storage::StoreResult<std::vector<ImportedAudio>> makeDemo(
 
 }
 
-DesktopController::DesktopController(juce::File folder)
+DesktopController::DesktopController(juce::File folder, juce::File pluginCatalogue)
     : folder_(std::move(folder)), store_(std::make_shared<storage::ProjectStore>(folder_.getFullPathName().toStdString())),
       completion_(std::make_shared<Completion>(Completion { this }))
 {
@@ -103,7 +103,9 @@ DesktopController::DesktopController(juce::File folder)
     recorder_->onFinished = [this](engine::AudioRecordingResult result) { finishInput(std::move(result)); };
     midiRecorder_ = std::make_unique<engine::MidiRecording>(*engine_);
     midiRecorder_->onFinished = [this](engine::MidiRecordingResult result) { finishMidiInput(std::move(result)); };
-    catalogueFile_ = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Ayotbi/plugins/catalogue.xml");
+    catalogueFile_ = pluginCatalogue == juce::File {}
+        ? juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Ayotbi/plugins/catalogue.xml")
+        : std::move(pluginCatalogue);
     const auto catalogue = plugins::loadCatalogue(catalogueFile_);
     if (const auto* error = std::get_if<storage::StoreError>(&catalogue)) status_ = error->message;
     else registerPlugins(std::get<std::vector<juce::PluginDescription>>(catalogue));

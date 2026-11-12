@@ -1,0 +1,246 @@
+#include "SongWorkflow.h"
+
+#include "desktop/DesktopController.h"
+#include "render/RenderJob.h"
+
+#include <cmath>
+
+namespace ayotbi::desktop::testing {
+namespace {
+
+void require(bool valid, const std::string& message)
+{
+    if (!valid) throw std::runtime_error(message);
+}
+
+template<class T>
+T stored(storage::StoreResult<T> value)
+{
+    if (const auto* error = std::get_if<storage::StoreError>(&value))
+        throw std::runtime_error(error->code + ": " + error->message);
+    return std::get<T>(std::move(value));
+}
+
+void makeAudio(const juce::File& file)
+{
+    juce::WavAudioFormat format;
+    auto output = file.createOutputStream();
+    require(output != nullptr, "Cannot open the source WAV");
+    std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(output.release(), 48000, 2, 24, {}, 0));
+    require(writer != nullptr, "Cannot write the source WAV");
+
+    juce::AudioBuffer<float> buffer(2, 48000);
+    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+        juce::FloatVectorOperations::fill(buffer.getWritePointer(channel), 0.16f, buffer.getNumSamples());
+    require(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()), "Cannot save source audio");
+}
+
+void makeMidi(const juce::File& file)
+{
+    juce::MidiMessageSequence notes;
+    const auto add = [&](juce::MidiMessage message, double tick) {
+        message.setTimeStamp(tick);
+        notes.addEvent(std::move(message));
+    };
+    add(juce::MidiMessage::textMetaEvent(3, "Keys"), 0);
+    add(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+    add(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(96)), 0);
+    add(juce::MidiMessage::noteOff(1, 60), 480);
+    add(juce::MidiMessage::controllerEvent(1, 64, 0), 600);
+    add(juce::MidiMessage::noteOn(1, 67, static_cast<juce::uint8>(88)), 960);
+    add(juce::MidiMessage::noteOff(1, 67), 1440);
+
+    juce::MidiFile midi;
+    midi.setTicksPerQuarterNote(480);
+    midi.addTrack(notes);
+    const auto output = file.createOutputStream();
+    require(output && midi.writeTo(*output, 0), "Cannot save source MIDI");
+}
+
+juce::AudioBuffer<float> readWav(const juce::File& file, int frames)
+{
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(file.createInputStream().release(), true));
+    require(reader && reader->lengthInSamples == frames && reader->sampleRate == 48000 && reader->numChannels == 2
+        && reader->bitsPerSample == 24, "Song export format differs for " + file.getFileName().toStdString());
+
+    juce::AudioBuffer<float> buffer(2, frames);
+    require(reader->read(&buffer, 0, frames, 0, true, true), "Cannot decode " + file.getFileName().toStdString());
+    return buffer;
+}
+
+class Workflow final : public juce::Timer {
+public:
+    explicit Workflow(std::function<void(bool, juce::String)> completion)
+        : completion_(std::move(completion))
+    {
+        try {
+            require(root_.createDirectory().wasOk() && output_.createDirectory().wasOk(), "Cannot create song workflow fixture");
+            controller_ = std::make_unique<DesktopController>(song_, root_.getChildFile("catalogue.xml"));
+            require(controller_->snapshot().project->tracks.empty(), "Song workflow did not start blank");
+            makeAudio(root_.getChildFile("Rhythm.wav"));
+            makeMidi(root_.getChildFile("Keys.mid"));
+            controller_->importFile(root_.getChildFile("Rhythm.wav"));
+            startTimerHz(40);
+        } catch (const std::exception& error) {
+            juce::MessageManager::callAsync([this, message = juce::String::fromUTF8(error.what())] { completion_(false, message); });
+        }
+    }
+
+    ~Workflow() override
+    {
+        stopTimer();
+        controller_.reset();
+        root_.deleteRecursively();
+    }
+
+private:
+    enum class Phase { audio, midi, instrument, save, reopen, render, finalReopen };
+
+    void arrangeAudio()
+    {
+        const auto source = controller_->snapshot();
+        require(source.project->audioClips.size() == 1, "Audio import failed: " + controller_->status().toStdString());
+        const auto first = source.project->audioClips.begin()->first;
+        audioTrack_ = source.project->audioClips.begin()->second.trackId;
+        require(controller_->renameTrack(audioTrack_, "Rhythm", source), "Cannot rename the audio track");
+
+        const auto edited = controller_->snapshot();
+        const auto clipboard = std::get<project::ClipClipboard>(project::copyClips(edited, { first }));
+        auto pasted = std::get<project::PastedClips>(project::planPasteClips(*edited.project, clipboard, { 1440 },
+            [] { return juce::Uuid().toString().toStdString(); }));
+        const auto second = *pasted.ids.begin();
+        require(controller_->applyClipCommands(std::move(pasted.edit), edited), "Cannot duplicate the audio clip");
+        const auto overlap = controller_->snapshot();
+        require(controller_->applyClipCommands(project::planAudioCrossfade(*overlap.project, first, second), overlap),
+            "Cannot crossfade the arrangement");
+        require(controller_->editClip(project::GainAudioClip { first, -6.0 }, controller_->snapshot()), "Cannot apply clip gain");
+        require(controller_->execute(project::Apply { { project::Put<project::TimelineMarker> { "chorus", { "Chorus", { 1920 } } } } }),
+            "Cannot add a song marker");
+        require(controller_->execute(project::Undo {}) && controller_->snapshot().project->markers.empty()
+            && controller_->execute(project::Redo {}) && controller_->snapshot().project->markers.contains("chorus"), "Song marker Undo/Redo failed");
+
+        controller_->seek(0);
+        controller_->importMidiFile(root_.getChildFile("Keys.mid"));
+        phase_ = Phase::midi;
+    }
+
+    void loadInstrument()
+    {
+        const auto source = controller_->snapshot();
+        require(source.project->midiClips.size() == 1 && source.project->patterns.begin()->second.controls.size() == 2,
+            "MIDI import failed: " + controller_->status().toStdString());
+        midiTrack_ = source.project->midiClips.begin()->second.trackId;
+        controller_->scanInstrument(plugins::bundledSine(), midiTrack_);
+        phase_ = Phase::instrument;
+    }
+
+    void saveSong()
+    {
+        const auto source = controller_->snapshot();
+        require(controller_->hasTrackInstrument(midiTrack_, source), "VST3 instrument was not connected: " + controller_->status().toStdString());
+        require(controller_->editMixer(midiTrack_, { -4.0 }, source), "Cannot mix the instrument track");
+
+        settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
+        settings_.stems = { audioTrack_, midiTrack_ };
+        require(std::abs(settings_.endSeconds - 1.75) < 0.000001, "Song arrangement length differs");
+        controller_->exportWav(settings_, output_);
+        require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
+        controller_->save();
+        phase_ = Phase::save;
+    }
+
+    void verifyWavs(const juce::File& folder, int frames)
+    {
+        const auto mix = readWav(folder.getChildFile("mix.wav"), frames);
+        const auto audio = readWav(folder.getChildFile("stem-" + juce::String(audioTrack_) + ".wav"), frames);
+        const auto midi = readWav(folder.getChildFile("stem-" + juce::String(midiTrack_) + ".wav"), frames);
+        require(audio.getRMSLevel(0, 5000, 12000) > 0.02f && midi.getRMSLevel(0, 5000, 12000) > 0.005f,
+            "Song audio or VST3 MIDI stem is silent");
+
+        double error = 0;
+        for (int channel = 0; channel < mix.getNumChannels(); ++channel)
+            for (int frame = 0; frame < frames; ++frame)
+                error = std::max(error, std::abs(static_cast<double>(mix.getSample(channel, frame))
+                    - audio.getSample(channel, frame) - midi.getSample(channel, frame)));
+        require(error < 0.00001, "Full mix does not match the sum of the audible stems");
+    }
+
+    void timerCallback() override
+    {
+        try {
+            require(juce::Time::getMillisecondCounterHiRes() - start_ < 45000, "Song workflow timed out: " + controller_->status().toStdString());
+            if (controller_->busy() || controller_->recoveryWriting()) return;
+
+            require(!controller_->audioDeviceOpen(), "Offline song editing or render opened a physical audio device");
+            switch (phase_) {
+            case Phase::audio:
+                arrangeAudio();
+                break;
+            case Phase::midi:
+                loadInstrument();
+                break;
+            case Phase::instrument:
+                saveSong();
+                break;
+            case Phase::save:
+                require(!controller_->dirty() && controller_->storedDocumentHash().has_value(),
+                    "Song save failed: " + controller_->status().toStdString());
+                saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                require(saved_.project.plugins.size() == 1 && saved_.project.plugins.begin()->second.stateHash.has_value(),
+                    "Save did not include the instrument state");
+                controller_->open(song_);
+                phase_ = Phase::reopen;
+                break;
+            case Phase::reopen:
+                require(!controller_->dirty() && !controller_->canUndo() && *controller_->snapshot().project == saved_.project,
+                    "Reopen lost the arrangement or retained stale Undo");
+                controller_->exportWav(settings_, output_);
+                require(controller_->rendering(), "Saved project could not start rendering: " + controller_->status().toStdString());
+                phase_ = Phase::render;
+                break;
+            case Phase::render: {
+                const auto folder = controller_->lastRenderFolder();
+                require(folder.isDirectory(), "Song render failed: " + controller_->renderStatus().toStdString());
+                const auto verified = render::verifyPackage(folder);
+                require(verified.sourceDocumentHash == saved_.documentHash && verified.source == saved_.project
+                    && verified.plan.frames == 84000 && verified.plan.settings.stems == settings_.stems,
+                    "Rendered song provenance differs from the saved song");
+                verifyWavs(folder, static_cast<int>(verified.plan.frames));
+                const auto unchanged = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                require(unchanged.documentHash == saved_.documentHash, "Render modified the saved project");
+                controller_->open(song_);
+                phase_ = Phase::finalReopen;
+                break;
+            }
+            case Phase::finalReopen:
+                require(*controller_->snapshot().project == saved_.project && !controller_->dirty(), "Original song changed after exporting");
+                stopTimer();
+                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix, stems and reopen");
+                break;
+            }
+        } catch (const std::exception& error) {
+            stopTimer();
+            completion_(false, juce::String::fromUTF8(error.what()));
+        }
+    }
+
+    std::function<void(bool, juce::String)> completion_;
+    const juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-song-" + juce::Uuid().toString());
+    const juce::File song_ = root_.getChildFile("song"), output_ = root_.getChildFile("exports");
+    std::unique_ptr<DesktopController> controller_;
+    project::Id audioTrack_, midiTrack_;
+    storage::StoredProject saved_;
+    project::RenderSettings settings_;
+    Phase phase_ = Phase::audio;
+    const double start_ = juce::Time::getMillisecondCounterHiRes();
+};
+
+}
+
+std::unique_ptr<juce::Timer> startSongWorkflow(std::function<void(bool, juce::String)> completion)
+{
+    return std::make_unique<Workflow>(std::move(completion));
+}
+
+}

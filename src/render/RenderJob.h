@@ -7,10 +7,13 @@
 
 namespace ayotbi::render {
 
+inline constexpr int currentRenderPackageVersion = 2;
+
 struct VerifiedRender {
     project::Project source;
     project::RenderPlan plan;
     std::string sourceHash, mixHash;
+    std::optional<std::string> sourceDocumentHash;
     juce::File folder;
 };
 

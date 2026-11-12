@@ -6,6 +6,7 @@
 #include "engine/TracktionProjectRuntime.h"
 #include "project/AudioClipEdit.h"
 #include "project/MidiEdit.h"
+#include "project/PunchEdit.h"
 #include "project/RoutingEdit.h"
 #include "project/PluginChainEdit.h"
 #include "engine/AudioRecording.h"
@@ -110,6 +111,8 @@ public:
     [[nodiscard]] std::optional<PlaybackLoop> playbackLoop() const;
     bool setPlaybackLoop(project::Ticks begin, project::Ticks end);
     void togglePlaybackLoop();
+    [[nodiscard]] std::optional<project::PunchRange> punchRange() const;
+    void togglePunchRecording();
     void setMetronome(MetronomeMode);
     void setRecordingCountIn(engine::RecordingCountIn);
     [[nodiscard]] MetronomeMode metronome() const { return metronome_; }
@@ -215,6 +218,8 @@ private:
         PlaybackLoop range;
     };
     std::optional<WorkspaceLoop> playbackLoop_;
+    bool punchEnabled_ = false;
+    std::optional<project::PunchRange> recordingPunch_;
 
     struct AutomationRecordingState {
         project::ProjectSnapshot source;

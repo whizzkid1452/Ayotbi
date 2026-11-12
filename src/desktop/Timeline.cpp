@@ -314,10 +314,12 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     const auto right = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->end) * pixelsPerSecond_);
     if (right <= left) return;
 
-    const auto colour = juce::Colour(0xff5dd6c5);
-    g.setColour(colour.withAlpha(loop->enabled ? 0.16f : 0.06f));
+    const bool punch = controller_.punchRange().has_value();
+    const auto colour = juce::Colour(punch ? 0xfff59568 : 0xff5dd6c5);
+    const bool active = punch || loop->enabled;
+    g.setColour(colour.withAlpha(active ? 0.16f : 0.06f));
     g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
-    g.setColour(colour.withAlpha(loop->enabled ? 0.9f : 0.35f));
+    g.setColour(colour.withAlpha(active ? 0.9f : 0.35f));
     g.fillRect(left, rulerHeight - 5, right - left, 3);
     g.fillRect(left, rulerHeight - 10, 2, 8);
     g.fillRect(right - 2, rulerHeight - 10, 2, 8);

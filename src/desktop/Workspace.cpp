@@ -91,6 +91,9 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(loop_);
     loop_.setTooltip(juce::String::fromUTF8("타임라인 눈금에서 Shift+드래그로 반복 구간을 지정합니다."));
     loop_.onClick = [this] { controller_.togglePlaybackLoop(); };
+    addAndMakeVisible(punch_);
+    punch_.setTooltip(juce::String::fromUTF8("눈금에서 Shift+드래그로 범위를 선택한 뒤 펀치를 켭니다."));
+    punch_.onClick = [this] { controller_.togglePunchRecording(); };
 
     addAndMakeVisible(metronome_);
     metronome_.setTitle(juce::String::fromUTF8("메트로놈"));
@@ -145,6 +148,10 @@ void Workspace::refresh()
     loop_.setEnabled(available && !editingLocked);
     markers_.setEnabled(available && !editingLocked);
     takes_.setEnabled(available && !editingLocked);
+    const bool punching = controller_.punchRange().has_value();
+    punch_.setEnabled(available && !editingLocked);
+    punch_.setToggleState(punching, juce::dontSendNotification);
+    punch_.setButtonText(juce::String::fromUTF8(punching ? "펀치 켜짐" : "펀치 꺼짐"));
     loop_.setToggleState(looping, juce::dontSendNotification);
     loop_.setButtonText(looping ? juce::String::fromUTF8("루프 켜짐") : juce::String::fromUTF8("루프 꺼짐"));
     metronome_.setSelectedId(static_cast<int>(controller_.metronome()), juce::dontSendNotification);
@@ -218,6 +225,7 @@ void Workspace::resized()
     place(loop_, 640, 51, 140, 22);
     place(markers_, 792, 51, 84, 22);
     place(takes_, 886, 51, 84, 22);
+    place(punch_, 980, 51, 96, 22);
     place(metronome_, 158, 51, 160, 22);
     place(countIn_, 328, 51, 182, 22);
     place(open_, 24, 76, 64, 32);

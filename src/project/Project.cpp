@@ -221,7 +221,6 @@ ValidationIssues validateProject(const Project& project)
             check(clip.trackId == group.trackId, takePath, "invalid_take_track", "Take must belong to its group's track");
             midiClip(clip, takePath);
         }
-        check(!group.sections.empty(), path, "missing_take_sections", "Select a whole take or one or more comp sections");
         Ticks end;
         for (std::size_t index = 0; index < group.sections.size(); ++index) {
             const auto& section = group.sections[index];

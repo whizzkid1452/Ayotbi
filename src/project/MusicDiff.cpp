@@ -118,7 +118,7 @@ public:
         case Kind::takeGroup: {
             const auto& group = project_.takeGroups.at(id);
             result.trackIds = { group.trackId };
-            result.position = group.sections.front().begin;
+            if (!group.sections.empty()) result.position = group.sections.front().begin;
             break;
         }
         case Kind::timelineMarker: result.position = project_.markers.at(id).position; break;

@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/ProjectMerge.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/ClipSelection.cpp src/project/TimeGrid.cpp src/project/MidiEdit.cpp src/project/TakeEdit.cpp src/project/RoutingEdit.cpp src/project/PluginChainEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/ProjectMerge.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/ClipSelection.cpp src/project/TimeGrid.cpp src/project/MidiEdit.cpp src/project/TakeEdit.cpp src/project/PunchEdit.cpp src/project/RoutingEdit.cpp src/project/PluginChainEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)

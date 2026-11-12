@@ -79,12 +79,16 @@ MidiRecording::MidiRecording(te::Engine& engine) : engine_(engine) {}
 MidiRecording::~MidiRecording() { onFinished = {}; detach(); }
 
 juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot& source,
-    const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn)
+    const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 MIDI 입력 중입니다."));
     const auto track = source.project->tracks.find(trackId);
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi)
         return juce::Result::fail(juce::String::fromUTF8("MIDI 트랙을 선택해주세요."));
+    if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
+        || *stopAtSeconds <= edit.getTransport().getPosition().inSeconds()))
+        return juce::Result::fail(juce::String::fromUTF8("펀치 종료 위치가 유효하지 않습니다."));
+
     auto& devices = engine_.getDeviceManager(); flushDeviceUpdates(engine_);
     auto input = devices.findMidiInputDeviceForID(inputId);
     if (!input) return juce::Result::fail(juce::String::fromUTF8("MIDI 입력 장치를 찾지 못했습니다."));
@@ -114,6 +118,7 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
         instance->setRecordingEnabled(targetItem_, record); assigned = true;
     }
     if (!assigned) { detach(); return juce::Result::fail(juce::String::fromUTF8("MIDI 입력을 트랙에 연결하지 못했습니다.")); }
+    stopAtSeconds_ = stopAtSeconds;
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
     start_ = std::make_shared<PendingStart>();
     juce::MessageManager::callAsync([weak = juce::WeakReference(this), request = start_] {
@@ -149,6 +154,7 @@ void MidiRecording::stop()
 
 void MidiRecording::detach()
 {
+    stopAtSeconds_.reset();
     stopTimer(); start_.reset(); latencyGuard_.reset(); recovery_.reset(); recoveryError_.reset();
     if (edit_) {
         edit_->getTransport().stop(false, false); edit_->getTransport().removeListener(this); panic();
@@ -226,6 +232,9 @@ void MidiRecording::timerCallback()
         stop();
         if (!pending_) pending_ = MidiRecordingResult { {}, {}, storage::StoreError { "midi_disconnected", "MIDI 입력이 해제되었거나 녹음 시간 제한에 도달했습니다.", {} }, true };
         else pending_->interrupted = true;
+    } else if (!stopRequested_ && stopAtSeconds_ && edit_->getTransport().isRecording()
+        && edit_->getTransport().getPosition().inSeconds() >= *stopAtSeconds_) {
+        stop();
     } else if (record_ && !edit_->getTransport().isRecording() && !edit_->getTransport().isRecordingStopping()) {
         if (stopRequested_) {
             pending_ = MidiRecordingResult {};

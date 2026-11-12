@@ -159,26 +159,51 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
     }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
     if (!ensureAudioOutput()) return;
+    const auto punch = record ? punchRange() : std::nullopt;
+    const auto playhead = project::ticksAtSeconds(*source.project, positionSeconds());
     runtime().stop();
+    if (punch) {
+        const auto start = playhead ? std::min(*playhead, punch->begin) : punch->begin;
+        seek(project::secondsAtTicks(*source.project, start));
+    }
     applyMetronome();
-    const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record, countIn_);
+    const auto stopAt = punch ? std::optional(project::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
+    const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record, countIn_, stopAt);
     if (started.failed()) { changed(started.getErrorMessage()); return; }
     if (record) recordingSource_ = source;
-    changed(record ? juce::String::fromUTF8("MIDI 녹음 중 · 정지하면 노트와 원본을 보존합니다.") : juce::String::fromUTF8("MIDI 입력 듣기 · 화면 건반 또는 선택한 장치를 연주하세요."));
+    recordingPunch_ = punch;
+    changed(punch ? juce::String::fromUTF8("MIDI 펀치 녹음 · 구간 끝에서 자동 정지합니다.")
+        : record ? juce::String::fromUTF8("MIDI 녹음 중 · 정지하면 노트와 원본을 보존합니다.") : juce::String::fromUTF8("MIDI 입력 듣기 · 화면 건반 또는 선택한 장치를 연주하세요."));
 }
 
 void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 {
     midiRecorder_->detach();
-    const auto source = recordingSource_; recordingSource_.reset();
+    const auto source = std::exchange(recordingSource_, {});
+    const auto punch = std::exchange(recordingPunch_, {});
     midiBackups_ = std::move(result.backups);
-    juce::String message;
+    auto message = juce::String::fromUTF8("MIDI 입력 정지됨");
     const auto current = snapshot();
-    if (source && source->generation == current.generation && source->revision == current.revision
+    if ((!punch || (!result.interrupted && !result.error)) && source && source->generation == current.generation && source->revision == current.revision
         && !result.commands.commands.empty()) {
-        if (execute(std::move(result.commands))) message = juce::String::fromUTF8("MIDI 노트 등록 완료 · Undo 한 번으로 복원");
-        else message = status_;
-    } else message = juce::String::fromUTF8("MIDI 입력 정지됨");
+        auto commands = std::move(result.commands);
+        if (punch) {
+            project::Id target;
+            for (const auto& command : commands.commands)
+                if (const auto* clip = std::get_if<project::Put<project::MidiClip>>(&command)) target = clip->value.trackId;
+            auto plan = project::planPunchRecording(*source->project, target, *punch, std::move(commands), newId);
+            if (const auto* issues = std::get_if<project::ValidationIssues>(&plan)) {
+                result.error = storage::StoreError { issues->front().code, issues->front().message, {} };
+                commands = {};
+            } else {
+                commands = std::get<project::Apply>(std::move(plan));
+            }
+        }
+        if (!commands.commands.empty() && execute(std::move(commands)))
+            message = juce::String::fromUTF8(punch ? "MIDI 펀치 녹음 등록 완료 · Undo 한 번으로 복원"
+                                                   : "MIDI 노트 등록 완료 · Undo 한 번으로 복원");
+        else if (!result.error) message = status_;
+    }
     if (result.interrupted) message += juce::String::fromUTF8(" · 입력 중단 감지");
     if (result.error) message += juce::String::fromUTF8(" · ") + juce::String(result.error->message);
     changed(message);

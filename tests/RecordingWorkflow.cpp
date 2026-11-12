@@ -1,6 +1,7 @@
 #include "RecordingWorkflow.h"
 #include "desktop/AudioImport.h"
 #include "engine/AudioRecording.h"
+#include "project/PunchEdit.h"
 
 #include <chrono>
 #include <thread>
@@ -146,9 +147,24 @@ private:
                 }
                 if (!result_) return;
                 require(result_->takes.empty(), "Monitoring created an unrequested recording");
-                recorder_->detach(); stopping_.store(true); if (audio_.joinable()) audio_.join();
-                stopTimer(); result_.reset();
-                completion_(true, "Hosted recording, software loopback alignment, model publication/Undo, partial WAV recovery, automatic fault stop and live monitoring passed");
+                recorder_->detach();
+                result_.reset();
+                phase_ = 3;
+                runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
+                require(recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("punch"), configuration_,
+                    true, false, engine::RecordingCountIn::off, 0.75).wasOk(), "Hosted audio punch did not start");
+                return;
+            }
+            if (phase_ == 3) {
+                if (!result_) return;
+                require(result_->fault == engine::RecordingFault::none && result_->takes.size() == 1, "Audio punch did not auto-stop with one take");
+                const auto take = result_->takes.front();
+                recorder_->detach();
+                stopping_.store(true);
+                if (audio_.joinable()) audio_.join();
+                verifyPunch(take);
+                stopTimer();
+                completion_(true, "Hosted recording, loopback alignment, recording recovery, audio punch sample bounds and Undo passed");
                 return;
             }
             const auto& transport = runtime_->edit().getTransport();
@@ -187,6 +203,35 @@ private:
             runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
             require(recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("fault-takes"), configuration_, true, false).wasOk(), "Fault-path recording start failed");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
+    }
+
+    void verifyPunch(const engine::RecordedAudioTake& take)
+    {
+        auto original = model_;
+        auto prior = original.audioClips.at("pulse");
+        prior.trackId = "recorded";
+        original.audioClips.emplace("previous", prior);
+        project::Editor editor(original, "audio-punch");
+        storage::ProjectStore store(folder_.getChildFile("song").getFullPathName().toStdString());
+        auto capture = stored(importRecordingTakes({ take }, editor.snapshot(), folder_.getChildFile("scratch"), store));
+        auto plan = project::planPunchRecording(original, "recorded", { { 480 }, { 1440 } }, std::move(capture), [] { return "previous-tail"; });
+        require(std::holds_alternative<project::Apply>(plan)
+            && editor.execute({ "apply-punch", "audio-punch", 0, std::get<project::Apply>(std::move(plan)) }).accepted,
+            "Hosted audio punch could not be applied");
+        const auto& clips = editor.snapshot().project->audioClips;
+        require(clips.size() == 4 && clips.at("pulse") == original.audioClips.at("pulse")
+            && clips.at("previous").sourceLength.value == 12000
+            && clips.at("previous-tail").position.value == 1440
+            && clips.at("previous-tail").sourceOffset.value == 36000, "Audio punch changed content outside its range");
+
+        const auto recorded = std::find_if(clips.begin(), clips.end(), [](const auto& entry) {
+            return entry.second.position.value == 480 && entry.second.trackId == "recorded";
+        });
+        require(recorded != clips.end() && recorded->second.sourceLength.value == 24000
+            && std::abs(recorded->second.sourceOffset.value - 12000) <= 1 && take.file.existsAsFile(),
+            "Recorded audio was not clipped to the exact punch sample boundaries");
+        require(editor.execute({ "undo-punch", "audio-punch", 1, project::Undo {} }).accepted
+            && *editor.snapshot().project == original, "Audio punch Undo did not restore the prior arrangement");
     }
 
     void verifyRecovery(const juce::File& file, juce::AudioFormatManager& formats)

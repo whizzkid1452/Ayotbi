@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "MidiFileExchange.h"
 #include <algorithm>
 #include "storage/FileIO.h"
 #include <cmath>
@@ -182,6 +183,62 @@ void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
     if (result.error) message += juce::String::fromUTF8(" · ") + juce::String(result.error->message);
     changed(message);
     if (!midiBackups_.empty()) exportMidiBackups(folder_.getChildFile(".local/midi"));
+}
+
+void DesktopController::importMidiFile(const juce::File& file)
+{
+    if (busy() || inputActive() || editingLocked()) return;
+
+    const auto source = snapshot();
+    const auto start = project::ticksAtSeconds(*source.project, positionSeconds());
+    if (!start) {
+        changed(juce::String::fromUTF8("재생 위치를 프로젝트 틱으로 변환하지 못했습니다."));
+        return;
+    }
+
+    busy_ = true;
+    changed(juce::String::fromUTF8("MIDI 파일 읽는 중…"));
+    io_.addJob([target = std::weak_ptr(completion_), source, file, start = *start] {
+        auto result = readMidiFile(file, *source.project, start);
+        post(target, [source, result = std::move(result)](DesktopController& self) mutable {
+            self.busy_ = false;
+            const auto current = self.snapshot();
+            if (source.generation != current.generation || source.revision != current.revision) {
+                self.changed(juce::String::fromUTF8("프로젝트가 바뀌었습니다. MIDI 가져오기를 다시 시도해주세요."));
+                return;
+            }
+            if (const auto* failure = std::get_if<storage::StoreError>(&result)) {
+                self.changed(failure->message);
+                return;
+            }
+
+            auto imported = std::get<MidiFileImport>(std::move(result));
+            if (!self.execute(std::move(imported.edit))) return;
+
+            auto status = juce::String(static_cast<juce::int64>(imported.trackCount))
+                + juce::String::fromUTF8("개 MIDI 트랙 가져옴 · 현재 프로젝트 템포 사용");
+            if (imported.skipped > 0)
+                status += juce::String::fromUTF8(" · 가져오지 않은 이벤트 ") + juce::String(static_cast<juce::int64>(imported.skipped));
+            self.changed(status);
+        });
+    });
+}
+
+void DesktopController::exportMidiFile(const juce::File& file, int format)
+{
+    if (busy() || inputActive() || editingLocked()) return;
+
+    busy_ = true;
+    changed(juce::String::fromUTF8("MIDI 파일 저장 중…"));
+    const auto source = snapshot();
+    io_.addJob([target = std::weak_ptr(completion_), source, file, format] {
+        auto result = writeMidiFile(file, *source.project, format);
+        post(target, [file, result = std::move(result)](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* failure = std::get_if<storage::StoreError>(&result)) self.changed(failure->message);
+            else self.changed(juce::String::fromUTF8("MIDI 내보내기 완료 · ") + file.getFileName());
+        });
+    });
 }
 
 void DesktopController::exportMidiBackups(const juce::File& folder)

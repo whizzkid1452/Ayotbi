@@ -1,5 +1,6 @@
 #include "DesktopWorkflow.h"
 #include "desktop/DesktopController.h"
+#include "desktop/MidiFileExchange.h"
 #include "desktop/Timeline.h"
 #include "desktop/PianoRoll.h"
 #include "desktop/AutomationCurveView.h"
@@ -47,6 +48,7 @@ private:
                     verifyMidiClipGestures();
                     verifyMidiGestures();
                     verifyMidiClipTrimSplit();
+                    verifyMidiFileExchange();
                     verifyClipSelection();
                     verifyPlaybackLoop();
                     verifyMixerControls();
@@ -254,6 +256,65 @@ private:
         require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *two.project, "MIDI delete Undo differs");
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
+    }
+
+    void verifyMidiFileExchange()
+    {
+        auto source = *controller_.snapshot().project;
+        source.schemaVersion = 2;
+        for (int i = 0; i < 2; ++i) {
+            const auto id = "smf-track-" + std::to_string(i);
+            source.tracks.emplace(id, project::Track { "SMF " + std::to_string(i + 1), project::TrackKind::midi });
+            source.trackOrder.push_back(id);
+            source.routes.emplace(id + "-route", project::Route { id });
+            const auto pattern = id + "-pattern";
+            source.patterns.emplace(pattern, project::Pattern { { 960 },
+                { { id + "-note", { { 120 }, { 480 }, 60 + i, 80 + i } } },
+                { { id + "-cc", { { 60 }, 64, 127, 0 } }, { id + "-bend", { { 300 }, -1, 12000, 1 } } } });
+            source.midiClips.emplace(id + "-clip", project::MidiClip { id, pattern, { 1920 }, { 120 }, { 720 } });
+        }
+        require(project::validateProject(source).empty(), "SMF source fixture is invalid");
+
+        for (const int type : { 0, 1 }) {
+            const auto file = folder_.getChildFile("type" + juce::String(type) + ".mid");
+            const auto written = writeMidiFile(file, source, type);
+            require(std::get<std::size_t>(written) == 8, "SMF export lost notes or expression");
+            juce::MidiFile wire;
+            int actual = -1;
+            auto stream = file.createInputStream();
+            require(stream && wire.readFrom(*stream, false, &actual) && actual == type
+                && wire.getTimeFormat() == 960 && wire.getNumTracks() == (type == 0 ? 1 : 3), "SMF header or track structure differs");
+
+            project::Project destination;
+            destination.id = "destination";
+            destination.ticksPerQuarter = 480;
+            destination.tempoMap.front().bpm = 90;
+            auto loaded = std::get<MidiFileImport>(readMidiFile(file, destination, { 480 }));
+            require(loaded.trackCount == 2 && loaded.skipped == 2, "SMF import lost channels or did not report tempo/meter");
+            project::Editor editor(destination, "exchange");
+            require(editor.execute({ "import", "exchange", 0, std::move(loaded.edit) }).accepted, "SMF import was invalid");
+            const auto result = editor.snapshot().project;
+            require(result->midiClips.size() == 2 && result->tempoMap == destination.tempoMap, "SMF import changed destination tempo");
+            for (const auto& [id, clip] : result->midiClips) {
+                (void)id;
+                const auto& pattern = result->patterns.at(clip.patternId);
+                const auto& note = pattern.notes.begin()->second;
+                require(clip.position == project::Ticks { 480 } && note.position == project::Ticks { 960 } && note.length == project::Ticks { 240 },
+                    "SMF round-trip lost PPQ scaling, timeline offset or clipped length");
+                require(pattern.controls.size() == 2, "SMF round-trip lost CC or bend");
+                for (const auto& [eventId, event] : pattern.controls) {
+                    (void)eventId;
+                    require(event.controller == 64 ? event.position == project::Ticks { 960 } && event.value == 127
+                        : event.controller == -1 && event.position == project::Ticks { 1050 } && event.value == 12000,
+                        "SMF round-trip lost expression position or value");
+                }
+            }
+            require(editor.execute({ "undo", "exchange", 1, project::Undo {} }).accepted && *editor.snapshot().project == destination,
+                "SMF import did not undo in one step");
+        }
+        const auto malformed = folder_.getChildFile("malformed.mid");
+        require(malformed.replaceWithText("Invalid MIDI file"), "Cannot create invalid SMF fixture");
+        require(std::holds_alternative<storage::StoreError>(readMidiFile(malformed, source, {})), "Invalid SMF header accepted");
     }
 
     void verifyMidiClipTrimSplit()

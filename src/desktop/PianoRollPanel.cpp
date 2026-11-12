@@ -162,6 +162,12 @@ public:
             if (index >= 0 && index < static_cast<int>(clipIds_.size())) { roll_.setClip(clipIds_[static_cast<std::size_t>(index)]); refreshInspector(); }
         };
         for (auto* button : { &track_, &newClip_, &all_, &quantize_, &erase_, &add_, &apply_, &undo_, &redo_, &play_ }) addAndMakeVisible(button);
+        for (auto* button : { &importMidi_, &exportMidi0_, &exportMidi1_ }) addAndMakeVisible(button);
+        importMidi_.onClick = [this] { chooseMidiFile({}); };
+        exportMidi0_.onClick = [this] { chooseMidiFile(0); };
+        exportMidi1_.onClick = [this] { chooseMidiFile(1); };
+        exportMidi0_.setTooltip(juce::String::fromUTF8("전체 MIDI 트랙을 채널별로 나눠 하나의 트랙으로 내보냅니다."));
+        exportMidi1_.setTooltip(juce::String::fromUTF8("전체 MIDI 트랙을 분리해 내보냅니다."));
         track_.onClick = [this] { controller_.addMidiTrack(); refreshLists(true); };
         newClip_.onClick = [this] { createClip(); };
         all_.onClick = [this] { roll_.selectAll(); }; quantize_.onClick = [this] { roll_.quantizeSelected(); };
@@ -194,6 +200,9 @@ public:
     }
     void resized() override
     {
+        importMidi_.setBounds(246, 16, 126, 30);
+        exportMidi0_.setBounds(380, 16, 100, 30);
+        exportMidi1_.setBounds(488, 16, 100, 30);
         undo_.setBounds(600, 16, 112, 30); redo_.setBounds(724, 16, 112, 30); play_.setBounds(848, 16, 128, 30);
         target_.setBounds(24, 64, 210, 30); track_.setBounds(246, 64, 96, 30); newClip_.setBounds(354, 64, 150, 30);
         clips_.setBounds(516, 64, 460, 30);
@@ -207,6 +216,24 @@ public:
         status_.setBounds(20, 700, 956, 24);
     }
 private:
+    void chooseMidiFile(std::optional<int> format)
+    {
+        const auto title = format ? juce::String::fromUTF8("MIDI 내보내기 · Type ") + juce::String(*format)
+                                  : juce::String::fromUTF8("MIDI 가져오기");
+        const auto initial = format ? controller_.folder().getChildFile("song.mid") : controller_.folder();
+        fileChooser_ = std::make_unique<juce::FileChooser>(title, initial, "*.mid;*.midi");
+        const auto mode = format ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
+                                 : juce::FileBrowserComponent::openMode;
+        fileChooser_->launchAsync(mode | juce::FileBrowserComponent::canSelectFiles,
+            [safe = juce::Component::SafePointer(this), format](const juce::FileChooser& chooser) {
+                if (!safe || chooser.getResult() == juce::File {}) return;
+
+                const auto file = chooser.getResult();
+                if (format) safe->controller_.exportMidiFile(file, *format);
+                else safe->controller_.importMidiFile(file);
+            });
+    }
+
     void refreshLists(bool lastTrack)
     {
         const auto source = controller_.snapshot();
@@ -283,7 +310,10 @@ private:
     void timerCallback() override
     {
         refreshLists(false); grid_.refresh(); roll_.refresh(); refreshInspector();
-        const bool available = !controller_.busy() && !controller_.inputActive();
+        const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
+        importMidi_.setEnabled(available);
+        exportMidi0_.setEnabled(available && !controller_.snapshot().project->midiClips.empty());
+        exportMidi1_.setEnabled(exportMidi0_.isEnabled());
         controls_.refresh(controller_.snapshot(), roll_.clipId(), available);
         const bool hasClip = controller_.snapshot().project->midiClips.contains(roll_.clipId());
         for (auto* button : { &track_, &newClip_ }) button->setEnabled(available);
@@ -308,6 +338,9 @@ private:
         all_ { juce::String::fromUTF8("전체 선택") }, quantize_ { juce::String::fromUTF8("선택 퀀타이즈") }, erase_ { juce::String::fromUTF8("선택 삭제") },
         add_ { juce::String::fromUTF8("노트 추가") }, apply_ { juce::String::fromUTF8("선택 노트 적용") },
         undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, play_ { juce::String::fromUTF8("재생") };
+    juce::TextButton importMidi_ { juce::String::fromUTF8("MIDI 가져오기") },
+        exportMidi0_ { juce::String::fromUTF8("Type 0 저장") }, exportMidi1_ { juce::String::fromUTF8("Type 1 저장") };
+    std::unique_ptr<juce::FileChooser> fileChooser_;
     std::vector<project::Id> trackIds_, clipIds_;
     project::Id generation_, shownId_;
     project::Revision revision_ = std::numeric_limits<project::Revision>::max();

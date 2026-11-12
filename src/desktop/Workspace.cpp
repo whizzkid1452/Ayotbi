@@ -75,6 +75,9 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     tempo_.onEscapeKey = [this] { refreshTempo(); timeline_.grabKeyboardFocus(); };
     tempo_.onFocusLost = [this] { refreshTempo(); };
     addAndMakeVisible(grid_);
+    addAndMakeVisible(loop_);
+    loop_.setTooltip(juce::String::fromUTF8("타임라인 눈금에서 Shift+드래그로 반복 구간을 지정합니다."));
+    loop_.onClick = [this] { controller_.togglePlaybackLoop(); };
 
     addAndMakeVisible(zoom_); zoom_.setRange(24, 240, 1); zoom_.setValue(90);
     zoom_.setSliderStyle(juce::Slider::LinearHorizontal); zoom_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
@@ -110,6 +113,11 @@ void Workspace::refresh()
     grid_.setEnabled(!editingLocked);
     if (!tempo_.hasKeyboardFocus(true)) refreshTempo();
     grid_.refresh();
+    const auto loop = controller_.playbackLoop();
+    const bool looping = loop && loop->enabled;
+    loop_.setEnabled(available && !editingLocked);
+    loop_.setToggleState(looping, juce::dontSendNotification);
+    loop_.setButtonText(looping ? juce::String::fromUTF8("루프 켜짐") : juce::String::fromUTF8("루프 꺼짐"));
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
     demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
     status_.setText(controller_.status(), juce::dontSendNotification);
@@ -151,7 +159,7 @@ void Workspace::paint(juce::Graphics& g)
     g.setFont(juce::FontOptions(11.0f));
     g.drawText("BPM", x(596), 20, w(36), 28, juce::Justification::centredLeft);
     g.drawText("4/4  /  " + juce::String(controller_.snapshot().project->sampleRateHz / 1000.0, 1) + " kHz",
-        x(527), 50, w(210), 20, juce::Justification::centredLeft);
+        x(527), 50, w(108), 20, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("축소"), getWidth() - w(212), 78, w(35), 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("확대"), getWidth() - w(49), 78, w(35), 28, juce::Justification::centredLeft);
     g.drawText(juce::String::fromUTF8("프로젝트 폴더: ") + controller_.folder().getFullPathName(), x(24),
@@ -171,6 +179,7 @@ void Workspace::resized()
     sourceControl_.setBounds(0, 0, left, getHeight());
     place(tempo_, 526, 20, 66, 28);
     place(grid_, 640, 20, 140, 28);
+    place(loop_, 640, 51, 140, 22);
     place(open_, 24, 76, 64, 32);
     place(save_, 94, 76, 64, 32);
     place(import_, 172, 76, 132, 32);

@@ -32,6 +32,12 @@ struct PluginLatencyStatus {
 
 enum class RemoteOperation { save, push, fetch, pull };
 
+struct PlaybackLoop {
+    project::Ticks begin, end;
+    bool enabled = false;
+    bool operator==(const PlaybackLoop&) const = default;
+};
+
 class DesktopController : private juce::Timer {
 public:
     explicit DesktopController(juce::File workspaceFolder);
@@ -97,6 +103,9 @@ public:
     void playPause();
     void stop();
     void seek(double seconds);
+    [[nodiscard]] std::optional<PlaybackLoop> playbackLoop() const;
+    bool setPlaybackLoop(project::Ticks begin, project::Ticks end);
+    void togglePlaybackLoop();
     bool execute(project::EditAction, std::optional<project::Id> undoGroup = {});
     bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
@@ -151,6 +160,14 @@ public:
     std::function<void()> onChange;
 
 private:
+    void applyPlaybackLoop();
+    struct WorkspaceLoop {
+        project::Id projectId;
+        juce::File folder;
+        PlaybackLoop range;
+    };
+    std::optional<WorkspaceLoop> playbackLoop_;
+
     struct AutomationRecordingState {
         project::ProjectSnapshot source;
         project::AutomationTake take;

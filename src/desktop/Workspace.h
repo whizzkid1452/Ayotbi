@@ -38,6 +38,7 @@ private:
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     juce::Slider zoom_;
     juce::TextEditor tempo_;
+    juce::TextButton loop_ { juce::String::fromUTF8("루프 꺼짐") };
     GridSelector grid_ { controller_ };
     project::ProjectSnapshot tempoSource_;
     juce::Label status_, position_, recoveryStatus_;

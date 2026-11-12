@@ -60,6 +60,13 @@ private:
         std::set<project::Id> moving;
         std::map<project::Id, TimelineClip> moved;
     };
+    struct LoopGesture {
+        project::ProjectSnapshot source;
+        project::Ticks origin, current, snapStep;
+    };
+    [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
+        const project::Project&, float x, project::Ticks snapStep) const;
+    void paintPlaybackLoop(juce::Graphics&, const project::Project&) const;
     void previewMove(Gesture&, const juce::MouseEvent&, double delta);
     DesktopController& controller_;
     juce::AudioFormatManager formats_;
@@ -71,6 +78,7 @@ private:
     std::optional<project::ClipClipboard> clipboard_;
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
+    std::optional<LoopGesture> loopGesture_;
     double pixelsPerSecond_ = 90;
     static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 40;

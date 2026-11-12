@@ -125,6 +125,8 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
     if (c.mode == PutMode::replace && !exists)
         return ValidationIssue { c.id, "missing_object", "Replace requires an existing object ID" };
     values.insert_or_assign(c.id, c.value);
+    if constexpr (std::is_same_v<T, Pattern>)
+        if (!c.value.controls.empty()) p.schemaVersion = std::max(p.schemaVersion, 2);
     return std::nullopt;
 }
 template <typename T>
@@ -151,6 +153,7 @@ void changedObjects(std::vector<std::string>& changes, const std::string& collec
 std::vector<std::string> changedPaths(const Project& before, const Project& after)
 {
     std::vector<std::string> changes;
+    if (before.schemaVersion != after.schemaVersion) changes.push_back("schemaVersion");
     if (before.name != after.name) changes.push_back("name");
     if (before.ticksPerQuarter != after.ticksPerQuarter) changes.push_back("ticksPerQuarter");
     if (before.sampleRateHz != after.sampleRateHz) changes.push_back("sampleRateHz");

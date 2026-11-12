@@ -85,10 +85,12 @@ public:
             result.trackIds = { clip.trackId }; result.assetHash = clip.assetHash; result.position = clip.position; break;
         }
         case Kind::pattern:
-        case Kind::note: {
+        case Kind::note:
+        case Kind::midiControl: {
             const auto& patternId = object.parentId ? *object.parentId : id;
             result.patternId = patternId; result.trackIds = tracks(patternTracks_, patternId);
             if (object.kind == Kind::note) result.position = project_.patterns.at(patternId).notes.at(id).position;
+            if (object.kind == Kind::midiControl) result.position = project_.patterns.at(patternId).controls.at(id).position;
             break;
         }
         case Kind::midiClip: {
@@ -211,6 +213,8 @@ private:
             for (const auto& key : keys(a, b)) {
                 if (collection.nestedField && key == collection.nestedField)
                     objects(Collection { collection.nestedField, collection.nestedKind }, child(a, key), child(b, key), id);
+                else if (collection.kind == Kind::pattern && key == "controls")
+                    objects(Collection { "controls", Kind::midiControl }, child(a, key), child(b, key), id);
                 else if (key != "id")
                     properties(object, "/" + escape(key), child(a, key), child(b, key), context);
             }
@@ -267,7 +271,7 @@ MusicDiffResult diffMusicProjects(const Project& before, const Project& after)
 std::string_view musicName(MusicObjectKind value)
 {
     static constexpr std::string_view names[] { "project", "track", "audioAsset", "audioClip", "pattern", "note", "midiClip",
-        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature" };
+        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl" };
     return name(value, names);
 }
 

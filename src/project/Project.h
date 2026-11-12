@@ -66,9 +66,18 @@ struct Note {
     bool operator==(const Note&) const = default;
 };
 
+struct MidiControl {
+    Ticks position;
+    int controller = -1; // -1 is pitch bend. CC uses a controller number from 0 to 127.
+    int value = 8192;
+    int order = 0;
+    bool operator==(const MidiControl&) const = default;
+};
+
 struct Pattern {
     Ticks length;
     std::map<Id, Note> notes;
+    std::map<Id, MidiControl> controls {};
     bool operator==(const Pattern&) const = default;
 };
 
@@ -135,6 +144,8 @@ struct TimeSignature {
     bool operator==(const TimeSignature&) const = default;
 };
 
+inline constexpr int latestProjectSchema = 2;
+
 struct Project {
     int schemaVersion = 1;
     Id id;
@@ -167,6 +178,7 @@ using ValidationIssues = std::vector<ValidationIssue>;
 using ProjectReadResult = std::variant<Project, ValidationIssues>;
 using ProjectWriteResult = std::variant<std::string, ValidationIssues>;
 
+[[nodiscard]] bool validMidiControl(const MidiControl&, Ticks patternLength);
 [[nodiscard]] ValidationIssues validateProject(const Project&);
 [[nodiscard]] bool isObjectId(std::string_view);
 [[nodiscard]] ProjectReadResult readProjectJson(std::string_view);

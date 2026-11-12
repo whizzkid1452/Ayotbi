@@ -435,6 +435,13 @@ private:
         if (equal(values.base, values.left)) return copy(values.right);
         if (equal(values.base, values.right)) return copy(values.left);
 
+        constexpr std::string_view controls = "/controls";
+        if (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/")) {
+            const auto empty = Json::object();
+            return object(path, { values.base ? values.base : &empty,
+                values.left ? values.left : &empty, values.right ? values.right : &empty });
+        }
+
         if (values.base && values.left && values.right) {
             if (path == "/tempoMap" || path == "/timeSignatures") return timeMap(path, values);
             if (orderPath(path)) {

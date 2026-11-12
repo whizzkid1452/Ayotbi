@@ -133,7 +133,26 @@ private:
         require(applied.accepted, "MIDI publication failed");
         const auto source = session_->editor().snapshot();
         require(source.project->patterns.size() == 1 && source.project->midiClips.size() == 1, "MIDI publication differs");
-        const auto& notes = source.project->patterns.begin()->second.notes;
+        const auto& pattern = source.project->patterns.begin()->second;
+        const auto& notes = pattern.notes;
+        bool pedalDown = false, pedalUp = false, bend = false;
+        for (const auto& [id, event] : pattern.controls) {
+            (void)id;
+            pedalDown |= event.controller == 64 && event.value == 127;
+            pedalUp |= event.controller == 64 && event.value == 0;
+            bend |= event.controller == -1 && event.value == 12000;
+        }
+        require(source.project->schemaVersion == 2 && pedalDown && pedalUp && bend, "Recording dropped expression events");
+        auto* runtimeClip = dynamic_cast<te::MidiClip*>(te::getAudioTracks(edit()).getFirst()->getClips().getFirst());
+        require(runtimeClip != nullptr, "Expression playback clip missing");
+        const auto sequence = runtimeClip->getSequence().exportToPlaybackMidiSequence(*runtimeClip, te::MidiList::TimeBase::beatsRaw, false);
+        bool runtimePedal = false, runtimeBend = false;
+        for (int index = 0; index < sequence.getNumEvents(); ++index) {
+            const auto& message = sequence.getEventPointer(index)->message;
+            runtimePedal |= message.isController() && message.getControllerNumber() == 64 && message.getControllerValue() == 127;
+            runtimeBend |= message.isPitchWheel() && message.getPitchWheelValue() == 12000;
+        }
+        require(runtimePedal && runtimeBend, "Project runtime dropped CC or pitch bend");
         require(notes.size() == 1 && notes.begin()->second.pitch == 60 && notes.begin()->second.velocity == 83, "MIDI pitch or velocity changed");
         const auto expectedLength = std::llround((30.0 * 256 + 231 - 37) / 48000 * 1920);
         require(std::abs(notes.begin()->second.length.value - expectedLength) <= 1,
@@ -143,6 +162,7 @@ private:
         auto capture = stored(storage::captureProjectSnapshot(session_->editor(), dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime()).pluginSnapshots()));
         stored(storage::saveProjectSnapshot(capture, source, store_, {}));
         const auto saved = stored(store_.load());
+        require(saved.project.patterns.begin()->second.controls == pattern.controls, "Save lost recorded MIDI controls");
         require(saved.project.plugins.at("instrument").identifier == registry_.begin()->first && saved.project.plugins.at("instrument").stateHash.has_value(), "Portable synth state was not saved");
         require(session_->execute({ "undo", "midi-generation", 1, project::Undo {} }).accepted && *session_->editor().snapshot().project == model_, "MIDI recording did not undo in one step");
         const auto silence = render(edit(), folder_.getChildFile("undo.wav"));
@@ -236,6 +256,9 @@ private:
                 audio.clear(); midi.clear();
                 if (injection >= 0) {
                     if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);
+                    if (frame == 12 && injection == 0) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 20);
+                    if (frame == 25 && injection == 0) midi.addEvent(juce::MidiMessage::pitchWheel(1, 12000), 60);
+                    if (frame == 55 && injection == 0) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 120);
                     if (frame == 40 && injection == 1) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 100);
                     if (frame == 45 && injection == 1) { const unsigned char data[] { 0x7d, 1, 2 }; midi.addEvent(juce::MidiMessage::createSysExMessage(data, 3), 80); }
                     if (frame == 40 && injection == 4) { std::array<unsigned char, 1500> data {}; data[0] = 0x7d; midi.addEvent(juce::MidiMessage::createSysExMessage(data.data(), static_cast<int>(data.size())), 80); }

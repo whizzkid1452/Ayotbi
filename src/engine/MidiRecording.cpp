@@ -24,16 +24,17 @@ MidiBackup backup(te::MidiClip& clip)
     return { newId(), { bytes, bytes + output.getDataSize() } };
 }
 
-void appendNotes(MidiRecordingResult& result, te::MidiClip& clip, const project::Project& project, const project::Id& trackId)
+void appendTake(MidiRecordingResult& result, te::MidiClip& clip, const project::Project& project, const project::Id& trackId)
 {
     result.backups.push_back(backup(clip));
     const auto& sequence = clip.getSequence();
-    if (sequence.getNumControllerEvents() != 0 || sequence.getNumSysExEvents() != 0) {
-        result.error = storage::StoreError { "midi_events_unsupported", "현재 모델은 MIDI 노트만 저장합니다. CC·피치벤드·SysEx를 포함한 원본은 MIDI 백업으로 보존합니다.", {} };
+    if (sequence.getNumSysExEvents() != 0) {
+        result.error = storage::StoreError { "midi_events_unsupported", "SysEx가 포함된 녹음은 원본 MIDI 백업에서 확인해주세요.", {} };
         return;
     }
-    if (sequence.getNumNotes() > 100000) {
-        result.error = storage::StoreError { "midi_take_too_large", "한 테이크의 노트 100,000개 제한을 넘었습니다. MIDI 백업을 확인하세요.", {} }; return;
+    if (static_cast<std::int64_t>(sequence.getNumNotes()) + sequence.getNumControllerEvents() > 100000) {
+        result.error = storage::StoreError { "midi_take_too_large", "한 테이크의 MIDI 이벤트 100,000개 제한을 넘었습니다. MIDI 백업을 확인하세요.", {} };
+        return;
     }
     const auto position = project::ticksAtSeconds(project, clip.getPosition().getStart().inSeconds());
     const auto end = project::ticksAtSeconds(project, clip.getPosition().getEnd().inSeconds());
@@ -52,7 +53,22 @@ void appendNotes(MidiRecordingResult& result, te::MidiClip& clip, const project:
         if (left >= right) continue;
         pattern.notes.emplace(newId(), project::Note { { left - position->value }, { right - left }, note->getNoteNumber(), note->getVelocity() });
     }
-    if (pattern.notes.empty()) return;
+    int order = 0;
+    for (const auto* event : sequence.getControllerEvents()) {
+        const auto type = event->getType();
+        const bool bend = type == te::MidiControllerEvent::pitchWheelType;
+        if (!bend && (type < 0 || type > 127)) {
+            result.error = storage::StoreError { "midi_events_unsupported", "프로그램 변경이나 압력 이벤트가 포함된 녹음은 원본 MIDI 백업에서 확인해주세요.", {} };
+            return;
+        }
+        const auto tick = project::ticksAtSeconds(project, event->getEditTime(clip).inSeconds());
+        if (!tick || *tick < *position || *tick >= *end) continue;
+
+        pattern.controls.emplace(newId(), project::MidiControl { { tick->value - position->value }, bend ? -1 : type,
+            bend ? event->getControllerValue() : event->getControllerValue() >> 7, order++ });
+    }
+
+    if (pattern.notes.empty() && pattern.controls.empty()) return;
     const auto patternId = newId();
     result.commands.commands.push_back(project::Put<project::Pattern> { patternId, pattern });
     result.commands.commands.push_back(project::Put<project::MidiClip> { newId(), { trackId, patternId, *position, {}, pattern.length } });
@@ -170,7 +186,7 @@ void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditIt
     MidiRecordingResult result; result.interrupted = !stopRequested_;
     try {
         for (auto* clip : clips) if (auto* midi = dynamic_cast<te::MidiClip*>(clip)) {
-            captured_.push_back(clip); appendNotes(result, *midi, *source_.project, target_);
+            captured_.push_back(clip); appendTake(result, *midi, *source_.project, target_);
         }
     } catch (const std::exception& failure) { result.error = storage::StoreError { "midi_capture", failure.what(), {} }; }
     if (result.error) result.commands.commands.clear();

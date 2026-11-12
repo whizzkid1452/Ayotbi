@@ -40,6 +40,7 @@ private:
     juce::TextEditor tempo_;
     juce::TextButton loop_ { juce::String::fromUTF8("루프 꺼짐") };
     GridSelector grid_ { controller_ };
+    juce::ComboBox metronome_, countIn_;
     project::ProjectSnapshot tempoSource_;
     juce::Label status_, position_, recoveryStatus_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_;

@@ -4,8 +4,8 @@
 #include <cstring>
 
 namespace ayotbi::engine {
-MidiRecoveryCapture::MidiRecoveryCapture(tracktion::engine::InputDeviceInstance& instance, project::ProjectSnapshot source, project::Ticks origin)
-    : packets_(std::make_unique<std::array<Packet, queueSize>>()), instance_(&instance), context_(instance.context), source_(std::move(source)), origin_(origin)
+MidiRecoveryCapture::MidiRecoveryCapture(tracktion::engine::InputDeviceInstance& instance, project::ProjectSnapshot source)
+    : packets_(std::make_unique<std::array<Packet, queueSize>>()), instance_(&instance), context_(instance.context), source_(std::move(source))
 { instance.addConsumer(this); }
 MidiRecoveryCapture::~MidiRecoveryCapture() { if (instance_) instance_->removeConsumer(this); }
 void MidiRecoveryCapture::handleIncomingMidiMessage(const juce::MidiMessage& message, tracktion::engine::MPESourceID)
@@ -20,13 +20,15 @@ void MidiRecoveryCapture::handleIncomingMidiMessage(const juce::MidiMessage& mes
 }
 void MidiRecoveryCapture::drain()
 {
+    if (!origin_) return;
+
     auto read = fifo_.read(fifo_.getNumReady());
     read.forEach([&](int index) {
         const auto& packet = (*packets_)[static_cast<std::size_t>(index)];
         if (bytes_ + static_cast<std::size_t>(packet.size) > 8 * 1024 * 1024 || messages_.getNumEvents() >= 100000 || !std::isfinite(packet.seconds)) { failed_.store(true); return; }
-        const auto ticks = project::ticksAtSeconds(*source_.project, packet.seconds);
+        const auto ticks = project::ticksAtSeconds(*source_.project, std::max(0.0, packet.seconds));
         if (!ticks) { failed_.store(true); return; }
-        const auto relative = std::max(0.0, static_cast<double>(ticks->value - origin_.value) * 960.0 / source_.project->ticksPerQuarter);
+        const auto relative = std::max(0.0, static_cast<double>(ticks->value - origin_->value) * 960.0 / source_.project->ticksPerQuarter);
         messages_.addEvent(juce::MidiMessage(packet.bytes.data(), packet.size, relative)); bytes_ += static_cast<std::size_t>(packet.size);
     });
 }

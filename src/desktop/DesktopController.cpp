@@ -165,6 +165,7 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     if (!result.changedPaths.empty()) pristine_ = false;
     if (replaced) {
         applyPlaybackLoop();
+        applyMetronome();
         seek(position);
     }
     changed(juce::String::fromUTF8("편집 반영됨"));
@@ -432,6 +433,7 @@ void DesktopController::playPause()
         self.runtime().edit().dispatchPendingUpdatesSynchronously();
         auto& transport = self.runtime().edit().getTransport();
         self.applyPlaybackLoop();
+        self.applyMetronome();
         if (transport.looping) {
             const auto range = transport.getLoopRange();
             if (!range.contains(transport.getPosition())) transport.setPosition(range.getStart());
@@ -549,7 +551,8 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
             const auto closeError = closeInputDevice(); changed(juce::String::fromUTF8("녹음 복구 정보를 기록하지 못했습니다. ") + closeError); return;
         }
     }
-    const auto started = recorder_->start(runtime().edit(), target, recordingFolder_, configuration, record, monitor);
+    applyMetronome();
+    const auto started = recorder_->start(runtime().edit(), target, recordingFolder_, configuration, record, monitor, countIn_);
     if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
     if (record) recordingSource_ = snapshot();
     changed(record ? juce::String::fromUTF8("녹음 중 · 정지하면 원본 자산으로 등록합니다.") : juce::String::fromUTF8("입력 모니터링 중 · 편집하려면 입력을 정지하세요."));

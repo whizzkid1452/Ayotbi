@@ -32,6 +32,8 @@ struct PluginLatencyStatus {
 
 enum class RemoteOperation { save, push, fetch, pull };
 
+enum class MetronomeMode { off = 1, playbackAndRecording, recordingOnly };
+
 struct PlaybackLoop {
     project::Ticks begin, end;
     bool enabled = false;
@@ -106,6 +108,10 @@ public:
     [[nodiscard]] std::optional<PlaybackLoop> playbackLoop() const;
     bool setPlaybackLoop(project::Ticks begin, project::Ticks end);
     void togglePlaybackLoop();
+    void setMetronome(MetronomeMode);
+    void setRecordingCountIn(engine::RecordingCountIn);
+    [[nodiscard]] MetronomeMode metronome() const { return metronome_; }
+    [[nodiscard]] engine::RecordingCountIn recordingCountIn() const { return countIn_; }
     bool execute(project::EditAction, std::optional<project::Id> undoGroup = {});
     bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
@@ -161,6 +167,9 @@ public:
 
 private:
     void applyPlaybackLoop();
+    void applyMetronome();
+    MetronomeMode metronome_ = MetronomeMode::off;
+    engine::RecordingCountIn countIn_ = engine::RecordingCountIn::off;
     struct WorkspaceLoop {
         project::Id projectId;
         juce::File folder;

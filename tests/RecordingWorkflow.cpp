@@ -35,7 +35,8 @@ private:
 
 class RecordingWorkflow final : public juce::Timer {
 public:
-    explicit RecordingWorkflow(std::function<void(bool, juce::String)> completion) : completion_(std::move(completion))
+    RecordingWorkflow(std::function<void(bool, juce::String)> completion, bool withCountIn)
+        : completion_(std::move(completion)), withCountIn_(withCountIn)
     {
         try { prepare(); startTimerHz(50); }
         catch (const std::exception& error) { juce::MessageManager::callAsync([this, message = juce::String::fromUTF8(error.what())] { completion_(false, message); }); }
@@ -116,7 +117,8 @@ private:
                 next += std::chrono::microseconds(5333); std::this_thread::sleep_until(next);
             }
         });
-        const auto started = recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("takes"), configuration, true, false);
+        const auto started = recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("takes"),
+            configuration, true, false, withCountIn_ ? engine::RecordingCountIn::oneBar : engine::RecordingCountIn::off);
         if (started.failed()) throw std::runtime_error(started.getErrorMessage().toStdString());
     }
 
@@ -149,12 +151,19 @@ private:
                 completion_(true, "Hosted recording, software loopback alignment, model publication/Undo, partial WAV recovery, automatic fault stop and live monitoring passed");
                 return;
             }
-            if (!stopRequested_ && blocks_.load() >= 480) { stopRequested_ = true; recorder_->stop(); }
+            const auto& transport = runtime_->edit().getTransport();
+            if (transport.isPlaying() && transport.getPosition().inSeconds() < 0.0 && outputPeak_.load() > 0.01f)
+                heardCountIn_ = true;
+            const int stopAfterBlocks = withCountIn_ ? 960 : 480;
+            if (!stopRequested_ && blocks_.load() >= stopAfterBlocks) { stopRequested_ = true; recorder_->stop(); }
             if (!result_) return;
             if (result_->fault != engine::RecordingFault::none || result_->takes.size() != 1)
                 throw std::runtime_error("Hosted recording failed: fault=" + std::to_string(static_cast<int>(result_->fault))
                     + " takes=" + std::to_string(result_->takes.size()) + " warning=" + result_->warning.toStdString());
+            require(heardCountIn_ == withCountIn_ && runtime_->edit().getNumCountInBeats() == (withCountIn_ ? 4 : 0),
+                "Audio recording did not apply the selected count-in");
             const auto take = result_->takes.front();
+            require(take.startSeconds >= 0.0, "Audio recording published the count-in as a clip");
             recorder_->detach();
             require(!recorder_->active(), "Input did not detach");
             juce::AudioFormatManager formats; formats.registerBasicFormats();
@@ -220,6 +229,7 @@ private:
     }
 
     std::function<void(bool, juce::String)> completion_;
+    const bool withCountIn_;
     juce::File folder_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-recording-" + juce::Uuid().toString());
     engine::RecordingDiagnostics diagnostics_;
     std::unique_ptr<te::Engine> engine_;
@@ -233,15 +243,15 @@ private:
     std::atomic<int> blocks_ { 0 };
     std::atomic_bool monitorInput_ { false };
     std::atomic<float> outputPeak_ { 0 };
-    bool stopRequested_ = false;
+    bool stopRequested_ = false, heardCountIn_ = false;
     int phase_ = 0, phaseStartBlock_ = 0;
     bool faultInjected_ = false, monitorStopped_ = false;
     juce::uint32 started_ = juce::Time::getMillisecondCounter();
 };
 }
 
-std::unique_ptr<juce::Timer> startRecordingWorkflow(std::function<void(bool, juce::String)> completion)
+std::unique_ptr<juce::Timer> startRecordingWorkflow(std::function<void(bool, juce::String)> completion, bool withCountIn)
 {
-    return std::make_unique<RecordingWorkflow>(std::move(completion));
+    return std::make_unique<RecordingWorkflow>(std::move(completion), withCountIn);
 }
 }

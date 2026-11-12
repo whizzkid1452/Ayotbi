@@ -159,7 +159,8 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
     if (!ensureAudioOutput()) return;
     runtime().stop();
-    const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record);
+    applyMetronome();
+    const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record, countIn_);
     if (started.failed()) { changed(started.getErrorMessage()); return; }
     if (record) recordingSource_ = source;
     changed(record ? juce::String::fromUTF8("MIDI 녹음 중 · 정지하면 노트와 원본을 보존합니다.") : juce::String::fromUTF8("MIDI 입력 듣기 · 화면 건반 또는 선택한 장치를 연주하세요."));

@@ -1,0 +1,102 @@
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
+@@ -1547,7 +1547,7 @@
+                 const std::shared_lock sl (contextLock);
+
+                 for (auto c : activeContexts)
+-                    c->nextBlockStarted();
++                    c->nextBlockStarted (numSamples);
+
+                 for (auto wi : waveInputs)
+                     wi->consumeNextAudioBlock (inputChannelData, numInputChannels, numSamples, streamTime);
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -321,9 +321,9 @@
+         playHead.setPosition (tracktion::graph::timeToSample (currentPos, sampleRate));
+     }
+
+-    void process (float* const* allChannels, int numChannels, int destNumSamples)
+-    {
+-        const auto referenceSampleRange = getReferenceSampleRange();         // Distpatch pending positions
++    void applyPendingPosition()
++    {
++        const auto referenceSampleRange = getReferenceSampleRange();
+
+         if (positionUpdatePending.load (std::memory_order_acquire))
+         {
+@@ -374,6 +374,11 @@
+                 }
+             }
+         }
++    }
++
++    void process (float* const* allChannels, int numChannels, int destNumSamples)
++    {
++        const auto referenceSampleRange = getReferenceSampleRange();
+
+         scratchMidiBuffer.clear();
+
+@@ -918,22 +923,17 @@
+ }
+
+ //==============================================================================
+-void EditPlaybackContext::nextBlockStarted()
++void EditPlaybackContext::nextBlockStarted (int numSamples)
+ {
+     CRASH_TRACER
+-
+-    if (edit.isRendering())
+-        return;
+
+     SCOPED_REALTIME_CHECK
+     if (! nodePlaybackContext)
+         return;
+
+-    nodePlaybackContext->nextBlockStarted();
+-}
+-
+-void EditPlaybackContext::fillNextNodeBlock (float* const* allChannels, int numChannels, int numSamples)
+-{
++    if (! edit.isRendering())
++        nodePlaybackContext->nextBlockStarted();
++
+     nodePlaybackContext->updateReferenceSampleRange (numSamples);
+
+     // Sync this playback context with a master context
+@@ -964,6 +964,13 @@
+         }
+     }
+
++    // Recording and rendering must agree on the position of this device block,
++    // including the block in which the initial seek takes effect.
++    nodePlaybackContext->applyPendingPosition();
++}
++
++void EditPlaybackContext::fillNextNodeBlock (float* const* allChannels, int numChannels, int numSamples)
++{
+     nodePlaybackContext->process (allChannels, numChannels, numSamples);
+
+     // Dispatch any MIDI messages that have been injected in to the MidiOutputDeviceInstances by the Node
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -207,7 +207,7 @@
+     std::atomic<int> activelyRecordingInputDevices { 0 };
+
+     void createNode();
+-    void nextBlockStarted();
++    void nextBlockStarted (int numSamples);
+     void fillNextNodeBlock (float* const* allChannels, int numChannels, int numSamples);
+
+     JUCE_DECLARE_WEAK_REFERENCEABLE (EditPlaybackContext)
+--- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
+@@ -1195,7 +1195,8 @@
+             return;
+
+         {
+-            const auto blockStart = context.globalStreamTimeToEditTimeUnlooped (streamTime);
++            const auto blockStart = owner.isTrackDevice() ? context.globalStreamTimeToEditTimeUnlooped (streamTime)
++                                                         : context.getUnloopedPosition();
+             const std::shared_lock sl (contextLock);
+
+             for (auto& recordingContext : recordingContexts)

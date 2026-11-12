@@ -79,6 +79,20 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     loop_.setTooltip(juce::String::fromUTF8("타임라인 눈금에서 Shift+드래그로 반복 구간을 지정합니다."));
     loop_.onClick = [this] { controller_.togglePlaybackLoop(); };
 
+    addAndMakeVisible(metronome_);
+    metronome_.setTitle(juce::String::fromUTF8("메트로놈"));
+    metronome_.addItem(juce::String::fromUTF8("클릭 꺼짐"), static_cast<int>(MetronomeMode::off));
+    metronome_.addItem(juce::String::fromUTF8("클릭 재생·녹음"), static_cast<int>(MetronomeMode::playbackAndRecording));
+    metronome_.addItem(juce::String::fromUTF8("클릭 녹음만"), static_cast<int>(MetronomeMode::recordingOnly));
+    metronome_.onChange = [this] { controller_.setMetronome(static_cast<MetronomeMode>(metronome_.getSelectedId())); };
+
+    addAndMakeVisible(countIn_);
+    countIn_.setTitle(juce::String::fromUTF8("녹음 카운트인"));
+    countIn_.addItem(juce::String::fromUTF8("카운트인 끄기"), static_cast<int>(engine::RecordingCountIn::off));
+    countIn_.addItem(juce::String::fromUTF8("카운트인 1마디"), static_cast<int>(engine::RecordingCountIn::oneBar));
+    countIn_.addItem(juce::String::fromUTF8("카운트인 2마디"), static_cast<int>(engine::RecordingCountIn::twoBars));
+    countIn_.onChange = [this] { controller_.setRecordingCountIn(static_cast<engine::RecordingCountIn>(countIn_.getSelectedId())); };
+
     addAndMakeVisible(zoom_); zoom_.setRange(24, 240, 1); zoom_.setValue(90);
     zoom_.setSliderStyle(juce::Slider::LinearHorizontal); zoom_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     zoom_.setTitle(juce::String::fromUTF8("타임라인 확대")); zoom_.onValueChange = [this] { timeline_.setZoom(zoom_.getValue()); refresh(); };
@@ -118,6 +132,10 @@ void Workspace::refresh()
     loop_.setEnabled(available && !editingLocked);
     loop_.setToggleState(looping, juce::dontSendNotification);
     loop_.setButtonText(looping ? juce::String::fromUTF8("루프 켜짐") : juce::String::fromUTF8("루프 꺼짐"));
+    metronome_.setSelectedId(static_cast<int>(controller_.metronome()), juce::dontSendNotification);
+    countIn_.setSelectedId(static_cast<int>(controller_.recordingCountIn()), juce::dontSendNotification);
+    metronome_.setEnabled(available && !editingLocked);
+    countIn_.setEnabled(available && !editingLocked);
     mixer_.setVisible(!controller_.snapshot().project->tracks.empty());
     demo_.setVisible(controller_.snapshot().project->tracks.empty()); demo_.setEnabled(!controller_.busy());
     status_.setText(controller_.status(), juce::dontSendNotification);
@@ -129,7 +147,10 @@ void Workspace::refresh()
 void Workspace::timerCallback()
 {
     const auto time = controller_.positionSeconds();
-    position_.setText(juce::String::formatted("%02d:%06.3f", static_cast<int>(time) / 60, std::fmod(time, 60.0)), juce::dontSendNotification);
+    const auto positionText = time < 0.0 && controller_.recording()
+        ? juce::String::fromUTF8("카운트인")
+        : juce::String::formatted("%02d:%06.3f", static_cast<int>(time) / 60, std::fmod(time, 60.0));
+    position_.setText(positionText, juce::dontSendNotification);
     play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
     stop_.setButtonText(controller_.inputActive() ? juce::String::fromUTF8("입력 정지") : juce::String::fromUTF8("처음으로"));
     timeline_.repaint();
@@ -180,6 +201,8 @@ void Workspace::resized()
     place(tempo_, 526, 20, 66, 28);
     place(grid_, 640, 20, 140, 28);
     place(loop_, 640, 51, 140, 22);
+    place(metronome_, 158, 51, 160, 22);
+    place(countIn_, 328, 51, 182, 22);
     place(open_, 24, 76, 64, 32);
     place(save_, 94, 76, 64, 32);
     place(import_, 172, 76, 132, 32);

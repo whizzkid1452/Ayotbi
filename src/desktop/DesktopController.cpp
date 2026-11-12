@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "NativePluginEditor.h"
 #include "engine/DeviceUpdates.h"
 
 #include <cmath>
@@ -26,12 +27,20 @@ private:
 
 class DesktopEngineUI final : public te::UIBehaviour {
 public:
-    explicit DesktopEngineUI(engine::RecordingDiagnostics& diagnostics) : diagnostics_(diagnostics) {}
+    DesktopEngineUI(engine::RecordingDiagnostics& diagnostics, DesktopController& controller)
+        : diagnostics_(diagnostics), controller_(controller) {}
+
+    std::unique_ptr<juce::Component> createPluginWindow(te::PluginWindowState& state) override
+    {
+        return createNativePluginEditor(controller_, state);
+    }
+
     void showWarningAlert(const juce::String&, const juce::String& message) override { warning(message); }
     void showWarningMessage(const juce::String& message) override { warning(message); }
 private:
     void warning(const juce::String& message) { diagnostics_.report(engine::RecordingFault::engineWarning); juce::Logger::writeToLog(message); }
     engine::RecordingDiagnostics& diagnostics_;
+    DesktopController& controller_;
 };
 
 std::string newId() { return juce::Uuid().toString().toStdString(); }
@@ -88,7 +97,7 @@ DesktopController::DesktopController(juce::File folder)
       completion_(std::make_shared<Completion>(Completion { this }))
 {
     engine_ = std::make_unique<te::Engine>(std::make_unique<DesktopStorage>(folder_.getChildFile(".local/engine")),
-        std::make_unique<DesktopEngineUI>(diagnostics_), std::make_unique<DesktopBehaviour>());
+        std::make_unique<DesktopEngineUI>(diagnostics_, *this), std::make_unique<DesktopBehaviour>());
     engine_->getPropertyStorage().setProperty(te::SettingID::hasEnabledMidiDefaultDevs, true);
     recorder_ = std::make_unique<engine::AudioRecording>(*engine_, diagnostics_);
     recorder_->onFinished = [this](engine::AudioRecordingResult result) { finishInput(std::move(result)); };
@@ -131,7 +140,7 @@ void DesktopController::post(std::weak_ptr<Completion> target, std::function<voi
 model::ProjectSnapshot DesktopController::snapshot() const { return session_->editor().snapshot(); }
 engine::TracktionProjectRuntime& DesktopController::runtime() const { return dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime()); }
 juce::File DesktopController::audioFile(const std::string& hash) const { return juce::File(store_->contentPath(storage::ContentKind::audio, hash).string()); }
-bool DesktopController::dirty() const { return automationRecording() || !saved_ || !saved_->matches(snapshot()); }
+bool DesktopController::dirty() const { return !pluginParameterEdits_.empty() || automationRecording() || !saved_ || !saved_->matches(snapshot()); }
 bool DesktopController::playing() const { return runtime().edit().getTransport().isPlaying(); }
 bool DesktopController::audioDeviceOpen() const { return engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() != nullptr; }
 double DesktopController::positionSeconds() const { return runtime().edit().getTransport().getPosition().inSeconds(); }
@@ -139,7 +148,12 @@ bool DesktopController::canUndo() const { return session_->editor().canUndo(); }
 bool DesktopController::canRedo() const { return session_->editor().canRedo(); }
 bool DesktopController::inputActive() const { return recorder_->active() || midiRecorder_->active() || recordingSource_.has_value(); }
 bool DesktopController::recording() const { return recorder_->recording() || midiRecorder_->recording(); }
-void DesktopController::changed(juce::String status) { status_ = std::move(status); if (onChange) onChange(); }
+void DesktopController::changed(juce::String status)
+{
+    status_ = std::move(status);
+    refreshPluginEditorAvailability();
+    if (onChange) onChange();
+}
 
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
@@ -148,7 +162,10 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     if (checkpointPending_) { changed(juce::String::fromUTF8("요청 기록 전환 중입니다. 완료 후 편집을 다시 시도해주세요.")); return false; }
     if (automationRecording()) { changed(juce::String::fromUTF8("오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요.")); return false; }
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return false; }
+    if (!applyPluginParameterEdits()) return false;
     if (session_->editor().requestCapacityReached()) { startRecoverySave(true, true); return false; }
+
+    const auto openEditors = openPluginEditors();
     const auto current = snapshot();
     const auto position = positionSeconds();
     const bool wasPlaying = playing();
@@ -167,6 +184,7 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
         applyPlaybackLoop();
         applyMetronome();
         seek(position);
+        restorePluginEditors(openEditors);
     }
     changed(juce::String::fromUTF8("편집 반영됨"));
     if (replaced && wasPlaying && !playing()) { playbackRequest_.reset(); playPause(); }
@@ -320,6 +338,8 @@ void DesktopController::createDemo()
 
 void DesktopController::save()
 {
+    if (!applyPluginParameterEdits()) return;
+
     if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료해주세요.")); return; }
     if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지한 뒤 저장해주세요.")); return; }
@@ -350,6 +370,8 @@ void DesktopController::save()
 
 void DesktopController::open(const juce::File& folder)
 {
+    if (!applyPluginParameterEdits()) return;
+
     if (busy()) return;
     if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return; }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
@@ -498,6 +520,8 @@ void DesktopController::addAudioTrack()
 
 void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, model::Id target, bool record, bool monitor)
 {
+    if (!applyPluginParameterEdits()) return;
+
     if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료해주세요.")); return; }
     if (busy() || inputActive()) return;
     if (const auto valid = engine::validateAudioDeviceConfiguration(configuration); valid.failed()) { changed(valid.getErrorMessage()); return; }

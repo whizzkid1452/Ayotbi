@@ -19,6 +19,8 @@ bool DesktopController::editAutomation(const project::AutomationEdit& edit, cons
 bool DesktopController::startAutomationRecording(const project::AutomationAddress& address, double initialValue)
 {
     if (editingLocked() || busy() || inputActive() || !playing()) { changed(juce::String::fromUTF8("입력·다른 작업을 정지하고 재생한 뒤 오토메이션 기록을 시작해주세요.")); return false; }
+    if (!applyPluginParameterEdits()) return false;
+
     const auto source = snapshot(); const auto position = project::ticksAtSeconds(*source.project, positionSeconds());
     if (!position) { changed(juce::String::fromUTF8("기록 시작 위치를 표현할 수 없습니다.")); return false; }
     auto recording = std::make_unique<AutomationRecordingState>(); recording->source = source;

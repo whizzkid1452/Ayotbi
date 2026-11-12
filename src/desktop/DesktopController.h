@@ -17,6 +17,7 @@
 #include "version/RemoteSync.h"
 
 #include <atomic>
+#include <deque>
 
 namespace ayotbi::desktop {
 
@@ -90,7 +91,7 @@ public:
     [[nodiscard]] const juce::String& versionReviewStatus() const { return versionReviewStatus_; }
     [[nodiscard]] std::uint64_t versionReviewRevision() const { return versionReviewRevision_; }
     [[nodiscard]] bool dirty() const;
-    [[nodiscard]] bool canCloseWithoutSaving() const { return !dirty() || pristine_; }
+    [[nodiscard]] bool canCloseWithoutSaving() const { return pluginParameterEdits_.empty() && (!dirty() || pristine_); }
     [[nodiscard]] bool playing() const;
     [[nodiscard]] bool audioDeviceOpen() const;
     [[nodiscard]] double positionSeconds() const;
@@ -124,6 +125,9 @@ public:
     [[nodiscard]] bool automationRecording() const { return automationTake_ != nullptr; }
     [[nodiscard]] bool automationWriting() const { return automationTake_ && automationTake_->write != nullptr; }
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
+    bool openPluginEditor(const project::Id&, const project::ProjectSnapshot& expected);
+    void queuePluginParameter(const tracktion::engine::Edit&, const project::Id&, std::string parameterId, float value,
+        std::optional<project::Id> undoGroup);
     bool setPluginBypassed(const project::Id&, bool, const project::ProjectSnapshot& expected);
     [[nodiscard]] storage::StoreResult<PluginLatencyStatus> pluginLatencyStatus() const;
     bool editTempo(double bpm, const project::ProjectSnapshot& expected);
@@ -166,6 +170,25 @@ public:
     std::function<void()> onChange;
 
 private:
+    struct PluginParameterEdit {
+        project::Id generation, pluginId;
+        std::string parameterId;
+        float value;
+        std::optional<project::Id> undoGroup;
+    };
+    struct OpenPluginEditor {
+        project::Id pluginId;
+        juce::Rectangle<int> bounds;
+    };
+    [[nodiscard]] std::vector<OpenPluginEditor> openPluginEditors() const;
+    void restorePluginEditors(const std::vector<OpenPluginEditor>&);
+    void refreshPluginEditorAvailability();
+    void schedulePluginParameterEdits();
+    bool applyPluginParameterEdits();
+    std::deque<PluginParameterEdit> pluginParameterEdits_;
+    bool flushingPluginParameters_ = false;
+    bool pluginParameterUpdateScheduled_ = false;
+
     void applyPlaybackLoop();
     void applyMetronome();
     MetronomeMode metronome_ = MetronomeMode::off;

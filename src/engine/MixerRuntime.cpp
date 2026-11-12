@@ -1,4 +1,6 @@
 #include "TracktionProjectRuntime.h"
+#include "PluginParameter.h"
+
 #include <cmath>
 #include <limits>
 
@@ -21,7 +23,14 @@ bool onlyControlsChanged(const project::Project& before, const project::Project&
     for (const auto& [id, previous] : before.plugins) {
         const auto found = after.plugins.find(id);
         if (found == after.plugins.end() || previous.format != found->second.format || previous.identifier != found->second.identifier
-            || previous.stateHash != found->second.stateHash || previous.parameters != found->second.parameters) return false;
+            || previous.stateHash != found->second.stateHash) return false;
+
+        for (const auto& [parameterId, value] : previous.parameterSettings()) {
+            (void)value;
+            // Removing a setting returns to the blob or the plug-in's defaults.
+            // Only preparing a fresh instance can restore that value reliably.
+            if (!found->second.parameterSettings().contains(parameterId)) return false;
+        }
     }
     return true;
 }
@@ -32,9 +41,14 @@ class TracktionProjectRuntime::ControlsUpdate final : public session::PreparedRu
 public:
     struct TrackValue { te::VolumeAndPanPlugin* volume; project::Track model; };
     struct PluginValue { te::ExternalPlugin* plugin; bool bypassed; };
+    struct ParameterValue { juce::HostedAudioProcessorParameter* parameter; float value; };
+
     ControlsUpdate(TracktionProjectRuntime& runtime, project::ProjectSnapshot target, std::vector<TrackValue> values,
-        project::RoutingAudibility audibility, std::vector<RouteControl> routes, std::vector<PluginValue> plugins)
-        : runtime_(runtime), target_(std::move(target)), values_(std::move(values)), audibility_(std::move(audibility)), routes_(std::move(routes)), plugins_(std::move(plugins)) {}
+        project::RoutingAudibility audibility, std::vector<RouteControl> routes, std::vector<PluginValue> plugins,
+        std::vector<ParameterValue> parameters)
+        : runtime_(runtime), target_(std::move(target)), values_(std::move(values)), audibility_(std::move(audibility)),
+          routes_(std::move(routes)), plugins_(std::move(plugins)), parameters_(std::move(parameters)) {}
+
     const project::ProjectSnapshot& target() const override { return target_; }
     void commit() noexcept override
     {
@@ -51,6 +65,11 @@ public:
         }
         applyRouteControls(routes_); runtime_.audibility_ = std::move(audibility_);
         for (const auto& value : plugins_) value.plugin->setEnabled(!value.bypassed);
+        for (const auto& value : parameters_) {
+            if (!juce::approximatelyEqual(value.parameter->getValue(), value.value))
+                value.parameter->setValueNotifyingHost(value.value);
+        }
+
         runtime_.edit_->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(target_.project->masterGainDb));
         runtime_.edit_->state.setProperty("ayotbiRevision", static_cast<juce::int64>(target_.revision), nullptr);
         runtime_.edit_->state.setProperty("ayotbiGeneration", juce::String(target_.generation), nullptr);
@@ -63,6 +82,7 @@ private:
     project::RoutingAudibility audibility_;
     std::vector<RouteControl> routes_;
     std::vector<PluginValue> plugins_;
+    std::vector<ParameterValue> parameters_;
 };
 
 storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionProjectRuntime::prepareUpdate(const project::ProjectSnapshot& target)
@@ -91,8 +111,13 @@ storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionP
     auto audibility = project::routingAudibility(*target.project);
     auto routes = prepareRouteControls(*edit_, *target.project, audibility);
     std::vector<ControlsUpdate::PluginValue> plugins;
+    std::vector<ControlsUpdate::ParameterValue> parameters;
     for (const auto& [id, plugin] : target.project->plugins) {
-        if (source_.project->plugins.at(id).bypassed == plugin.bypassed) continue;
+        const auto& previous = source_.project->plugins.at(id);
+        const auto& before = previous.parameterSettings();
+        const auto& after = plugin.parameterSettings();
+        if (previous.bypassed == plugin.bypassed && before == after) continue;
+
         te::ExternalPlugin* external = nullptr;
         for (auto* track : te::getAudioTracks(*edit_)) for (auto* runtimePlugin : track->pluginList) {
             if (runtimePlugin->state.getProperty("ayotbiId").toString().toStdString() != id) continue;
@@ -100,10 +125,21 @@ storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionP
             external = dynamic_cast<te::ExternalPlugin*>(runtimePlugin);
             if (!external) return storage::StoreError { "invalid_runtime_plugin", "Runtime plugin type is invalid", {} };
         }
-        if (!external) return storage::StoreError { "missing_runtime_plugin", "Runtime bypass target is unavailable", {} };
-        plugins.push_back({ external, plugin.bypassed });
+        if (!external || !external->getAudioPluginInstance())
+            return storage::StoreError { "missing_runtime_plugin", "Runtime plugin is unavailable", {} };
+        if (previous.bypassed != plugin.bypassed) plugins.push_back({ external, plugin.bypassed });
+
+        for (const auto& [parameterId, setting] : after) {
+            const auto prior = before.find(parameterId);
+            if (prior != before.end() && prior->second == setting) continue;
+
+            auto* parameter = findPluginParameter(*external->getAudioPluginInstance(), parameterId);
+            if (!parameter) return storage::StoreError { "missing_plugin_parameter", "Runtime plugin parameter is unavailable: " + parameterId, {} };
+            parameters.push_back({ parameter, static_cast<float>(setting) });
+        }
     }
-    return std::unique_ptr<session::PreparedRuntimeUpdate>(std::make_unique<ControlsUpdate>(*this, target, std::move(values), std::move(audibility), std::move(routes), std::move(plugins)));
+    return std::unique_ptr<session::PreparedRuntimeUpdate>(std::make_unique<ControlsUpdate>(
+        *this, target, std::move(values), std::move(audibility), std::move(routes), std::move(plugins), std::move(parameters)));
 }
 
 MeterLevel TracktionProjectRuntime::readLevels(const project::Id& trackId)

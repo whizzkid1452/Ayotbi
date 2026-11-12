@@ -129,7 +129,8 @@ private:
             return dynamic_cast<ayotbi::engine::TracktionProjectRuntime&>(projectSession.runtime()).edit();
         };
         const auto apply = [&](const char* id, model::EditAction action) {
-            const auto result = projectSession.execute({ id, "activation-a", projectSession.editor().snapshot().revision, std::move(action), 1 });
+            const auto before = projectSession.editor().snapshot();
+            const auto result = projectSession.execute({ id, before.generation, before.revision, std::move(action), 1 });
             require(result.accepted, "Core edit failed");
         };
         apply("register-source", model::Apply { { model::Put<model::Track> { "audio", model::Track { "보컬" } },
@@ -196,11 +197,51 @@ private:
         const auto reloadedAudio = render(currentEdit(), scratch.getChildFile("reloaded.wav"));
         const auto reloadedRatio = reloadedAudio.getMagnitude(30000, 24000) / baselinePeak;
         require(std::abs(reloadedRatio - 0.25) < 0.002, "Stale parameter cache overwrote full plugin state");
+
+        auto edited = loaded.project.plugins.at("gain-fx");
+        edited.parameterOverrides[parameterId] = 0.5;
+        const auto* beforeParameterEdit = &projectSession.runtime();
+        apply("change-plugin-parameter", model::Apply { { model::Put<model::Plugin> { "gain-fx", edited, model::PutMode::replace } } });
+        require(&projectSession.runtime() == beforeParameterEdit, "A parameter edit replaced the plug-in instance");
+        const auto changed = projectSession.editor().snapshot();
+        auto invalid = edited;
+        invalid.parameterOverrides["missing-parameter"] = 0.5;
+        const auto rejected = projectSession.execute({ "missing-plugin-parameter", changed.generation, changed.revision,
+            model::Apply { { model::Put<model::Plugin> { "gain-fx", invalid, model::PutMode::replace } } } });
+        require(!rejected.accepted && projectSession.editor().snapshot().project == changed.project,
+            "Unavailable parameter was partially accepted");
+
+        const auto changedAudio = render(currentEdit(), scratch.getChildFile("changed.wav"));
+        const auto changedRatio = changedAudio.getMagnitude(30000, 24000) / baselinePeak;
+        require(std::abs(changedRatio - 0.5) < 0.002, "Explicit parameter edit did not reach the existing plug-in");
+        const auto updatedState = stored(storage::captureProjectSnapshot(projectSession.editor(), projectSession.runtime().pluginSnapshots()));
+        const auto materialised = stored(storage::materialiseProjectSnapshot(updatedState, changed, store));
+        require(materialised.project->plugins.at("gain-fx").parameterOverrides.empty()
+            && materialised.project->plugins.at("gain-fx").stateHash != edited.stateHash,
+            "A new plug-in snapshot retained a redundant parameter override");
+
+        apply("undo-plugin-parameter", model::Undo {});
+        const auto undone = render(currentEdit(), scratch.getChildFile("undone-plugin.wav"));
+        require(std::abs(undone.getMagnitude(30000, 24000) / baselinePeak - 0.25) < 0.002,
+            "Undo used the stale cache instead of restoring the original state");
+        apply("redo-plugin-parameter", model::Redo {});
+        const auto redone = render(currentEdit(), scratch.getChildFile("redone-plugin.wav"));
+        require(std::abs(redone.getMagnitude(30000, 24000) / baselinePeak - 0.5) < 0.002, "Redo did not restore the explicit edit");
+
+        const auto document = stored(store.save(changed, saved.documentHash));
+        const auto reopened = stored(store.load());
+        require(reopened.documentHash == document.documentHash && reopened.project.plugins.at("gain-fx") == edited,
+            "Plugin parameter override did not round-trip through storage");
+        stored(projectSession.open(reopened.project, "activation-c"));
+        const auto reopenedAudio = render(currentEdit(), scratch.getChildFile("override-reopened.wav"));
+        require(std::abs(reopenedAudio.getMagnitude(30000, 24000) / baselinePeak - 0.5) < 0.002,
+            "Reopen did not restore the explicit edit over the state blob");
         require(engine->getDeviceManager().deviceManager.getCurrentAudioDevice() == nullptr, "Offline render opened an audio device");
         auto report = juce::DynamicObject::Ptr(new juce::DynamicObject());
         report->setProperty("status", "passed"); report->setProperty("deviceOpened", false);
         report->setProperty("baselinePeak", baselinePeak); report->setProperty("gainRatio", ratio);
         report->setProperty("undoMaximumSampleDifference", undoDifference); report->setProperty("pluginRatio", pluginRatio);
+        report->setProperty("editedPluginRatio", changedRatio);
         report->setProperty("reloadedPluginRatio", reloadedRatio); report->setProperty("savedRevision", static_cast<juce::int64>(beforeSave.revision));
         report->setProperty("snapshotPreservedHistory", true);
         report->setProperty("sourceKind", "syntheticWav"); report->setProperty("sourceSampleRateHz", 44100);

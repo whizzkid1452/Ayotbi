@@ -105,9 +105,15 @@ ValidationIssues validateProject(const Project& project)
               path + "/format", "invalid_plugin_format", "Unknown plugin format");
         check(!plugin.identifier.empty(), path + "/identifier", "missing_plugin_identifier", "Plugin identifier is required");
         if (plugin.stateHash) check(isHash(*plugin.stateHash), path + "/stateHash", "invalid_hash", "State must reference a SHA-256 hash");
-        for (const auto& [parameter, value] : plugin.parameters)
-            check(!parameter.empty() && std::isfinite(value) && value >= 0.0 && value <= 1.0,
-                  path + "/parameters/" + parameter, "invalid_parameter", "Plugin parameters use normalized [0, 1] values");
+        const auto validateParameters = [&](const auto& values, std::string_view field) {
+            for (const auto& [parameter, value] : values)
+                check(!parameter.empty() && std::isfinite(value) && value >= 0.0 && value <= 1.0,
+                      path + std::string(field) + parameter, "invalid_parameter", "Plugin parameters use normalized [0, 1] values");
+        };
+        validateParameters(plugin.parameters, "/parameters/");
+        validateParameters(plugin.parameterOverrides, "/parameterOverrides/");
+        check(plugin.stateHash || plugin.parameterOverrides.empty(),
+              path + "/parameterOverrides", "missing_parameter_base", "Parameter overrides require a plugin state snapshot");
     }
 
     for (const auto& [hash, asset] : project.assets) {

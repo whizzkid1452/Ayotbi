@@ -1,4 +1,5 @@
 #include "TracktionProjectRuntime.h"
+#include "PluginParameter.h"
 #include "AutomationRuntime.h"
 #include "PluginLatency.h"
 
@@ -76,15 +77,13 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
                 juce::MemoryBlock pluginState;
                 require(file.getSize() <= 64 * 1024 * 1024 && file.loadFileAsData(pluginState), "Cannot read plugin state");
                 processor->setStateInformation(pluginState.getData(), static_cast<int>(pluginState.getSize()));
-            } else {
-                for (const auto& [parameterId, setting] : plugin.parameters) {
-                    juce::HostedAudioProcessorParameter* found = nullptr;
-                    for (int p = 0; p < processor->getParameters().size(); ++p)
-                        if (processor->getHostedParameter(p)->getParameterID().toStdString() == parameterId) found = processor->getHostedParameter(p);
-                    require(found != nullptr, "Plugin parameter is unavailable");
-                    found->setValueNotifyingHost(static_cast<float>(setting));
-                }
             }
+            for (const auto& [parameterId, setting] : plugin.parameterSettings()) {
+                auto* parameter = findPluginParameter(*processor, parameterId);
+                require(parameter != nullptr, "Plugin parameter is unavailable");
+                parameter->setValueNotifyingHost(static_cast<float>(setting));
+            }
+
             external->flushPluginStateToValueTree();
             external->setEnabled(!plugin.bypassed);
         }

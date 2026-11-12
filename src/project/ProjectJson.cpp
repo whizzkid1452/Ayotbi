@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -53,9 +54,14 @@ private:
     std::string error_;
 };
 
-void fields(const Json& object, std::initializer_list<const char*> names)
+void fields(const Json& object, std::initializer_list<const char*> names, std::initializer_list<const char*> optional = {})
 {
-    if (!object.is_object() || object.size() != names.size())
+    if (!object.is_object()) throw std::invalid_argument("Expected object");
+
+    const auto optionalCount = std::count_if(optional.begin(), optional.end(), [&object](const auto* name) {
+        return object.contains(name);
+    });
+    if (object.size() != names.size() + static_cast<std::size_t>(optionalCount))
         throw std::invalid_argument("Object contains missing or unknown fields");
     for (const auto* name : names)
         if (!object.contains(name)) throw std::invalid_argument(std::string("Missing field: ") + name);
@@ -208,20 +214,25 @@ void to_json(Json& j, const Plugin& v)
     j = { { "format", v.format == PluginFormat::vst3 ? "vst3" : "au" }, { "identifier", v.identifier },
           { "stateHash", v.stateHash ? Json(*v.stateHash) : Json(nullptr) }, { "parameters", v.parameters } };
     if (v.bypassed) j["bypassed"] = true;
+    if (!v.parameterOverrides.empty()) j["parameterOverrides"] = v.parameterOverrides;
 }
 
 void from_json(const Json& j, Plugin& v)
 {
-    if (j.contains("bypassed")) fields(j, { "format", "identifier", "stateHash", "parameters", "bypassed" });
-    else fields(j, { "format", "identifier", "stateHash", "parameters" });
+    fields(j, { "format", "identifier", "stateHash", "parameters" }, { "bypassed", "parameterOverrides" });
     v.bypassed = j.contains("bypassed") && j.at("bypassed").get<bool>();
     v.format = enumValue<PluginFormat>(j, "format", { { "vst3", PluginFormat::vst3 }, { "au", PluginFormat::audioUnit } });
     v.identifier = text(j, "identifier"); v.stateHash = optionalText(j, "stateHash");
-    if (!j.at("parameters").is_object()) throw std::invalid_argument("Expected parameter object");
-    for (const auto& [key, value] : j.at("parameters").items()) {
-        (void)value;
-        v.parameters.emplace(key, number(j.at("parameters"), key));
-    }
+    const auto readParameters = [](const Json& object, auto& parameters) {
+        if (!object.is_object()) throw std::invalid_argument("Expected parameter object");
+
+        for (const auto& [key, value] : object.items()) {
+            (void)value;
+            parameters.emplace(key, number(object, key));
+        }
+    };
+    readParameters(j.at("parameters"), v.parameters);
+    if (j.contains("parameterOverrides")) readParameters(j.at("parameterOverrides"), v.parameterOverrides);
 }
 
 void to_json(Json& j, const Route& v)

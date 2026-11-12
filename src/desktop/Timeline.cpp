@@ -1,6 +1,7 @@
 #include "Timeline.h"
 
 #include <cmath>
+#include <limits>
 
 namespace ayotbi::desktop {
 namespace {
@@ -243,19 +244,17 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
 
     const auto snapshot = controller_.snapshot();
     const auto& project = *snapshot.project;
-    if (const auto* hit = clipAt(project, project.audioClips, event.getPosition())) {
+    const auto beginDrag = [&](const auto* hit) {
+        if (!hit) return false;
         const auto bounds = clipBounds(project, hit->second);
         const auto mode = event.x - bounds.getX() < 8 ? DragMode::trimLeft
             : bounds.getRight() - event.x < 8 ? DragMode::trimRight : DragMode::move;
         gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, mode, event.position.x, controller_.snapStep() };
         selectClip(hit->first);
-        return;
-    }
-    if (const auto* hit = clipAt(project, project.midiClips, event.getPosition())) {
-        gesture_ = Gesture { snapshot, hit->first, hit->second, hit->second, DragMode::move, event.position.x, controller_.snapStep() };
-        selectClip(hit->first);
-        return;
-    }
+        return true;
+    };
+    if (beginDrag(clipAt(project, project.audioClips, event.getPosition()))
+        || beginDrag(clipAt(project, project.midiClips, event.getPosition()))) return;
 
     selectClip({});
 }
@@ -281,6 +280,32 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
             }
             return clip;
         }, gesture.original);
+        repaint();
+        return;
+    }
+
+    if (const auto* midi = std::get_if<project::MidiClip>(&gesture.original)) {
+        auto preview = *midi;
+        const bool trimLeft = gesture.mode == DragMode::trimLeft;
+        const project::Ticks edge { trimLeft ? midi->position.value : midi->position.value + midi->length.value };
+        const auto seconds = project::secondsAtTicks(project, edge);
+        const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
+        if (!position) return;
+
+        const auto adjusted = delta == 0.0 ? edge : project::snapTicks(*position, gesture.snapStep);
+        if (trimLeft) {
+            const auto earliest = -std::min(midi->position.value, midi->sourceOffset.value);
+            const auto distance = std::clamp(adjusted.value - edge.value, earliest, midi->length.value - 1);
+            preview.position.value += distance;
+            preview.sourceOffset.value += distance;
+            preview.length.value -= distance;
+        } else {
+            const auto& pattern = project.patterns.at(midi->patternId);
+            const auto limit = std::min(pattern.length.value - midi->sourceOffset.value,
+                std::numeric_limits<std::int64_t>::max() - midi->position.value);
+            preview.length.value = std::clamp(adjusted.value - midi->position.value, std::int64_t { 1 }, limit);
+        }
+        gesture.preview = preview;
         repaint();
         return;
     }
@@ -331,7 +356,10 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
     if (gesture.preview == gesture.original) { repaint(); return; }
 
     if (const auto* midi = std::get_if<project::MidiClip>(&gesture.preview)) {
-        controller_.editMidi(project::MoveMidiClip { gesture.clipId, midi->trackId, midi->position }, gesture.source);
+        if (gesture.mode == DragMode::move)
+            controller_.editMidi(project::MoveMidiClip { gesture.clipId, midi->trackId, midi->position }, gesture.source);
+        else
+            controller_.editMidi(project::TrimMidiClip { gesture.clipId, midi->position, midi->sourceOffset, midi->length }, gesture.source);
     } else {
         const auto& audio = std::get<project::AudioClip>(gesture.preview);
         if (gesture.mode == DragMode::move)
@@ -345,16 +373,26 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
 void Timeline::splitSelected()
 {
     const auto snapshot = controller_.snapshot();
-    if (!snapshot.project->audioClips.contains(selected_)) return;
-    if (const auto position = project::ticksAtSeconds(*snapshot.project, controller_.positionSeconds()))
-        controller_.editClip(project::SplitAudioClip { selected_, juce::Uuid().toString().toStdString(), *position }, snapshot);
+    const auto position = project::ticksAtSeconds(*snapshot.project, controller_.positionSeconds());
+    if (!position) return;
+
+    const auto newId = [] { return juce::Uuid().toString().toStdString(); };
+    if (snapshot.project->audioClips.contains(selected_))
+        controller_.editClip(project::SplitAudioClip { selected_, newId(), *position }, snapshot);
+    else if (snapshot.project->midiClips.contains(selected_))
+        controller_.editMidi(project::SplitMidiClip { selected_, newId(), newId(), newId(), *position }, snapshot);
 }
 
 void Timeline::deleteSelected()
 {
-    if (!controller_.snapshot().project->audioClips.contains(selected_)) return;
-    controller_.execute(project::Apply { { project::Erase<project::AudioClip> { selected_ } } });
-    selectClip({});
+    const auto snapshot = controller_.snapshot();
+    bool removed = false;
+    if (snapshot.project->audioClips.contains(selected_))
+        removed = controller_.execute(project::Apply { { project::Erase<project::AudioClip> { selected_ } } });
+    else if (snapshot.project->midiClips.contains(selected_))
+        removed = controller_.editMidi(project::DeleteMidiClip { selected_ }, snapshot);
+
+    if (removed) selectClip({});
 }
 
 bool Timeline::keyPressed(const juce::KeyPress& key)

@@ -44,6 +44,43 @@ void run()
     reject(original, MoveMidiClip { "linked", "midi", { -1 } });
     reject(original, MoveMidiClip { "linked", "midi", { std::numeric_limits<std::int64_t>::max() } });
 
+    execute(plan(original, TrimMidiClip { "linked", { 4080 }, { 1200 }, { 1680 } }));
+    const auto trimmed = editor.snapshot().project;
+    require(trimmed->patterns == original.patterns && trimmed->midiClips.at("clip") == original.midiClips.at("clip"),
+        "Trim must preserve the source pattern and other linked clips");
+    require(trimmed->midiClips.at("linked").sourceOffset == Ticks { 1200 }
+        && trimmed->midiClips.at("linked").length == Ticks { 1680 }, "Trim changed the wrong source window");
+    undo();
+    reject(original, TrimMidiClip { "clip", {}, { 3700 }, { 200 } });
+
+    const SplitMidiClip split { "clip", "split-right", "left-pattern", "right-pattern", { 480 } };
+    execute(plan(original, split));
+    const auto divided = editor.snapshot().project;
+    require(divided->patterns.at("pattern") == original.patterns.at("pattern")
+        && divided->midiClips.at("linked") == original.midiClips.at("linked"), "Split changed an unrelated linked clip");
+    const auto& left = divided->patterns.at("left-pattern");
+    const auto& right = divided->patterns.at("right-pattern");
+    require(left.notes.size() == 1 && left.notes.begin()->second == Note { { 121 }, { 359 }, 60, 83 },
+        "Left split did not crop the crossing note");
+    require(right.notes.size() == 2 && right.notes.begin()->second == Note { {}, { 121 }, 60, 83 }
+        && right.notes.begin()->first != left.notes.begin()->first, "Right split must copy the crossing note with a new ID");
+    require(divided->midiClips.at("split-right").position == Ticks { 480 }
+        && divided->midiClips.at("split-right").length == Ticks { 3360 }, "Split changed the visible range");
+    execute(plan(*divided, EraseMidiNotes { "clip", { left.notes.begin()->first } }));
+    require(editor.snapshot().project->patterns.at("right-pattern") == right, "Left note edit changed the split right pattern");
+    execute(Undo {});
+    undo();
+    reject(original, SplitMidiClip { "clip", "split-right", "left-pattern", "right-pattern", { 3840 } });
+    reject(original, SplitMidiClip { "clip", "split-right", "left-pattern", "left-pattern", { 480 } });
+
+    execute(plan(original, DeleteMidiClip { "clip" }));
+    const auto oneClip = editor.snapshot().project;
+    require(oneClip->patterns.contains("pattern") && !oneClip->midiClips.contains("clip"), "Delete removed a shared source pattern");
+    execute(plan(*oneClip, DeleteMidiClip { "linked" }));
+    require(editor.snapshot().project->patterns.empty(), "Last clip deletion left an orphan pattern");
+    execute(Undo {});
+    undo();
+
     execute(plan(original, AddMidiNote { "clip", "new-note", { { 1920 }, { 960 }, 127, 1 } }));
     require(editor.snapshot().project->patterns.at("pattern").notes.size() == 3, "Note not added");
     const auto added = editor.snapshot().project; undo(); execute(Redo {});

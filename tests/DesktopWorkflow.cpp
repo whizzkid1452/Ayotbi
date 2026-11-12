@@ -46,6 +46,7 @@ private:
                     verifyGestures();
                     verifyMidiClipGestures();
                     verifyMidiGestures();
+                    verifyMidiClipTrimSplit();
                     verifyMixerControls();
                     verifyRoutingControls();
                     verifyAutomationControls();
@@ -251,6 +252,44 @@ private:
         require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *two.project, "MIDI delete Undo differs");
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
+    }
+
+    void verifyMidiClipTrimSplit()
+    {
+        const auto source = controller_.snapshot();
+        controller_.addMidiTrack();
+        const auto track = controller_.snapshot().project->trackOrder.back();
+        require(controller_.editMidi(project::CreateMidiClip { "trim-midi", "trim-pattern", track, {}, { 3840 } },
+            controller_.snapshot()), "MIDI clip trim fixture failed");
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 450);
+        const auto row = 80.0f + static_cast<float>(source.project->trackOrder.size()) * 116.0f;
+        const auto event = [&](float x) {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, row },
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                juce::Time::getCurrentTime(), { x, row }, juce::Time::getCurrentTime(), 1, false);
+        };
+        timeline.mouseDown(event(223));
+        timeline.mouseDrag(event(268));
+        timeline.mouseUp(event(268));
+        const auto trimmed = controller_.snapshot();
+        const auto& clip = trimmed.project->midiClips.at("trim-midi");
+        require(clip.position == project::Ticks { 960 } && clip.sourceOffset == project::Ticks { 960 }
+            && clip.length == project::Ticks { 2880 }, "MIDI clip left trim did not retain the source window");
+
+        controller_.seek(1.0);
+        timeline.splitSelected();
+        const auto split = controller_.snapshot();
+        require(split.project->midiClips.size() == 2 && split.project->midiClips.at("trim-midi").length == project::Ticks { 960 }
+            && split.project->patterns.size() == 2, "MIDI clip split did not create independent source patterns");
+        timeline.deleteSelected();
+        require(controller_.snapshot().project->midiClips.size() == 1
+            && !controller_.snapshot().project->midiClips.contains("trim-midi"), "MIDI clip deletion removed the wrong selection");
+
+        for (int index = 0; index < 5; ++index)
+            require(controller_.execute(project::Undo {}), "MIDI clip gesture Undo failed");
+        require(*controller_.snapshot().project == *source.project, "MIDI clip gestures did not undo to the original project");
     }
 
     void verifyGestures()

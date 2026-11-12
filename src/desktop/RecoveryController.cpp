@@ -97,6 +97,10 @@ void DesktopController::startRecoverySave(bool checkpoint, bool manual)
                 const bool clean = !self.dirty(); auto activated = self.session_->checkpoint(source, juce::Uuid().toString().toStdString());
                 if (const auto* error = std::get_if<storage::StoreError>(&activated)) { self.recoveryStatus_ = juce::String::fromUTF8(error->message.c_str()); self.recoveryFailed_ = true; }
                 else {
+                    const auto generation = self.snapshot().generation;
+                    for (auto& pending : self.pluginParameterEdits_)
+                        if (pending.generation == source.generation) pending.generation = generation;
+
                     if (clean && self.saved_) self.saved_->source = self.snapshot();
                     if (self.automationTake_ && identity(self.automationTake_->source) == identity(source)) self.automationTake_->source = self.snapshot();
                     self.changed(juce::String::fromUTF8("요청 기록 전환 완료 · Undo와 실행 상태 유지 · 편집을 다시 시도해주세요."));

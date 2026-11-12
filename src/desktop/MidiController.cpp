@@ -150,7 +150,8 @@ void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on)
 
 void DesktopController::startMidiInput(const juce::String& input, const project::Id& target, bool record)
 {
-    if (editingLocked() || busy() || inputActive()) return;
+    if (editingLocked() || busy() || inputActive() || !applyPluginParameterEdits()) return;
+
     const auto source = snapshot();
     const auto track = source.project->tracks.find(target);
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || track->second.pluginChain.empty()) {

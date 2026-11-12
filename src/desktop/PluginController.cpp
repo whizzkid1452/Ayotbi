@@ -1,13 +1,153 @@
 #include "DesktopController.h"
 
+#include <cmath>
+
 namespace ayotbi::desktop {
+namespace {
+namespace te = tracktion::engine;
+
+te::ExternalPlugin* findNativePlugin(te::Edit& edit, const project::Id& id)
+{
+    for (auto* plugin : te::getAllPlugins(edit, false)) {
+        if (plugin->state.getProperty("ayotbiId").toString().toStdString() == id)
+            return dynamic_cast<te::ExternalPlugin*>(plugin);
+    }
+
+    return nullptr;
+}
+
+}
+
+bool DesktopController::openPluginEditor(const project::Id& id, const project::ProjectSnapshot& expected)
+{
+    if (editingLocked() || busy() || inputActive()) return false;
+
+    const auto current = snapshot();
+    if (expected.generation != current.generation || !current.project->plugins.contains(id)) {
+        changed(juce::String::fromUTF8("플러그인 또는 프로젝트가 바뀌었습니다. 다시 선택해주세요."));
+        return false;
+    }
+
+    auto* plugin = findNativePlugin(runtime().edit(), id);
+    if (plugin && plugin->windowState) {
+        plugin->showWindowExplicitly();
+        if (plugin->windowState->isWindowShowing()) {
+            plugin->windowState->pluginWindow->toFront(true);
+            return true;
+        }
+    }
+
+    changed(juce::String::fromUTF8("이 VST3의 네이티브 편집기를 열 수 없습니다."));
+    return false;
+}
+
+std::vector<DesktopController::OpenPluginEditor> DesktopController::openPluginEditors() const
+{
+    std::vector<OpenPluginEditor> editors;
+    for (auto* plugin : te::getAllPlugins(runtime().edit(), false)) {
+        if (!plugin->windowState || !plugin->windowState->isWindowShowing()) continue;
+
+        const auto id = plugin->state.getProperty("ayotbiId").toString().toStdString();
+        if (!id.empty()) editors.push_back({ id, plugin->windowState->pluginWindow->getBounds() });
+    }
+
+    return editors;
+}
+
+void DesktopController::restorePluginEditors(const std::vector<OpenPluginEditor>& editors)
+{
+    for (const auto& editor : editors) {
+        auto* plugin = findNativePlugin(runtime().edit(), editor.pluginId);
+        if (!plugin || !plugin->windowState) continue;
+
+        plugin->windowState->lastWindowBounds = editor.bounds;
+        plugin->showWindowExplicitly();
+    }
+}
+
+void DesktopController::refreshPluginEditorAvailability()
+{
+    if (!session_) return;
+
+    const bool available = !busy() && !editingLocked() && !inputActive();
+    for (auto* window : te::PluginWindowState::getAllWindows(runtime().edit())) {
+        if (window->pluginWindow) window->pluginWindow->setEnabled(available);
+    }
+    if (available) schedulePluginParameterEdits();
+}
+
+void DesktopController::schedulePluginParameterEdits()
+{
+    if (flushingPluginParameters_ || pluginParameterUpdateScheduled_ || pluginParameterEdits_.empty()) return;
+
+    pluginParameterUpdateScheduled_ = true;
+    post(completion_, [](DesktopController& self) {
+        self.pluginParameterUpdateScheduled_ = false;
+        self.applyPluginParameterEdits();
+    });
+}
+
+void DesktopController::queuePluginParameter(const te::Edit& edit, const project::Id& id,
+    std::string parameterId, float value, std::optional<project::Id> undoGroup)
+{
+    if (preparingRuntime_ || flushingPluginParameters_ || &runtime().edit() != &edit
+        || parameterId.empty() || !std::isfinite(value) || value < 0 || value > 1) return;
+
+    const auto source = snapshot();
+    if (!source.project->plugins.contains(id)) return;
+
+    if (!pluginParameterEdits_.empty()) {
+        auto& previous = pluginParameterEdits_.back();
+        if (previous.generation == source.generation && previous.pluginId == id && previous.parameterId == parameterId
+            && previous.undoGroup == undoGroup) {
+            previous.value = value;
+            return;
+        }
+    }
+
+    pluginParameterEdits_.push_back({ source.generation, id, std::move(parameterId), value, std::move(undoGroup) });
+    schedulePluginParameterEdits();
+}
+
+bool DesktopController::applyPluginParameterEdits()
+{
+    if (flushingPluginParameters_ || pluginParameterEdits_.empty()) return true;
+    if (editingLocked() || preparingRuntime_ || checkpointPending_ || automationRecording() || inputActive()) return false;
+
+    const juce::ScopedValueSetter<bool> flushing(flushingPluginParameters_, true);
+    while (!pluginParameterEdits_.empty()) {
+        const auto pending = pluginParameterEdits_.front();
+        const auto source = snapshot();
+        const auto found = source.project->plugins.find(pending.pluginId);
+        if (source.generation == pending.generation && found != source.project->plugins.end()) {
+            auto plugin = found->second;
+            const auto& settings = plugin.parameterSettings();
+            const auto previous = settings.find(pending.parameterId);
+            if (previous == settings.end() || !juce::approximatelyEqual(static_cast<float>(previous->second), pending.value)) {
+                if (plugin.stateHash) plugin.parameterOverrides[pending.parameterId] = pending.value;
+                plugin.parameters[pending.parameterId] = pending.value;
+                if (!execute(project::Apply { { project::Put<project::Plugin> {
+                    pending.pluginId, std::move(plugin), project::PutMode::replace } } }, pending.undoGroup)) return false;
+            }
+        }
+
+        pluginParameterEdits_.pop_front();
+    }
+
+    if (onChange) onChange();
+    return true;
+}
+
 bool DesktopController::setPluginBypassed(const project::Id& id, bool bypassed, const project::ProjectSnapshot& expected)
 {
     const auto current = snapshot(); const auto found = current.project->plugins.find(id);
     if (current.generation != expected.generation || current.revision != expected.revision || found == current.project->plugins.end()) {
         changed(juce::String::fromUTF8("플러그인 또는 프로젝트가 바뀌었습니다. 다시 선택해주세요.")); return false;
     }
-    auto plugin = found->second; plugin.bypassed = bypassed;
+    if (!applyPluginParameterEdits()) return false;
+
+    auto plugin = snapshot().project->plugins.at(id);
+    plugin.bypassed = bypassed;
     return execute(project::Apply { { project::Put<project::Plugin> { id, std::move(plugin), project::PutMode::replace } } });
 }
 storage::StoreResult<PluginLatencyStatus> DesktopController::pluginLatencyStatus() const

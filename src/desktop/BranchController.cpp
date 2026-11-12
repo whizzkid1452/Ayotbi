@@ -73,7 +73,7 @@ void DesktopController::startBranchListing(std::optional<std::string> create, st
 
 void DesktopController::switchBranch(std::string name)
 {
-    if (busy() || editingLocked() || inputActive() || recoveryWriting_) return;
+    if (busy() || editingLocked() || inputActive() || recoveryWriting_ || !applyPluginParameterEdits()) return;
     if (playing() || hasPendingMidiBackup()) { changed(juce::String::fromUTF8("재생을 정지하고 보존 중인 MIDI 원본을 내보낸 뒤 전환해주세요.")); return; }
     if (!versionRepository_ || !versionRepository_->initialised || !versionRepository_->head) { changed(juce::String::fromUTF8("먼저 버전 저장소와 브랜치 목록을 확인해주세요.")); return; }
     if (versionRepository_->branch == name && documentHash_) { changed(juce::String::fromUTF8("이미 선택한 브랜치입니다. 현재 편집을 유지합니다.")); return; }

@@ -10,6 +10,8 @@ public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
         setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
+        addAndMakeVisible(editor_);
+        editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
     }
     void sync(const project::ProjectSnapshot& source, const engine::PluginLatency& latency)
@@ -21,18 +23,28 @@ public:
         if (latency.sampleRateHz > 0) delay_ += text(" · ") + juce::String(latency.samples * 1000.0 / latency.sampleRateHz, 3) + " ms";
         else delay_ += text(" · 재생 준비 전 보고값");
         bypass_.setTitle(name_ + text(" 우회")); bypass_.setToggleState(source.project->plugins.at(id_).bypassed, juce::dontSendNotification);
-        bypass_.setEnabled(!controller_.busy() && !controller_.inputActive()); repaint();
+        const bool available = !controller_.busy() && !controller_.inputActive();
+        bypass_.setEnabled(available);
+        editor_.setTitle(name_ + text(" 편집기 열기"));
+        editor_.setEnabled(available);
+        repaint();
     }
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(0xff222d38)); g.setColour(juce::Colour(0xffd7e5f2)); g.setFont(juce::FontOptions(14.0f));
-        g.drawFittedText(name_, 116, 10, 470, 42, juce::Justification::centredLeft, 2);
+        g.drawFittedText(name_, 222, 10, 370, 42, juce::Justification::centredLeft, 2);
         g.setColour(juce::Colour(0xff9fb9c7)); g.drawText(delay_, 604, 18, 320, 28, juce::Justification::centredLeft);
     }
-    void resized() override { bypass_.setBounds(14, 16, 86, 32); }
+    void resized() override
+    {
+        bypass_.setBounds(14, 16, 86, 32);
+        editor_.setBounds(112, 16, 94, 32);
+    }
 private:
     DesktopController& controller_; project::Id id_; project::ProjectSnapshot source_;
-    juce::ToggleButton bypass_; juce::String name_, delay_;
+    juce::ToggleButton bypass_;
+    juce::TextButton editor_ { text("편집기") };
+    juce::String name_, delay_;
 };
 class PluginPanel final : public juce::Component, private juce::Timer {
 public:

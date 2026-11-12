@@ -314,6 +314,17 @@ void from_json(const Json& j, TimeSignature& v)
     v.numerator = smallInteger(j, "numerator"); v.denominator = smallInteger(j, "denominator");
 }
 
+void to_json(Json& j, const TimelineMarker& v)
+{
+    j = { { "name", v.name }, { "positionTicks", v.position.value } };
+}
+
+void from_json(const Json& j, TimelineMarker& v)
+{
+    fields(j, { "name", "positionTicks" });
+    v = { text(j, "name"), { integer(j, "positionTicks") } };
+}
+
 void to_json(Json& j, const Project& v)
 {
     j = { { "schemaVersion", v.schemaVersion }, { "id", v.id }, { "name", v.name },
@@ -321,12 +332,13 @@ void to_json(Json& j, const Project& v)
           { "tempoMap", v.tempoMap }, { "timeSignatures", v.timeSignatures }, { "trackOrder", v.trackOrder },
           { "tracks", v.tracks }, { "assets", v.assets }, { "audioClips", v.audioClips }, { "patterns", v.patterns },
           { "midiClips", v.midiClips }, { "plugins", v.plugins }, { "routes", v.routes }, { "automation", v.automation } };
+    if (!v.markers.empty()) j["markers"] = v.markers;
 }
 
 void from_json(const Json& j, Project& v)
 {
     fields(j, { "schemaVersion", "id", "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "tempoMap", "timeSignatures",
-                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" });
+                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers" });
     v.schemaVersion = smallInteger(j, "schemaVersion"); v.id = text(j, "id"); v.name = text(j, "name");
     v.ticksPerQuarter = smallInteger(j, "ticksPerQuarter"); v.sampleRateHz = smallInteger(j, "sampleRateHz");
     v.masterGainDb = number(j, "masterGainDb"); v.tempoMap = j.at("tempoMap").get<std::vector<TempoPoint>>();
@@ -336,6 +348,7 @@ void from_json(const Json& j, Project& v)
     v.patterns = objectMap<Pattern>(j, "patterns"); v.midiClips = objectMap<MidiClip>(j, "midiClips");
     v.plugins = objectMap<Plugin>(j, "plugins"); v.routes = objectMap<Route>(j, "routes");
     v.automation = objectMap<AutomationLane>(j, "automation");
+    v.markers = j.contains("markers") ? objectMap<TimelineMarker>(j, "markers") : std::map<Id, TimelineMarker> {};
 }
 
 Json detail::parseCheckedJson(std::string_view input)

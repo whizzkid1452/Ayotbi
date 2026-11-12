@@ -30,6 +30,7 @@ juce::String objectName(project::MusicObjectKind kind)
     case Kind::pattern: return tr("패턴");
     case Kind::note: return tr("노트");
     case Kind::midiControl: return tr("MIDI 표현");
+    case Kind::timelineMarker: return tr("타임라인 마커");
     case Kind::midiClip: return tr("미디 클립");
     case Kind::plugin: return tr("플러그인");
     case Kind::route: return tr("라우팅");

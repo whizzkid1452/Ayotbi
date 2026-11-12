@@ -58,6 +58,10 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         (void)id;
         duration = std::max(duration, project::secondsAtTicks(project, { clip.position.value + clip.length.value }) + 4);
     }
+    for (const auto& [id, marker] : project.markers) {
+        (void)id;
+        duration = std::max(duration, std::min(86400.0, project::secondsAtTicks(project, marker.position)) + 4);
+    }
     setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * pixelsPerSecond_)),
         std::max(minimumHeight, rulerHeight + static_cast<int>(project.trackOrder.size()) * trackHeight));
     repaint();
@@ -347,8 +351,22 @@ void Timeline::paint(juce::Graphics& g)
         const int x = headerWidth + static_cast<int>(bar * secondsPerBar * pixelsPerSecond_);
         g.setColour(grid); g.drawVerticalLine(x, 0, static_cast<float>(getHeight()));
         g.setColour(juce::Colour(0xff9baabd));
-        g.drawText(juce::String(bar + 1), x + 8, 0, 80, rulerHeight, juce::Justification::centredLeft);
+        const auto barLabelHeight = project.markers.empty() ? rulerHeight : 20;
+        g.drawText(juce::String(bar + 1), x + 8, 0, 80, barLabelHeight, juce::Justification::centredLeft);
     }
+    for (const auto& [id, marker] : project.markers) {
+        (void)id;
+        const auto seconds = project::secondsAtTicks(project, marker.position);
+        if (seconds > 86400.0) continue;
+
+        const int x = headerWidth + static_cast<int>(seconds * pixelsPerSecond_);
+        if (x < visible.getX() - 140 || x > visible.getRight()) continue;
+
+        g.setColour(juce::Colour(0xffd9a1fb));
+        g.fillRect(x, 21, 2, 14);
+        g.drawText(juce::String(marker.name), x + 5, 18, 135, 20, juce::Justification::centredLeft, true);
+    }
+
     for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
         const int y = rulerHeight + static_cast<int>(index) * trackHeight;
         if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;

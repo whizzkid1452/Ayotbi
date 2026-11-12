@@ -144,7 +144,13 @@ struct TimeSignature {
     bool operator==(const TimeSignature&) const = default;
 };
 
-inline constexpr int latestProjectSchema = 2;
+struct TimelineMarker {
+    std::string name;
+    Ticks position;
+    bool operator==(const TimelineMarker&) const = default;
+};
+
+inline constexpr int latestProjectSchema = 3;
 
 struct Project {
     int schemaVersion = 1;
@@ -164,6 +170,7 @@ struct Project {
     std::map<Id, Plugin> plugins;
     std::map<Id, Route> routes;
     std::map<Id, AutomationLane> automation;
+    std::map<Id, TimelineMarker> markers;
     bool operator==(const Project&) const = default;
 };
 

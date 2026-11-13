@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "storage/JuceFilePath.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -40,10 +41,9 @@ void DesktopController::readVersionGraph(std::string reference, bool append)
     busy_ = true;
     changed(juce::String::fromUTF8("Git 그래프를 읽습니다…"));
     io_.addJob([target = std::weak_ptr(completion_), folder, generation, offset, expected, reference = std::move(reference)] {
-        const auto root = folder.getFullPathName().toStdString();
         auto result = [&]() -> storage::StoreResult<version::GraphPage> {
             try {
-                version::GitRepository repository(std::filesystem::path(std::u8string(root.begin(), root.end())));
+                version::GitRepository repository(storage::filePath(folder));
                 return repository.graphHistory(80, offset, reference, expected);
             } catch (const std::exception& error) {
                 return storage::StoreError { "git_graph", error.what(), {} };
@@ -120,8 +120,7 @@ void DesktopController::startVersionJob(bool initialise, std::optional<version::
     io_.addJob([target = std::weak_ptr(completion_), folder, source, initialise, commit, lifetime = cancelled_] {
         VersionUpdate result;
         try {
-            const auto root = folder.getFullPathName().toStdString();
-            version::GitRepository repository(std::filesystem::path(std::u8string(root.begin(), root.end())));
+            version::GitRepository repository(storage::filePath(folder));
             if (initialise) result.repository = value(repository.initialise());
             if (commit) result.commit = value(repository.commitSaved(*commit, [lifetime] { return lifetime->load(); }));
             result.repository = value(repository.status());

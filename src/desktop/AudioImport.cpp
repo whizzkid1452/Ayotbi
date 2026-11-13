@@ -1,6 +1,7 @@
 #include "AudioImport.h"
 #include "engine/AudioRecording.h"
 #include "project/AudioClipEdit.h"
+#include "storage/JuceFilePath.h"
 
 #include <cmath>
 #include <array>
@@ -51,8 +52,7 @@ storage::StoreResult<ImportedAudio> importAudio(const juce::File& source,
     if (!writer->flush()) return failure("audio_io", juce::String::fromUTF8("WAV 파일을 완료하지 못했습니다."));
     writer.reset();
     if (cancelled && cancelled()) return failure("cancelled", juce::String::fromUTF8("가져오기를 취소했습니다."));
-    auto imported = store.importContent(storage::ContentKind::audio,
-        temporary.getFile().getFullPathName().toStdString(), cancelled);
+    auto imported = store.importContent(storage::ContentKind::audio, storage::filePath(temporary.getFile()), cancelled);
     if (const auto* error = std::get_if<storage::StoreError>(&imported)) return *error;
     return ImportedAudio { std::get<std::string>(imported),
         { static_cast<int>(reader->sampleRate), static_cast<int>(reader->numChannels), { reader->lengthInSamples } },

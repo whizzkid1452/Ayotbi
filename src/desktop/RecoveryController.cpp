@@ -1,5 +1,6 @@
 #include "DesktopController.h"
 #include "storage/FileIO.h"
+#include "storage/JuceFilePath.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -72,7 +73,7 @@ void DesktopController::startRecoverySave(bool checkpoint, bool manual)
             if (const auto* error = std::get_if<storage::StoreError>(&prepared)) { result = *error; valid = false; }
             else record.source = std::get<project::ProjectSnapshot>(std::move(prepared));
         }
-        if (valid) result = storage::RecoveryStore(folder.getFullPathName().toStdString()).save(record);
+        if (valid) result = storage::RecoveryStore(storage::filePath(folder)).save(record);
         post(owner, [source, folder, result = std::move(result)](DesktopController& self) mutable {
             self.recoveryWriting_ = false;
             if (self.folder_ != folder || self.snapshot().generation != source.generation) { self.checkpointPending_ = false; self.refreshRecoveries(); return; }
@@ -115,7 +116,7 @@ void DesktopController::refreshRecoveries()
     if (editingLocked() || busy_ || recoveryWriting_ || checkpointPending_) return;
     const auto source = snapshot(); const auto folder = folder_;
     io_.addJob([owner = std::weak_ptr(completion_), source, folder] {
-        auto result = storage::RecoveryStore(folder.getFullPathName().toStdString()).list();
+        auto result = storage::RecoveryStore(storage::filePath(folder)).list();
         post(owner, [source, folder, result = std::move(result)](DesktopController& self) mutable {
             if (self.folder_ != folder || self.snapshot().generation != source.generation) return;
             if (const auto* error = std::get_if<storage::StoreError>(&result)) self.recoveryStatus_ = juce::String::fromUTF8(error->message.c_str());
@@ -138,7 +139,7 @@ void DesktopController::restoreRecovery(std::int64_t sequence)
     if (!canRestoreRecovery()) { changed(juce::String::fromUTF8("현재 작업을 먼저 정지·저장한 뒤 복구 자료를 열어주세요.")); return; }
     busy_ = true; const auto source = snapshot(); const auto folder = folder_;
     io_.addJob([owner = std::weak_ptr(completion_), source, folder, sequence] {
-        auto result = storage::RecoveryStore(folder.getFullPathName().toStdString()).read(sequence);
+        auto result = storage::RecoveryStore(storage::filePath(folder)).read(sequence);
         post(owner, [source, folder, result = std::move(result)](DesktopController& self) mutable {
             if (self.preparingRuntime_) { self.busy_ = false; self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 복구 열기를 취소했습니다.")); return; }
             if (self.folder_ != folder || identity(self.snapshot()) != identity(source)) { self.busy_ = false; return; }
@@ -182,12 +183,12 @@ void DesktopController::exportRecoveryMidi(std::int64_t sequence, const juce::Fi
     if (busy() || inputActive() || recoveryWriting_) return;
     busy_ = true; const auto folder = folder_; const auto source = snapshot();
     io_.addJob([owner = std::weak_ptr(completion_), folder, source, sequence, destination] {
-        storage::StoreResult<storage::RecoveryMidi> result = storage::RecoveryStore(folder.getFullPathName().toStdString()).midi(sequence);
+        storage::StoreResult<storage::RecoveryMidi> result = storage::RecoveryStore(storage::filePath(folder)).midi(sequence);
         if (const auto* midi = std::get_if<storage::RecoveryMidi>(&result)) {
             try {
                 juce::MemoryInputStream stream(midi->bytes.data(), midi->bytes.size(), false); juce::MidiFile parsed;
                 if (!parsed.readFrom(stream) || !parsed.getNumTracks()) throw std::runtime_error("MIDI 원본을 해석하지 못했습니다. 복구 자료는 보존했습니다.");
-                const auto path = std::filesystem::u8path(destination.getFullPathName().toStdString());
+                const auto path = storage::filePath(destination);
                 storage::detail::atomicWrite(path.parent_path(), path, std::string_view(midi->bytes.data(), midi->bytes.size()));
                 const auto written = storage::detail::readText(path, 8 * 1024 * 1024);
                 if (std::string_view(written) != std::string_view(midi->bytes.data(), midi->bytes.size())) throw std::runtime_error("내보낸 MIDI의 바이트 검증에 실패했습니다. 복구 원본은 보존했습니다.");

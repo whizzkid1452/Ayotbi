@@ -5,6 +5,7 @@
 #include "PluginLatency.h"
 #include "project/MidiEdit.h"
 #include "project/TakeEdit.h"
+#include "storage/JuceFilePath.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -81,7 +82,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             external->state.setProperty("ayotbiId", juce::String(pluginId), nullptr);
             external->state.setProperty("ayotbiPluginIdentifier", juce::String(plugin.identifier), nullptr);
             if (plugin.stateHash) {
-                const auto file = juce::File(store.contentPath(storage::ContentKind::pluginState, *plugin.stateHash).string());
+                const auto file = storage::juceFile(store.contentPath(storage::ContentKind::pluginState, *plugin.stateHash));
                 juce::MemoryBlock pluginState;
                 require(file.getSize() <= 64 * 1024 * 1024 && file.loadFileAsData(pluginState), "Cannot read plugin state");
                 processor->setStateInformation(pluginState.getData(), static_cast<int>(pluginState.getSize()));
@@ -105,7 +106,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         require(std::isfinite(start + length + offset) && start + length + offset <= 86400, "Audio range exceeds the supported render duration");
         checkGain(clip.gainDb);
         te::ClipPosition position { { TimePosition::fromSeconds(start), TimePosition::fromSeconds(start + length) }, TimeDuration::fromSeconds(offset) };
-        const auto file = juce::File(store.contentPath(storage::ContentKind::audio, clip.assetHash).string());
+        const auto file = storage::juceFile(store.contentPath(storage::ContentKind::audio, clip.assetHash));
         require(file.existsAsFile(), "Referenced audio asset is missing");
         juce::WavAudioFormat wav;
         auto stream = file.createInputStream();

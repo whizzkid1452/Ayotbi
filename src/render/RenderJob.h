@@ -25,6 +25,7 @@ struct VerifiedRender {
 [[nodiscard]] VerifiedRender verifyPackage(const juce::File&, const std::function<bool()>& cancelled = {});
 [[nodiscard]] project::Project playbackModel(const VerifiedRender&);
 [[nodiscard]] juce::File companionRenderer();
+void writeRenderProgress(const juce::File& folder, double value);
 [[nodiscard]] storage::StoreResult<VerifiedRender> exportProject(const juce::File& projectFolder,
     const std::string& expectedDocumentHash, const engine::PluginRegistry&, const project::RenderSettings&,
     const juce::File& destinationParent, const std::function<bool()>& cancelled, std::atomic<float>& progress);

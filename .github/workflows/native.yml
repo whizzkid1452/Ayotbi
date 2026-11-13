@@ -18,12 +18,15 @@ jobs:
         include:
           - os: macos-15
             preset: macos-debug
+            timeout-minutes: 40
           - os: windows-2022
             preset: windows-debug
+            timeout-minutes: 50
           - os: ubuntu-24.04
             preset: headless-debug
+            timeout-minutes: 25
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.timeout-minutes }}
     steps:
       - uses: actions/checkout@v4
       - name: Enable Windows long paths

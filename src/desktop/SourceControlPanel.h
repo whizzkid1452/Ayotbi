@@ -15,6 +15,7 @@ public:
     void setExpanded(bool);
     [[nodiscard]] int desiredWidth() const { return expanded_ ? 346 : 44; }
     std::function<void()> onToggle;
+    std::function<void(std::unique_ptr<juce::Component>)> onOpenPanel;
 
 private:
     struct GraphLink { int begin, end, colour; };
@@ -30,17 +31,18 @@ private:
     juce::String getNameForRow(int) override;
     void listBoxItemDoubleClicked(int, const juce::MouseEvent&) override;
     void compare(int);
-    void showWindow(std::unique_ptr<juce::DialogWindow>&, std::function<std::unique_ptr<juce::DialogWindow>()>);
+
 
     DesktopController& controller_;
     juce::File loadedFolder_;
     bool expanded_ = false, showChanges_ = true, showGraph_ = true;
     juce::TextButton rail_, refresh_, branch_, commit_, sync_, review_, changes_, graphHeader_;
     juce::Label title_, changeRow_, status_;
+    juce::TextButton compareChanges_ { juce::String::fromUTF8("음악 변경 비교") };
     juce::ListBox graph_;
     std::vector<version::GraphEntry> commits_;
     std::vector<GraphRow> rows_;
-    std::unique_ptr<juce::DialogWindow> versionWindow_, branchWindow_, syncWindow_, reviewWindow_, comparisonWindow_;
+
 };
 
 }

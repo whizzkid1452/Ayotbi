@@ -24,6 +24,7 @@ struct RemoteTransferOptions {
 struct RemoteVersion {
     std::string commit;
     std::filesystem::path folder;
+    std::optional<std::pair<int, int>> incomingOutgoing;
 };
 
 [[nodiscard]] bool validRemoteOrigin(const std::string&);

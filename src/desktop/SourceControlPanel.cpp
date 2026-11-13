@@ -43,14 +43,17 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     branch_.setButtonText(tr("브랜치"));
     commit_.setButtonText(tr("커밋…"));
     sync_.setButtonText(tr("동기화"));
-    review_.setButtonText(tr("제품 PR"));
+    review_.setButtonText(tr("협업 리뷰"));
     changes_.setButtonText(tr("▾  변경 사항"));
     graphHeader_.setButtonText(tr("▾  그래프"));
     title_.setText(tr("소스 제어"), juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(14.0f, juce::Font::bold)));
     changeRow_.setFont(juce::Font(juce::FontOptions(13.0f)));
+    changeRow_.setJustificationType(juce::Justification::centredLeft);
+    changeRow_.setMinimumHorizontalScale(0.9f);
     status_.setFont(juce::Font(juce::FontOptions(12.0f)));
     status_.setColour(juce::Label::textColourId, juce::Colour(0xffa3a3a3));
+    addAndMakeVisible(compareChanges_);
     graph_.setRowHeight(31);
     graph_.setColour(juce::ListBox::backgroundColourId, juce::Colour(sidebarBackground));
     graph_.setTitle(tr("Git 커밋 그래프"));
@@ -62,10 +65,16 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     commit_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff0078d4));
 
     refresh_.onClick = [this] { controller_.refreshVersions(); };
-    branch_.onClick = [this] { showWindow(branchWindow_, [this] { return createBranchWindow(controller_); }); };
-    commit_.onClick = [this] { showWindow(versionWindow_, [this] { return createVersionWindow(controller_); }); };
-    sync_.onClick = [this] { showWindow(syncWindow_, [this] { return createRemoteSyncWindow(controller_); }); };
-    review_.onClick = [this] { showWindow(reviewWindow_, [this] { return createReviewListWindow(controller_); }); };
+    branch_.onClick = [this] { if (onOpenPanel) onOpenPanel(createBranchPanel(controller_)); };
+    commit_.onClick = [this] { if (onOpenPanel) onOpenPanel(createVersionPanel(controller_)); };
+    sync_.onClick = [this] { if (onOpenPanel) onOpenPanel(createRemoteSyncPanel(controller_)); };
+    review_.onClick = [this] { if (onOpenPanel) onOpenPanel(createReviewListPanel(controller_)); };
+    compareChanges_.onClick = [this] {
+        if (!onOpenPanel) return;
+
+        controller_.compareWorkingVersion();
+        onOpenPanel(createVersionReviewPanel(controller_, {}));
+    };
     changes_.onClick = [this] {
         showChanges_ = !showChanges_;
         changes_.setButtonText(tr(showChanges_ ? "▾  변경 사항" : "▸  변경 사항"));
@@ -84,14 +93,6 @@ SourceControlPanel::~SourceControlPanel()
 {
     stopTimer();
     graph_.setModel(nullptr);
-}
-
-void SourceControlPanel::showWindow(std::unique_ptr<juce::DialogWindow>& window,
-    std::function<std::unique_ptr<juce::DialogWindow>()> create)
-{
-    if (!window) window = create();
-    else window->setVisible(true);
-    window->toFront(true);
 }
 
 void SourceControlPanel::toggle()
@@ -141,6 +142,7 @@ void SourceControlPanel::resized()
         component->setVisible(expanded_);
     graph_.setVisible(expanded_ && showGraph_);
     changeRow_.setVisible(expanded_ && showChanges_);
+    compareChanges_.setVisible(expanded_ && showChanges_);
     if (!expanded_) return;
 
     auto pane = getLocalBounds().withTrimmedLeft(44).reduced(10, 9);
@@ -155,7 +157,10 @@ void SourceControlPanel::resized()
     commit_.setBounds(pane.removeFromTop(37).reduced(1, 3));
     pane.removeFromTop(8);
     changes_.setBounds(pane.removeFromTop(29));
-    if (showChanges_) changeRow_.setBounds(pane.removeFromTop(35).reduced(5, 0));
+    if (showChanges_) {
+        changeRow_.setBounds(pane.removeFromTop(48).reduced(5, 0));
+        compareChanges_.setBounds(pane.removeFromTop(29).reduced(1, 2));
+    }
     graphHeader_.setBounds(pane.removeFromTop(29));
     status_.setBounds(pane.removeFromBottom(48));
     graph_.setBounds(pane);
@@ -179,8 +184,13 @@ void SourceControlPanel::timerCallback()
     commit_.setEnabled(ready);
     branch_.setButtonText(initialised ? juce::String(repository->branch) : tr("브랜치"));
     commit_.setButtonText(initialised ? tr("커밋…") : tr("버전 저장소…"));
-    const bool changed = controller_.dirty() || (initialised && controller_.storedDocumentHash() != repository->committedSourceHash);
-    changeRow_.setText(changed ? tr("M   project.json") : tr("변경 사항 없음"), juce::dontSendNotification);
+    const bool unsaved = controller_.dirty();
+    const bool unrecorded = initialised && controller_.storedDocumentHash() != repository->committedSourceHash;
+    const bool changed = unsaved || unrecorded;
+    auto summary = unsaved ? tr("미저장 편집") : tr("미저장 편집 없음");
+    if (initialised) summary += unrecorded ? tr("\n저장본에 미기록 변경 있음") : tr("\n저장본과 HEAD 일치");
+    changeRow_.setText(summary, juce::dontSendNotification);
+    compareChanges_.setEnabled(ready && initialised && repository->head.has_value());
     changeRow_.setColour(juce::Label::textColourId, juce::Colour(changed ? 0xffe2be78 : 0xffaaaaaa));
     status_.setText(controller_.versionStatus(), juce::dontSendNotification);
 
@@ -295,8 +305,25 @@ void SourceControlPanel::compare(int index)
     const auto& commit = commits_[static_cast<std::size_t>(index)];
     if (commit.parents.empty()) return;
 
-    controller_.compareVersions(commit.parents.front(), commit.commit);
-    comparisonWindow_ = createVersionReviewWindow(controller_, {});
+    const auto compareParent = [safe = juce::Component::SafePointer(this), head = commit.commit](const std::string& parent) {
+        if (!safe || !safe->onOpenPanel || safe->controller_.busy()) return;
+
+        safe->controller_.compareVersions(parent, head);
+        safe->onOpenPanel(createVersionReviewPanel(safe->controller_, {}));
+    };
+
+    if (commit.parents.size() == 1) {
+        compareParent(commit.parents.front());
+        return;
+    }
+
+    juce::PopupMenu menu;
+    for (std::size_t index = 0; index < commit.parents.size(); ++index) {
+        const auto parent = commit.parents[index];
+        menu.addItem(tr("부모 ") + juce::String(index + 1) + " · " + juce::String(parent.substr(0, 12)),
+            [compareParent, parent] { compareParent(parent); });
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(graph_));
 }
 
 }

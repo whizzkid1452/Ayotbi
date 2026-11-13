@@ -25,6 +25,27 @@ void DesktopController::commitVersion(version::Author author, std::string messag
     startVersionJob(false, version::CommitRequest { *documentHash_, versionRepository_->branch, std::move(message), versionRepository_->head, std::move(author) });
 }
 
+void DesktopController::saveAndCommitVersion(version::Author author, std::string message)
+{
+    if (!versionRepository_ || !versionRepository_->initialised) return;
+
+    if (!dirty() && documentHash_) {
+        commitVersion(std::move(author), std::move(message));
+        return;
+    }
+
+    const auto branch = versionRepository_->branch;
+    const auto head = versionRepository_->head;
+    save([this, branch, head, author = std::move(author), message = std::move(message)](const storage::SavedProjectSnapshot& saved) {
+        if (dirty() || !saved.matches(snapshot())) {
+            changed(juce::String::fromUTF8("저장 중 편집이 바뀌었습니다. 버전 기록을 다시 실행해주세요."));
+            return;
+        }
+
+        startVersionJob(false, version::CommitRequest { saved.documentHash, branch, message, head, author });
+    });
+}
+
 void DesktopController::startVersionJob(bool initialise, std::optional<version::CommitRequest> commit)
 {
     if (busy() || editingLocked() || inputActive() || recoveryWriting_) return;

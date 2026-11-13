@@ -41,6 +41,40 @@ void DesktopController::clearVersionReview()
     ++versionReviewRevision_;
 }
 
+void DesktopController::compareWorkingVersion()
+{
+    if (busy() || editingLocked() || inputActive() || recoveryWriting_ || !versionRepository_ || !versionRepository_->head) return;
+
+    clearVersionReview();
+    busy_ = true;
+    const auto folder = folder_;
+    const auto source = snapshot();
+    const auto head = *versionRepository_->head;
+    changedVersionReview(tr("현재 편집과 HEAD를 비교합니다…"));
+
+    io_.addJob([target = std::weak_ptr(completion_), folder, source, head, lifetime = cancelled_] {
+        auto result = withRepository(folder, [&](version::GitRepository& repository) {
+            return repository.compareWorkingVersion(head, *source.project, [lifetime] { return lifetime->load(); });
+        });
+        post(target, [folder, source, completed = std::move(result)](DesktopController& self) mutable {
+            self.busy_ = false;
+            if (self.folder_ != folder || self.snapshot().generation != source.generation) return;
+
+            if (self.snapshot().revision != source.revision) {
+                self.changedVersionReview(tr("비교하는 동안 편집이 바뀌었습니다. 변경 비교를 다시 실행해주세요."));
+                return;
+            }
+            if (const auto* error = std::get_if<storage::StoreError>(&completed)) {
+                self.changedVersionReview(tr(error->message.c_str()));
+                return;
+            }
+
+            self.versionComparison_ = std::get<version::VersionComparison>(std::move(completed));
+            self.changedVersionReview(tr("현재 편집 비교 완료 · 속성 변경 ") + juce::String(self.versionComparison_->changes.size()) + tr("개"));
+        });
+    });
+}
+
 void DesktopController::compareVersions(std::string before, std::string after)
 {
     if (busy() || editingLocked() || inputActive() || recoveryWriting_) return;

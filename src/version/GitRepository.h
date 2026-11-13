@@ -111,6 +111,8 @@ public:
         const std::function<bool()>& cancelled = {}, const std::function<void(WorkspaceStage)>& observer = {}) const;
     [[nodiscard]] storage::StoreResult<std::monostate> activateWorkspace(const WorkspaceCandidate&, const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<std::filesystem::path> activeWorkspace() const;
+    [[nodiscard]] storage::StoreResult<VersionComparison> compareWorkingVersion(const std::string& base,
+        const project::Project&, const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<VersionComparison> compareVersions(const std::string& before, const std::string& after,
         const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<MergePreview> previewMerge(const MergeRequest&, const std::function<bool()>& cancelled = {}) const;

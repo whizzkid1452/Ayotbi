@@ -155,6 +155,11 @@ public:
 
 }
 
+std::unique_ptr<juce::Component> createRemoteSyncPanel(DesktopController& controller)
+{
+    return std::make_unique<RemoteSyncPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createRemoteSyncWindow(DesktopController& controller)
 {
     return std::make_unique<RemoteSyncWindow>(controller);

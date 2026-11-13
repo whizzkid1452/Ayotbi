@@ -151,6 +151,11 @@ public:
 
 }
 
+std::unique_ptr<juce::Component> createReviewListPanel(DesktopController& controller)
+{
+    return std::make_unique<ReviewListPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createReviewListWindow(DesktopController& controller)
 {
     return std::make_unique<ReviewListWindow>(controller);

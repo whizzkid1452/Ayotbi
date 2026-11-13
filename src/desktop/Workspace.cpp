@@ -16,6 +16,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 {
     setWantsKeyboardFocus(true);
     addAndMakeVisible(sourceControl_);
+    sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel) { showTool(std::move(panel)); };
     sourceControl_.onToggle = [this] {
         if (sourceControl_.desiredWidth() > 44) showLibrary(false);
         resized();

@@ -32,7 +32,10 @@ void run()
     result = ayotbi::process::run(command); require(result.started && result.stopped && result.cancelled && !result.timedOut, "Cancellation did not stop process");
     command.cancelled = []() -> bool { throw std::runtime_error("callback failure"); };
     result = ayotbi::process::run(command); require(result.controlFailed && !result.started, "Control failure started a process");
-    command.cancelled = {}; command.arguments = { (root / "missing-executable").string() };
+
+    const auto missingExecutable = (root / "missing-executable").u8string();
+    command.cancelled = {};
+    command.arguments = { std::string(missingExecutable.begin(), missingExecutable.end()) };
     result = ayotbi::process::run(command); require(!result.started && !result.startError.empty(), "Missing executable reported success");
     command.arguments = { AYOTBI_PROCESS_FIXTURE, std::string("bad\0argument", 12) }; bool rejected = false;
     try { (void) ayotbi::process::run(command); } catch (const std::invalid_argument&) { rejected = true; }

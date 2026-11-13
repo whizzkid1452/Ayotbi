@@ -152,7 +152,8 @@ process::CommandResult GitRepository::command(const std::vector<std::string>& ar
     auto gitDirectory = repository;
     if (repository == root_ / ".git" && fs::exists(repository)) gitDirectory = readLayout().adminDirectory;
     if (index) request.environment["GIT_INDEX_FILE"] = utf8(*index);
-    request.arguments = { utf8(tools_.git), "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
+    request.arguments = { utf8(tools_.git), "--no-pager", "-c", "core.longpaths=true",
+        "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
         "-c", "commit.gpgsign=false", "-c", "i18n.commitEncoding=UTF-8", "-c", "i18n.logOutputEncoding=UTF-8",
         "-c", "filter.lfs.required=true", "-c", "filter.lfs.process=git-lfs filter-process", "-c", "filter.lfs.clean=git-lfs clean -- %f",
         "-c", "filter.lfs.smudge=git-lfs smudge -- %f", "-c", "core.hooksPath=" + utf8(installLfsHooks ? repository / "hooks" : root_ / ".local/git/no-hooks"),

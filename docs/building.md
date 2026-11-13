@@ -39,6 +39,8 @@ ctest --preset windows-debug
 build\windows-debug\Ayotbi_artefacts\Debug\Ayotbi.exe
 ```
 
+브랜치 작업 폴더와 스냅샷을 포함해 경로가 260자 이상인 프로젝트를 사용하려면 Windows의 [긴 경로 설정](https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation)을 활성화한다. Windows 빌드는 실행 파일에 긴 경로 지원 매니페스트를 포함하며, Native CI에서도 해당 Windows 설정을 활성화한다.
+
 ## 장치와 GUI 의존성 없는 도구 빌드
 
 이 경로는 JUCE·Tracktion을 내려받거나 연결하지 않는다. 프로젝트 코어의 nlohmann/json·PicoSHA2와 복구 저장소의 SQLite를 고정 버전·해시로 가져온다. 별도의 SQLite 개발 패키지는 필요하지 않다. Linux 서버에서도 같은 코어를 검증할 수 있는 빌드 경로다.

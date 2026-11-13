@@ -5,8 +5,8 @@ namespace ayotbi::desktop {
 namespace {
 class MidiInputPanel final : public juce::Component, private juce::Timer, private juce::MidiKeyboardState::Listener {
 public:
-    explicit MidiInputPanel(DesktopController& controller)
-        : controller_(controller), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
+    explicit MidiInputPanel(DesktopController& controller, TrackSelection selection = {})
+        : controller_(controller), selection_(std::move(selection)), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
         setSize(720, 530);
         controller_.prepareKeyboard(); keys_.addListener(this);
@@ -14,7 +14,11 @@ public:
         input_.setTitle(juce::String::fromUTF8("MIDI 입력 장치")); target_.setTitle(juce::String::fromUTF8("MIDI 녹음 트랙"));
         instrument_.setTitle(juce::String::fromUTF8("연결할 악기"));
         for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &export_, &piano_ }) addAndMakeVisible(button);
-        newTrack_.onClick = [this] { controller_.addMidiTrack(); updateTracks(true); };
+        newTrack_.onClick = [this] {
+            const auto before = controller_.snapshot();
+            controller_.addMidiTrack();
+            if (controller_.snapshot().revision != before.revision) updateTracks(true);
+        };
         connect_.onClick = [this] {
             const auto index = instrument_.getSelectedItemIndex();
             if (index >= 0 && index < static_cast<int>(instruments_.size())) controller_.connectInstrument(targetId(), instruments_[static_cast<std::size_t>(index)]);
@@ -41,6 +45,7 @@ public:
         keyboard_.setKeyWidth(24); keyboard_.setOctaveForMiddleC(4);
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
         record_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff9c4053));
+        target_.onChange = [this] { if (selection_.select && !targetId().empty()) selection_.select(targetId()); };
         updateTracks(false); timerCallback(); startTimerHz(5);
     }
     ~MidiInputPanel() override { stopTimer(); releaseKeys(); keys_.removeListener(this); }
@@ -84,8 +89,12 @@ private:
     void updateTracks(bool last)
     {
         const auto source = controller_.snapshot();
-        if (!last && source.generation == generation_ && source.revision == revision_) return;
-        const auto previous = targetId(); target_.clear(juce::dontSendNotification); targets_.clear();
+        const auto shared = selection_.track();
+        if (!last && source.generation == generation_ && source.revision == revision_ && shared == lastTrackSelection_) return;
+        const auto previous = shared != lastTrackSelection_ && !shared.empty() ? shared : targetId();
+        lastTrackSelection_ = shared;
+        target_.clear(juce::dontSendNotification);
+        targets_.clear();
         for (const auto& id : source.project->trackOrder) {
             const auto& track = source.project->tracks.at(id);
             if (track.kind != project::TrackKind::midi) continue;
@@ -93,6 +102,7 @@ private:
             if (id == previous) target_.setSelectedId(static_cast<int>(targets_.size()), juce::dontSendNotification);
         }
         if (last || target_.getSelectedId() == 0) target_.setSelectedId(targets_.empty() ? 0 : (last ? static_cast<int>(targets_.size()) : 1), juce::dontSendNotification);
+        if (last && !targets_.empty() && selection_.select) selection_.select(targets_.back());
         generation_ = source.generation; revision_ = source.revision;
     }
     void timerCallback() override
@@ -131,6 +141,9 @@ private:
         status_.setText(controller_.status(), juce::dontSendNotification);
     }
     DesktopController& controller_;
+    TrackSelection selection_;
+    project::Id lastTrackSelection_;
+
     juce::ComboBox input_, target_, instrument_;
     juce::MidiKeyboardState keys_;
     juce::MidiKeyboardComponent keyboard_;
@@ -150,9 +163,9 @@ private:
 
 }
 
-std::unique_ptr<juce::Component> createMidiInputPanel(DesktopController& controller)
+std::unique_ptr<juce::Component> createMidiInputPanel(DesktopController& controller, TrackSelection selection)
 {
-    return std::make_unique<MidiInputPanel>(controller);
+    return std::make_unique<MidiInputPanel>(controller, std::move(selection));
 }
 
 }

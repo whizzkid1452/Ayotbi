@@ -138,13 +138,15 @@ private:
 };
 class PluginPanel final : public juce::Component, private juce::Timer {
 public:
-    explicit PluginPanel(DesktopController& controller) : controller_(controller)
+    explicit PluginPanel(DesktopController& controller, TrackSelection selection = {})
+        : controller_(controller), selection_(std::move(selection))
     {
         setSize(1000, 650); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&rows_, false);
         for (auto* label : { &maximum_, &driver_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffadc2d5)); }
         for (auto* button : { &scan_, &connect_, &undo_, &redo_, &play_, &save_ }) addAndMakeVisible(button);
         for (auto* combo : { &tracks_, &effects_ }) addAndMakeVisible(combo);
         tracks_.setTitle(text("오디오 효과를 넣을 트랙")); effects_.setTitle(text("검사된 오디오 효과"));
+        tracks_.onChange = [this] { if (selection_.select && !selectedTrack().empty()) selection_.select(selectedTrack()); };
         scan_.onClick = [this] {
             chooser_ = std::make_unique<juce::FileChooser>(text("오디오 효과 VST3 선택"), juce::File {}, "*.vst3");
             chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectDirectories,
@@ -181,8 +183,13 @@ private:
     project::Id selectedTrack() const { const int index = tracks_.getSelectedId() - 1; return index >= 0 && index < static_cast<int>(trackIds_.size()) ? trackIds_[static_cast<std::size_t>(index)] : project::Id {}; }
     void refreshChoices(const project::ProjectSnapshot& source)
     {
-        if (trackIds_ != source.project->trackOrder || generation_ != source.generation || revision_ != source.revision) {
-            const auto previous = selectedTrack(); trackIds_ = source.project->trackOrder; tracks_.clear(juce::dontSendNotification);
+        const auto shared = selection_.track();
+        if (trackIds_ != source.project->trackOrder || generation_ != source.generation || revision_ != source.revision
+            || shared != lastTrackSelection_) {
+            const auto previous = shared != lastTrackSelection_ && !shared.empty() ? shared : selectedTrack();
+            lastTrackSelection_ = shared;
+            trackIds_ = source.project->trackOrder;
+            tracks_.clear(juce::dontSendNotification);
             for (std::size_t index = 0; index < trackIds_.size(); ++index) {
                 tracks_.addItem(juce::String(source.project->tracks.at(trackIds_[index]).name), static_cast<int>(index) + 1);
                 if (trackIds_[index] == previous) tracks_.setSelectedId(static_cast<int>(index) + 1, juce::dontSendNotification);
@@ -225,7 +232,11 @@ private:
         play_.setEnabled(available); play_.setButtonText(controller_.playing() ? text("정지") : text("재생")); save_.setEnabled(available);
         generation_ = source.generation; revision_ = source.revision;
     }
-    DesktopController& controller_; juce::Viewport viewport_; juce::Component rows_;
+    DesktopController& controller_;
+    TrackSelection selection_;
+    project::Id lastTrackSelection_;
+    juce::Viewport viewport_;
+    juce::Component rows_;
     std::vector<std::unique_ptr<PluginRow>> pluginRows_; std::vector<project::Id> pluginIds_, trackIds_; std::vector<std::string> effectIds_;
     project::Id generation_; project::Revision revision_ = 0;
     juce::Label maximum_, driver_, status_; juce::ComboBox tracks_, effects_;
@@ -240,9 +251,9 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
-std::unique_ptr<juce::Component> createPluginLatencyPanel(DesktopController& controller)
+std::unique_ptr<juce::Component> createPluginLatencyPanel(DesktopController& controller, TrackSelection selection)
 {
-    return std::make_unique<PluginPanel>(controller);
+    return std::make_unique<PluginPanel>(controller, std::move(selection));
 }
 
 std::unique_ptr<juce::DialogWindow> createPluginLatencyWindow(DesktopController& controller) { return std::make_unique<PluginWindow>(controller); }

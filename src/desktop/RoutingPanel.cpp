@@ -15,7 +15,8 @@ std::optional<double> parseGain(const std::string& input)
 }
 class RoutingPanel final : public juce::Component, private juce::Timer {
 public:
-    explicit RoutingPanel(DesktopController& controller) : controller_(controller)
+    explicit RoutingPanel(DesktopController& controller, TrackSelection selection = {})
+        : controller_(controller), selection_(std::move(selection))
     {
         setSize(1000, 650);
         for (auto* combo : { &tracks_, &routes_, &destination_ }) addAndMakeVisible(combo);
@@ -28,7 +29,11 @@ public:
         addAndMakeVisible(preFader_); preFader_.setButtonText(korean("트랙 볼륨 전 센드"));
         addAndMakeVisible(graph_); graph_.setMultiLine(true); graph_.setReadOnly(true); graph_.setScrollbarsShown(true); graph_.setTitle(korean("전체 신호 경로"));
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffbdd0e0));
-        tracks_.onChange = [this] { selectTrack(); }; routes_.onChange = [this] { selectRoute(); };
+        tracks_.onChange = [this] {
+            if (selection_.select && !selectedTrack().empty()) selection_.select(selectedTrack());
+            selectTrack();
+        };
+        routes_.onChange = [this] { selectRoute(); };
         addBus_.onClick = [this] {
             controller_.editRouting(project::CreateBus { newId(), newId(), busName_.getText().trim().toStdString() }, controller_.snapshot()); refresh();
         };
@@ -75,7 +80,11 @@ private:
     }
     void refresh()
     {
-        const auto selected = selectedTrack(); observed_ = controller_.snapshot(); trackIds_ = observed_.project->trackOrder;
+        const auto shared = selection_.track();
+        const auto selected = shared != lastTrackSelection_ && !shared.empty() ? shared : selectedTrack();
+        lastTrackSelection_ = shared;
+        observed_ = controller_.snapshot();
+        trackIds_ = observed_.project->trackOrder;
         tracks_.clear(juce::dontSendNotification);
         for (std::size_t index = 0; index < trackIds_.size(); ++index) {
             const auto& track = observed_.project->tracks.at(trackIds_[index]);
@@ -152,9 +161,14 @@ private:
     void timerCallback() override
     {
         const auto current = controller_.snapshot();
-        if (current.generation != observed_.generation || current.revision != observed_.revision) refresh(); else updateAvailability();
+        if (current.generation != observed_.generation || current.revision != observed_.revision
+            || selection_.track() != lastTrackSelection_) refresh();
+        else updateAvailability();
     }
     DesktopController& controller_;
+    TrackSelection selection_;
+    project::Id lastTrackSelection_;
+
     project::ProjectSnapshot observed_;
     std::vector<project::Id> trackIds_, routeIds_;
     std::vector<std::optional<project::Id>> destinations_;
@@ -176,9 +190,9 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
-std::unique_ptr<juce::Component> createRoutingPanel(DesktopController& controller)
+std::unique_ptr<juce::Component> createRoutingPanel(DesktopController& controller, TrackSelection selection)
 {
-    return std::make_unique<RoutingPanel>(controller);
+    return std::make_unique<RoutingPanel>(controller, std::move(selection));
 }
 
 std::unique_ptr<juce::DialogWindow> createRoutingWindow(DesktopController& controller) { return std::make_unique<RoutingWindow>(controller); }

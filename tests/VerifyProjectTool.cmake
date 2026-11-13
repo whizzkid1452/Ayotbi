@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+
 function(run expected)
     execute_process(COMMAND "${PROGRAM}" ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors)
     if(NOT status EQUAL expected)

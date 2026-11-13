@@ -56,6 +56,22 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     status_.setColour(juce::Label::textColourId, juce::Colour(0xffa3a3a3));
     addAndMakeVisible(compareChanges_);
     addAndMakeVisible(github_);
+    addAndMakeVisible(graphReference_);
+    addAndMakeVisible(graphSearch_);
+    addAndMakeVisible(moreCommits_);
+    graphReference_.setTitle(tr("그래프 브랜치 필터"));
+    graphReference_.onChange = [this] {
+        const auto index = graphReference_.getSelectedId() - 2;
+        if (index >= 0 && index < static_cast<int>(references_.size()))
+            controller_.selectVersionGraphReference(references_[static_cast<std::size_t>(index)].name);
+        else if (graphReference_.getSelectedId() == 1)
+            controller_.selectVersionGraphReference({});
+    };
+    graphSearch_.setTitle(tr("불러온 커밋 검색"));
+    graphSearch_.setTextToShowWhenEmpty(tr("메시지·작성자·SHA 검색"), juce::Colour(0xffa3a3a3));
+    graphSearch_.onTextChange = [this] { searchGraph(false); };
+    graphSearch_.onReturnKey = [this] { searchGraph(true); };
+    moreCommits_.onClick = [this] { controller_.loadMoreVersions(); };
     graph_.setRowHeight(31);
     graph_.setColour(juce::ListBox::backgroundColourId, juce::Colour(sidebarBackground));
     graph_.setTitle(tr("Git 커밋 그래프"));
@@ -144,6 +160,9 @@ void SourceControlPanel::resized()
         &changes_, &graphHeader_, &title_, &status_ })
         component->setVisible(expanded_);
     graph_.setVisible(expanded_ && showGraph_);
+    graphReference_.setVisible(expanded_ && showGraph_);
+    graphSearch_.setVisible(expanded_ && showGraph_);
+    moreCommits_.setVisible(expanded_ && showGraph_ && controller_.versionGraph().hasMore);
     changeRow_.setVisible(expanded_ && showChanges_);
     compareChanges_.setVisible(expanded_ && showChanges_);
     github_.setVisible(expanded_);
@@ -169,6 +188,11 @@ void SourceControlPanel::resized()
     }
     graphHeader_.setBounds(pane.removeFromTop(29));
     status_.setBounds(pane.removeFromBottom(48));
+    if (showGraph_) {
+        graphReference_.setBounds(pane.removeFromTop(28).reduced(1, 2));
+        graphSearch_.setBounds(pane.removeFromTop(28).reduced(1, 2));
+        if (moreCommits_.isVisible()) moreCommits_.setBounds(pane.removeFromBottom(30).reduced(1, 2));
+    }
     graph_.setBounds(pane);
 }
 
@@ -200,13 +224,58 @@ void SourceControlPanel::timerCallback()
     changeRow_.setColour(juce::Label::textColourId, juce::Colour(changed ? 0xffe2be78 : 0xffaaaaaa));
     status_.setText(controller_.versionStatus(), juce::dontSendNotification);
 
-    const auto& fresh = controller_.versionGraph();
+    const auto& page = controller_.versionGraph();
+    graphReference_.setEnabled(ready && !page.references.empty());
+    moreCommits_.setEnabled(ready && page.hasMore);
+    if (moreCommits_.isVisible() != (showGraph_ && page.hasMore)) resized();
+
+    if (references_ != page.references || graphReference_.getNumItems() == 0) {
+        references_ = page.references;
+        graphReference_.clear(juce::dontSendNotification);
+        graphReference_.addItem(tr("모든 브랜치"), 1);
+        for (std::size_t index = 0; index < references_.size(); ++index) {
+            const auto name = juce::String::fromUTF8(references_[index].name.c_str());
+            graphReference_.addItem(name.startsWith("refs/heads/") ? name.substring(11) : name.substring(13),
+                static_cast<int>(index) + 2);
+        }
+    }
+    const auto& reference = controller_.versionGraphReference();
+    const auto active = std::find_if(references_.begin(), references_.end(), [&](const auto& entry) { return entry.name == reference; });
+    graphReference_.setSelectedId(active == references_.end() ? 1 : static_cast<int>(active - references_.begin()) + 2,
+        juce::dontSendNotification);
+
+    const auto& fresh = page.entries;
     if (commits_ != fresh) {
+        const int selected = graph_.getSelectedRow();
+        const auto commit = selected >= 0 && selected < getNumRows() ? commits_[static_cast<std::size_t>(selected)].commit : std::string {};
         commits_ = fresh;
         refreshGraph();
         graph_.updateContent();
+        const auto found = std::find_if(commits_.begin(), commits_.end(), [&](const auto& entry) { return entry.commit == commit; });
+        if (found == commits_.end()) graph_.deselectAllRows();
+        else graph_.selectRow(static_cast<int>(found - commits_.begin()));
+        if (!graphSearch_.getText().trim().isEmpty() && found == commits_.end()) searchGraph(false);
         graph_.repaint();
     }
+}
+
+void SourceControlPanel::searchGraph(bool next)
+{
+    const auto query = graphSearch_.getText().trim();
+    const int count = getNumRows();
+    if (query.isEmpty() || count == 0) return;
+
+    const int start = next ? graph_.getSelectedRow() + 1 : 0;
+    for (int offset = 0; offset < count; ++offset) {
+        const int index = (start + offset) % count;
+        const auto& commit = commits_[static_cast<std::size_t>(index)];
+        if (!getNameForRow(index).containsIgnoreCase(query) && !juce::String(commit.commit).containsIgnoreCase(query)) continue;
+
+        graph_.selectRow(index);
+        graph_.scrollToEnsureRowIsOnscreen(index);
+        return;
+    }
+    graph_.deselectAllRows();
 }
 
 void SourceControlPanel::refreshGraph()

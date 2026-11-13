@@ -19,7 +19,7 @@ struct Listing {
     std::optional<version::RepositoryStatus> repository;
     std::vector<version::BranchInfo> branches;
     std::vector<version::HistoryEntry> history;
-    std::vector<version::GraphEntry> graph;
+    version::GraphPage graph;
     std::optional<version::BranchInfo> created;
     std::optional<storage::StoreError> error;
 };
@@ -60,7 +60,8 @@ void DesktopController::startBranchListing(std::optional<std::string> create, st
             if (result.repository) self.versionRepository_ = result.repository;
             self.branches_ = result.branches;
             self.versionHistory_ = result.history;
-            self.versionGraph_ = result.graph;
+            self.versionGraph_ = std::move(result.graph);
+            self.versionGraphReference_.clear();
             if (result.created) self.branchStatus_ = juce::String::fromUTF8("브랜치 생성 완료 · ") + juce::String::fromUTF8(result.created->name.c_str())
                 + juce::String::fromUTF8(" · 열기로 작업 공간을 선택하세요.");
             else if (result.error) self.branchStatus_ = juce::String::fromUTF8(result.error->message.c_str());
@@ -132,7 +133,8 @@ void DesktopController::switchBranch(std::string name)
                         auto transition = std::move(self.branchTransition_); self.stop(); self.session_ = std::move(transition->session); self.store_ = transition->store;
                         self.folder_ = file(transition->candidate.folder); self.documentHash_ = transition->candidate.stored.documentHash;
                         self.saved_ = storage::SavedProjectSnapshot { *self.documentHash_, self.snapshot() }; self.pristine_ = true;
-                        self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionGraph_.clear(); self.branches_.clear();
+                        self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionGraph_ = {}; self.branches_.clear();
+                        self.versionGraphReference_.clear();
                         self.clearVersionReview();
                         self.versionStatus_ = juce::String::fromUTF8("브랜치 작업 공간의 이력을 확인해주세요.");
                         self.recoveryIdentity_.reset(); self.recoveries_ = {}; self.recoveryFailed_ = false;

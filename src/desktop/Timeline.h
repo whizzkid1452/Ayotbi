@@ -3,6 +3,7 @@
 #include "project/TakeEdit.h"
 
 #include "DesktopController.h"
+#include "AutomationCurveView.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <variant>
@@ -24,6 +25,7 @@ public:
     void splitSelected();
     void deleteSelected();
     void selectClip(project::Id);
+    void showAutomationLane(project::Id lane);
     [[nodiscard]] std::optional<DesktopController::ImportPlacement> importPlacement(juce::Point<int>) const;
     [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
@@ -75,7 +77,12 @@ private:
         const project::Project&, float x, project::Ticks snapStep) const;
     void paintPlaybackLoop(juce::Graphics&, const project::Project&) const;
     void previewMove(Gesture&, const juce::MouseEvent&, double delta);
+    int rowTop(std::size_t index) const;
+    [[nodiscard]] std::optional<std::size_t> trackRowAt(int y, std::size_t trackCount) const;
     DesktopController& controller_;
+    AutomationCurveView automationCurve_ { controller_ };
+    project::Id automationLane_;
+    std::optional<std::size_t> automationTrack_;
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 32 };
     std::map<std::string, std::unique_ptr<juce::AudioThumbnail>> thumbnails_;
@@ -92,6 +99,7 @@ private:
     static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 40;
     static constexpr int trackHeight = 116;
+    static constexpr int automationHeight = 124;
 };
 
 }

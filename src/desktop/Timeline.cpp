@@ -35,6 +35,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     std::erase_if(valid, [&](const auto& id) { return !project.audioClips.contains(id) && !project.midiClips.contains(id); });
     if (generation_ != snapshot.generation) {
         valid.clear();
+        automationLane_.clear();
         if (clipboard_ && (clipboard_->source->id != project.id || clipboardFolder_ != controller_.folder()))
             clipboard_.reset();
         for (auto& [hash, thumbnail] : thumbnails_) { (void)hash; thumbnail->removeChangeListener(this); }
@@ -43,6 +44,22 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     }
 
     selectClips(std::move(valid), primary_);
+    automationTrack_.reset();
+    const auto lane = project.automation.find(automationLane_);
+    if (lane != project.automation.end()) {
+        const auto& target = lane->second;
+        for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
+            const auto& track = project.trackOrder[index];
+            const auto& chain = project.tracks.at(track).pluginChain;
+            const bool ownsLane = target.target == project::AutomationTarget::pluginParameter
+                ? std::find(chain.begin(), chain.end(), target.targetId) != chain.end() : track == target.targetId;
+            if (ownsLane) {
+                automationTrack_ = index;
+                break;
+            }
+        }
+    }
+
     refreshTrackMenus(project);
     if (compSource_ != snapshot.project) {
         comp_ = project::compileCompClips(project);
@@ -74,9 +91,47 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         (void)id;
         duration = std::max(duration, std::min(86400.0, project::secondsAtTicks(project, marker.position)) + 4);
     }
+    if (automationTrack_)
+        for (const auto& [id, point] : lane->second.points) {
+            (void)id;
+            duration = std::max(duration, std::min(86400.0, project::secondsAtTicks(project, point.position)) + 4);
+        }
+
     setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * pixelsPerSecond_)),
-        std::max(minimumHeight, rulerHeight + static_cast<int>(project.trackOrder.size()) * trackHeight));
+        std::max(minimumHeight, rowTop(project.trackOrder.size())));
+    automationCurve_.setVisible(automationTrack_.has_value());
+    if (automationTrack_) {
+        automationCurve_.setLane(automationLane_);
+        automationCurve_.setTimelineScale(pixelsPerSecond_);
+        automationCurve_.setBounds(headerWidth, rowTop(*automationTrack_) + trackHeight, getWidth() - headerWidth, automationHeight);
+    }
     repaint();
+}
+
+void Timeline::showAutomationLane(project::Id lane)
+{
+    automationLane_ = std::move(lane);
+    if (!automationCurve_.getParentComponent()) addChildComponent(automationCurve_);
+}
+
+int Timeline::rowTop(std::size_t index) const
+{
+    const auto addedHeight = automationTrack_ && index > *automationTrack_ ? automationHeight : 0;
+    return rulerHeight + static_cast<int>(index) * trackHeight + addedHeight;
+}
+
+std::optional<std::size_t> Timeline::trackRowAt(int y, std::size_t trackCount) const
+{
+    if (y < rulerHeight) return {};
+
+    if (automationTrack_) {
+        const auto automationTop = rowTop(*automationTrack_) + trackHeight;
+        if (y >= automationTop && y < automationTop + automationHeight) return automationTrack_;
+        if (y >= automationTop + automationHeight) y -= automationHeight;
+    }
+
+    const auto row = static_cast<std::size_t>((y - rulerHeight) / trackHeight);
+    return row < trackCount ? std::optional(row) : std::nullopt;
 }
 
 void Timeline::refreshTrackMenus(const project::Project& project)
@@ -95,7 +150,7 @@ void Timeline::refreshTrackMenus(const project::Project& project)
         const auto title = juce::String(project.tracks.at(id).name) + juce::String::fromUTF8(" 트랙 메뉴");
         button->setTitle(title);
         button->setTooltip(title);
-        button->setBounds(headerWidth - 36, rulerHeight + static_cast<int>(index) * trackHeight + 22, 24, 24);
+        button->setBounds(headerWidth - 36, rowTop(index) + 22, 24, 24);
     }
 }
 
@@ -164,7 +219,7 @@ juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const
 
     const auto row = static_cast<int>(std::distance(project.trackOrder.begin(), track));
     return { headerWidth + static_cast<int>(startSeconds * pixelsPerSecond_),
-        rulerHeight + row * trackHeight + 12,
+        rowTop(static_cast<std::size_t>(row)) + 12,
         std::max(2, static_cast<int>(lengthSeconds * pixelsPerSecond_)), trackHeight - 24 };
 }
 
@@ -212,8 +267,8 @@ std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce
     const auto position = tickAtRuler(*source.project, static_cast<float>(point.x), controller_.snapStep());
     if (!position) return {};
 
-    const auto row = static_cast<std::size_t>((point.y - rulerHeight) / trackHeight);
-    const auto track = row < source.project->trackOrder.size() ? source.project->trackOrder[row] : project::Id {};
+    const auto row = trackRowAt(point.y, source.project->trackOrder.size());
+    const auto track = row ? source.project->trackOrder[*row] : project::Id {};
     return DesktopController::ImportPlacement { track, *position };
 }
 
@@ -407,7 +462,7 @@ void Timeline::paint(juce::Graphics& g)
     }
 
     for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
-        const int y = rulerHeight + static_cast<int>(index) * trackHeight;
+        const int y = rowTop(index);
         if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;
         const auto& trackId = project.trackOrder[index];
         const auto& track = project.tracks.at(trackId);
@@ -486,6 +541,14 @@ void Timeline::paint(juce::Graphics& g)
         for (const auto& [id, clip] : project.audioClips) paintAudio(id, clip, false);
         for (const auto& [id, clip] : comp_.audio) paintAudio(id, clip, true);
     }
+    if (automationTrack_) {
+        const auto y = rowTop(*automationTrack_) + trackHeight;
+        g.setColour(juce::Colour(0xff9baabd));
+        g.setFont(juce::FontOptions(12.0f));
+        g.drawText(juce::String::fromUTF8("자동화 레인"), 25, y, headerWidth - 35, automationHeight, juce::Justification::centredLeft);
+        g.setColour(grid);
+        g.drawHorizontalLine(y + automationHeight, 0, static_cast<float>(getWidth()));
+    }
     if (project.trackOrder.empty()) {
         auto area = getLocalBounds().withTrimmedLeft(headerWidth).withTrimmedTop(rulerHeight).reduced(40);
         g.setColour(text); g.setFont(juce::FontOptions(22.0f));
@@ -513,10 +576,10 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
     if (popup && event.x < headerWidth && event.y >= rulerHeight) {
-        const auto row = static_cast<std::size_t>((event.y - rulerHeight) / trackHeight);
-        if (row < project.trackOrder.size()) {
+        const auto row = trackRowAt(event.y, project.trackOrder.size());
+        if (row) {
             const auto screen = event.getScreenPosition();
-            showTrackMenu(project.trackOrder[row], { screen.x, screen.y, 1, 1 });
+            showTrackMenu(project.trackOrder[*row], { screen.x, screen.y, 1, 1 });
             return;
         }
     }
@@ -584,8 +647,8 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
     if (!target) return;
 
     auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTicks(*target, gesture.snapStep).value - anchor.value;
-    const auto row = event.y >= rulerHeight ? (event.y - rulerHeight) / trackHeight : -1;
-    auto vertical = row >= 0 && static_cast<std::size_t>(row) < project.trackOrder.size() ? row - anchorRow : 0;
+    const auto row = trackRowAt(event.y, project.trackOrder.size());
+    auto vertical = row ? static_cast<std::ptrdiff_t>(*row) - anchorRow : 0;
     for (const auto& id : gesture.moving) {
         std::visit([&](const auto& clip) {
             horizontal = std::max(horizontal, -clip.position.value);

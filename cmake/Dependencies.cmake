@@ -18,7 +18,8 @@ string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tra
 function(ayotbi_apply_tracktion_patch source patch)
     get_filename_component(source_parent "${source}" DIRECTORY)
     # Stop git at FetchContent's parent so ignored dependency files are patched.
-    set(patch_command "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${source_parent}" "${GIT_EXECUTABLE}" apply)
+    set(patch_command "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${source_parent}"
+        "${GIT_EXECUTABLE}" -c core.autocrlf=false apply)
     execute_process(COMMAND ${patch_command} --reverse --check "${patch}"
         WORKING_DIRECTORY "${source}" RESULT_VARIABLE patch_applied OUTPUT_QUIET ERROR_QUIET)
     if(NOT patch_applied EQUAL 0)

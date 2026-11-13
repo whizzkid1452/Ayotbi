@@ -6,6 +6,7 @@
 namespace ayotbi::desktop {
 namespace {
 constexpr float left = 62, top = 26, bottom = 26, right = 18;
+constexpr double maximumTimelineSeconds = 86400.0;
 }
 AutomationCurveView::AutomationCurveView(DesktopController& controller) : controller_(controller), source_(controller.snapshot())
 {
@@ -15,6 +16,20 @@ void AutomationCurveView::setLane(project::Id id)
 {
     if (laneId_ != id) { laneId_ = std::move(id); selected_.clear(); gesture_.reset(); }
     synchronize();
+}
+
+void AutomationCurveView::setTimelineScale(double pixelsPerSecond)
+{
+    if (timelineScale_ == pixelsPerSecond) return;
+
+    timelineScale_ = pixelsPerSecond;
+    gesture_.reset();
+    repaint();
+}
+
+float AutomationCurveView::endX() const
+{
+    return static_cast<float>(getWidth()) - (timelineScale_ > 0.0 ? 0.0f : right);
 }
 const project::AutomationLane* AutomationCurveView::lane() const
 {
@@ -40,19 +55,34 @@ long double AutomationCurveView::duration() const
 juce::Point<float> AutomationCurveView::position(const project::AutomationPoint& point) const
 {
     const auto [minimum, maximum] = range();
-    return { left + static_cast<float>(point.position.value / duration()) * (getWidth() - left - right),
+    const auto x = timelineScale_ > 0.0
+        ? static_cast<float>(project::secondsAtTicks(*source_.project, point.position) * timelineScale_)
+        : left + static_cast<float>(point.position.value / duration()) * (endX() - left);
+    return { x,
         top + static_cast<float>((maximum - point.value) / (maximum - minimum)) * (getHeight() - top - bottom) };
 }
 std::optional<project::AutomationPoint> AutomationCurveView::pointAt(juce::Point<float> location) const
 {
     if (!lane()) return {};
-    const long double ratio = juce::jlimit(0.0L, 1.0L, static_cast<long double>((location.x - left) / (getWidth() - left - right)));
-    const int grid = std::max(1, source_.project->ticksPerQuarter / 4);
-    const auto ticks = std::round(ratio * duration() / grid) * grid;
-    if (ticks > std::numeric_limits<std::int64_t>::max()) return {};
+    project::Ticks ticks;
+    if (timelineScale_ > 0.0) {
+        const auto seconds = juce::jlimit(0.0, maximumTimelineSeconds, static_cast<double>(location.x) / timelineScale_);
+        const auto unsnapped = project::ticksAtSeconds(*source_.project, seconds);
+        if (!unsnapped) return {};
+
+        ticks = project::snapTicks(*unsnapped, controller_.snapStep());
+    } else {
+        const auto ratio = juce::jlimit(0.0L, 1.0L, static_cast<long double>((location.x - left) / (endX() - left)));
+        const int grid = std::max(1, source_.project->ticksPerQuarter / 4);
+        const auto rounded = std::round(ratio * duration() / grid) * grid;
+        if (rounded > std::numeric_limits<std::int64_t>::max()) return {};
+
+        ticks = { static_cast<std::int64_t>(rounded) };
+    }
+
     const auto [minimum, maximum] = range();
     const auto value = maximum - juce::jlimit(0.0, 1.0, static_cast<double>((location.y - top) / (getHeight() - top - bottom))) * (maximum - minimum);
-    return project::AutomationPoint { { static_cast<std::int64_t>(ticks) }, std::round(value * 1000) / 1000 };
+    return project::AutomationPoint { ticks, std::round(value * 1000) / 1000 };
 }
 juce::Rectangle<float> AutomationCurveView::pointBounds(const project::Id& id) const
 {
@@ -62,24 +92,35 @@ juce::Rectangle<float> AutomationCurveView::pointBounds(const project::Id& id) c
 }
 void AutomationCurveView::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xff111820)); const auto [minimum, maximum] = range(); g.setFont(juce::FontOptions(11.0f));
+    const bool followsTimeline = timelineScale_ > 0.0;
+    const float startX = followsTimeline ? 0.0f : left;
+    if (!followsTimeline) g.fillAll(juce::Colour(0xff111820));
+    const auto [minimum, maximum] = range();
+    g.setFont(juce::FontOptions(11.0f));
     for (int row = 0; row <= 4; ++row) {
         const float y = top + (getHeight() - top - bottom) * static_cast<float>(row) / 4;
-        g.setColour(juce::Colour(0xff2b3846)); g.drawHorizontalLine(static_cast<int>(y), left, static_cast<float>(getWidth()) - right);
-        g.setColour(juce::Colour(0xff9eb1c4)); g.drawText(juce::String(maximum - (maximum - minimum) * row / 4, 2), 0, static_cast<int>(y) - 8, 54, 16, juce::Justification::centredRight);
+        g.setColour(juce::Colour(0xff2b3846));
+        g.drawHorizontalLine(static_cast<int>(y), startX, endX());
+        if (!followsTimeline) {
+            g.setColour(juce::Colour(0xff9eb1c4));
+            g.drawText(juce::String(maximum - (maximum - minimum) * row / 4, 2),
+                0, static_cast<int>(y) - 8, 54, 16, juce::Justification::centredRight);
+        }
     }
-    for (int column = 0; column <= 8; ++column) {
+    for (int column = 0; !followsTimeline && column <= 8; ++column) {
         const float x = left + (getWidth() - left - right) * static_cast<float>(column) / 8;
         g.setColour(juce::Colour(0xff26313d)); g.drawVerticalLine(static_cast<int>(x), top, static_cast<float>(getHeight()) - bottom);
         g.setColour(juce::Colour(0xff9eb1c4)); g.drawText(juce::String(static_cast<double>(duration() * column / 8 / source_.project->ticksPerQuarter + 1), 1), static_cast<int>(x) - 22, 3, 44, 18, juce::Justification::centred);
     }
     if (!lane() || lane()->points.empty()) {
-        g.setColour(juce::Colour(0xff9eb1c4)); g.drawText(juce::String::fromUTF8("레인을 선택하고 빈 곳을 두 번 클릭해 포인트를 추가하세요."), getLocalBounds(), juce::Justification::centred); return;
+        g.setColour(juce::Colour(0xff9eb1c4));
+        g.drawText(juce::String::fromUTF8("빈 곳을 두 번 클릭해 포인트를 추가하세요."), g.getClipBounds(), juce::Justification::centred);
+        return;
     }
     auto points = lane()->points; if (gesture_) points.at(gesture_->point) = gesture_->preview;
     std::vector<project::AutomationPoint> ordered; for (const auto& [id, point] : points) { (void)id; ordered.push_back(point); }
     std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
-    juce::Path curve; curve.startNewSubPath(left, position(ordered.front()).y); curve.lineTo(position(ordered.front()));
+    juce::Path curve; curve.startNewSubPath(startX, position(ordered.front()).y); curve.lineTo(position(ordered.front()));
     for (std::size_t index = 1; index < ordered.size(); ++index) {
         const auto& a = ordered[index - 1]; const auto& b = ordered[index];
         if (lane()->target != project::AutomationTarget::trackGain) { curve.lineTo(position(b)); continue; }
@@ -93,7 +134,7 @@ void AutomationCurveView::paint(juce::Graphics& g)
             curve.lineTo(start.x + (end.x - start.x) * fraction, y);
         }
     }
-    curve.lineTo(static_cast<float>(getWidth()) - right, position(ordered.back()).y);
+    curve.lineTo(endX(), position(ordered.back()).y);
     g.setColour(juce::Colour(0xff58c7bd)); g.strokePath(curve, juce::PathStrokeType(2));
     for (const auto& [id, point] : points) { (void)point; g.setColour(juce::Colour(id == selected_ ? 0xfff1c979 : 0xff7ce0d4)); g.fillEllipse(pointBounds(id)); }
 }

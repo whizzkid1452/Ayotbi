@@ -5,7 +5,7 @@ namespace {
 struct VersionUpdate {
     std::optional<version::RepositoryStatus> repository;
     std::vector<version::HistoryEntry> history;
-    std::vector<version::GraphEntry> graph;
+    version::GraphPage graph;
     std::optional<version::CommitResult> commit;
     std::optional<storage::StoreError> error;
 };
@@ -18,6 +18,65 @@ template <typename T> T value(storage::StoreResult<T> result)
 
 void DesktopController::refreshVersions() { startVersionJob(false); }
 void DesktopController::initialiseVersions() { startVersionJob(true); }
+
+void DesktopController::selectVersionGraphReference(std::string reference)
+{
+    readVersionGraph(std::move(reference), false);
+}
+
+void DesktopController::loadMoreVersions()
+{
+    if (versionGraph_.hasMore) readVersionGraph(versionGraphReference_, true);
+}
+
+void DesktopController::readVersionGraph(std::string reference, bool append)
+{
+    if (busy() || editingLocked() || inputActive() || !versionRepository_ || !versionRepository_->head) return;
+
+    const auto folder = folder_;
+    const auto generation = snapshot().generation;
+    const auto offset = append ? versionGraph_.entries.size() : 0;
+    const auto expected = append ? versionGraph_.references : std::vector<version::GraphReference> {};
+    busy_ = true;
+    changed(juce::String::fromUTF8("Git 그래프를 읽습니다…"));
+    io_.addJob([target = std::weak_ptr(completion_), folder, generation, offset, expected, reference = std::move(reference)] {
+        const auto root = folder.getFullPathName().toStdString();
+        auto result = [&]() -> storage::StoreResult<version::GraphPage> {
+            try {
+                version::GitRepository repository(std::filesystem::path(std::u8string(root.begin(), root.end())));
+                return repository.graphHistory(80, offset, reference, expected);
+            } catch (const std::exception& error) {
+                return storage::StoreError { "git_graph", error.what(), {} };
+            }
+        }();
+        post(target, [folder, generation, offset, reference, result = std::move(result)](DesktopController& self) {
+            self.busy_ = false;
+            if (self.folder_ != folder || self.snapshot().generation != generation) return;
+
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                if (error->code == "git_graph_changed") self.versionGraph_.hasMore = false;
+                self.versionStatus_ = juce::String::fromUTF8(error->message.c_str());
+                self.changed(self.versionStatus_);
+                return;
+            }
+
+            auto& page = std::get<version::GraphPage>(result);
+            if (offset) {
+                auto& graph = self.versionGraph_;
+                graph.entries.insert(graph.entries.end(), page.entries.begin(), page.entries.end());
+                graph.hasMore = page.hasMore;
+            } else {
+                self.versionGraph_ = std::move(page);
+                self.versionGraphReference_ = reference;
+            }
+
+            self.versionStatus_ = juce::String::fromUTF8("그래프 · 커밋 ") + juce::String(self.versionGraph_.entries.size())
+                + juce::String::fromUTF8("개");
+            self.changed(self.versionStatus_);
+        });
+    });
+}
+
 void DesktopController::commitVersion(version::Author author, std::string message)
 {
     if (!versionRepository_ || !versionRepository_->initialised) { changed(juce::String::fromUTF8("먼저 버전 저장소를 초기화해주세요.")); return; }
@@ -76,7 +135,8 @@ void DesktopController::startVersionJob(bool initialise, std::optional<version::
             if (result.repository) self.versionRepository_ = result.repository;
             else if (result.error) self.versionRepository_.reset();
             self.versionHistory_ = result.history;
-            self.versionGraph_ = result.graph;
+            self.versionGraph_ = std::move(result.graph);
+            self.versionGraphReference_.clear();
             if (result.commit) {
                 self.versionStatus_ = juce::String::fromUTF8("저장 버전 기록 완료 · ") + juce::String(result.commit->commit.substr(0, 12));
                 if (!result.commit->notice.empty()) self.versionStatus_ += "\n" + juce::String::fromUTF8(result.commit->notice.c_str());

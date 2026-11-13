@@ -41,7 +41,7 @@ public:
             auto loaded = store_->load();
             if (const auto* error = std::get_if<storage::StoreError>(&loaded)) throw std::runtime_error(error->message);
             const auto saved = std::get<storage::StoredProject>(std::move(loaded));
-            require(saved.documentHash == job.at("documentHash"), "렌더 준비 중 저장 파일이 변경되었습니다.");
+            require(saved.documentHash == job.at("documentHash").get<std::string>(), "렌더 준비 중 저장 파일이 변경되었습니다.");
             sourceDocumentHash_ = saved.documentHash;
             source_ = saved.project;
             sourceHash_ = textHash(canonicalProject(source_));
@@ -49,7 +49,7 @@ public:
                 (void) id;
                 require(plugin.stateHash.has_value(), "플러그인 전체 상태가 없는 저장본입니다. 프로젝트를 다시 저장해주세요.");
             }
-            require(sourceHash_ == job.at("sourceHash"), "렌더 원본 해시가 다릅니다.");
+            require(sourceHash_ == job.at("sourceHash").get<std::string>(), "렌더 원본 해시가 다릅니다.");
             const auto planned = project::planRender(source_, readSettings(job.at("settings")));
             require(std::holds_alternative<project::RenderPlan>(planned), "렌더 범위·설정이 유효하지 않습니다."); plan_ = std::get<project::RenderPlan>(planned);
             require(job.at("plugins").is_array() && job.at("plugins").size() <= 4096, "플러그인 목록이 유효하지 않습니다.");

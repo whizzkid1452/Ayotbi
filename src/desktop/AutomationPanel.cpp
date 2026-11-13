@@ -15,7 +15,8 @@ std::optional<double> number(const juce::TextEditor& field)
 project::Id newId() { return juce::Uuid().toString().toStdString(); }
 class AutomationPanel final : public juce::Component, private juce::Timer {
 public:
-    explicit AutomationPanel(DesktopController& controller) : controller_(controller), curve_(controller)
+    explicit AutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane = {})
+        : controller_(controller), curve_(controller), showLane_(std::move(showLane))
     {
         setSize(1000, 680); addAndMakeVisible(curve_);
         for (auto* combo : { &targets_, &lanes_, &points_ }) addAndMakeVisible(combo);
@@ -131,7 +132,8 @@ private:
     {
         const auto address = target(); int selected = 0;
         if (address) for (std::size_t index = 0; index < laneIds_.size(); ++index) if (project::automationAddress(observed_.project->automation.at(laneIds_[index])) == *address) selected = static_cast<int>(index) + 1;
-        lanes_.setSelectedId(selected, juce::dontSendNotification); curve_.setLane(laneId()); configureRecordValue(); refreshInspector(); updateAvailability();
+        lanes_.setSelectedId(selected, juce::dontSendNotification);
+        updateCurve();
     }
     void selectLane()
     {
@@ -140,7 +142,16 @@ private:
             const auto address = project::automationAddress(found->second); const auto targetIndex = std::find(addresses_.begin(), addresses_.end(), address);
             if (targetIndex != addresses_.end()) targets_.setSelectedId(static_cast<int>(targetIndex - addresses_.begin()) + 1, juce::dontSendNotification);
         }
-        curve_.setLane(laneId()); configureRecordValue(); refreshInspector(); updateAvailability();
+        updateCurve();
+    }
+    void updateCurve()
+    {
+        const auto id = laneId();
+        curve_.setLane(id);
+        if (showLane_) showLane_(id);
+        configureRecordValue();
+        refreshInspector();
+        updateAvailability();
     }
     void refreshInspector()
     {
@@ -198,6 +209,7 @@ private:
     DesktopController& controller_;
     project::ProjectSnapshot observed_;
     AutomationCurveView curve_;
+    std::function<void(project::Id)> showLane_;
     juce::ComboBox targets_, lanes_, points_;
     std::vector<project::AutomationAddress> addresses_;
     std::vector<juce::String> targetNames_;
@@ -218,9 +230,9 @@ private:
     DesktopController& controller_;
 };
 }
-std::unique_ptr<juce::Component> createAutomationPanel(DesktopController& controller)
+std::unique_ptr<juce::Component> createAutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane)
 {
-    return std::make_unique<AutomationPanel>(controller);
+    return std::make_unique<AutomationPanel>(controller, std::move(showLane));
 }
 
 std::unique_ptr<juce::DialogWindow> createAutomationWindow(DesktopController& controller) { return std::make_unique<AutomationWindow>(controller); }

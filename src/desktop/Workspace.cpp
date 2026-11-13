@@ -25,6 +25,18 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(libraryPane_);
     libraryPane_.addAndMakeVisible(libraryTitle_);
     libraryPane_.addAndMakeVisible(import_);
+    libraryPane_.addAndMakeVisible(soundFolder_);
+    libraryPane_.addAndMakeVisible(soundSearch_);
+    libraryPane_.addAndMakeVisible(chooseSoundFolder_);
+    libraryPane_.addAndMakeVisible(soundList_);
+    soundList_.setRowHeight(28);
+    soundSearch_.setTitle(juce::String::fromUTF8("소리 이름 검색"));
+    soundSearch_.setTextToShowWhenEmpty(juce::String::fromUTF8("파일 이름 검색"), juce::Colour(0xffa9b7ca));
+    soundSearch_.onTextChange = [this] { refreshSounds(); };
+    chooseSoundFolder_.onClick = [this] { chooseSoundFolder(); };
+    soundFolder_.setText(juce::String::fromUTF8("오디오 폴더 선택"), juce::dontSendNotification);
+    soundFiles_.addChangeListener(this);
+    soundScan_.startThread();
     libraryTitle_.setText(juce::String::fromUTF8("소리 탐색"), juce::dontSendNotification);
     libraryTitle_.setFont(juce::FontOptions(15.0f, juce::Font::bold));
     library_.onClick = [this] { showLibrary(!libraryVisible_); };
@@ -114,6 +126,18 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     tempo_.onReturnKey = [this] { applyTempo(); };
     tempo_.onEscapeKey = [this] { refreshTempo(); timeline_.grabKeyboardFocus(); };
     tempo_.onFocusLost = [this] { refreshTempo(); };
+    addAndMakeVisible(meter_);
+    meter_.setTitle(juce::String::fromUTF8("박자"));
+    meter_.addItemList({ "3/4", "4/4", "6/8" }, 1);
+    meter_.onChange = [this] {
+        const auto source = controller_.snapshot();
+        const auto choice = meter_.getText();
+        auto plan = project::planMeterEdit(*source.project, choice.upToFirstOccurrenceOf("/", false, false).getIntValue(),
+            choice.fromLastOccurrenceOf("/", false, false).getIntValue());
+        if (auto* change = std::get_if<project::Apply>(&plan)) controller_.execute(std::move(*change));
+
+        refresh();
+    };
     addAndMakeVisible(grid_);
     addAndMakeVisible(loop_);
     loop_.setTooltip(juce::String::fromUTF8("타임라인 눈금에서 Shift+드래그로 반복 구간을 지정합니다."));
@@ -154,6 +178,10 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 Workspace::~Workspace()
 {
     stopTimer();
+    soundFiles_.removeChangeListener(this);
+    soundFiles_.clear();
+    soundScan_.stopThread(1000);
+    soundList_.setModel(nullptr);
     tempo_.onFocusLost = {};
     controller_.onChange = {};
     toolViewport_.setViewedComponent(nullptr, false);
@@ -220,6 +248,9 @@ void Workspace::refresh()
     timeline_.setEnabled(!editingLocked);
     tempo_.setEnabled(available && !editingLocked);
     grid_.setEnabled(!editingLocked);
+    meter_.setEnabled(available && !editingLocked);
+    const auto& meter = controller_.snapshot().project->timeSignatures.front();
+    meter_.setText(juce::String(meter.numerator) + "/" + juce::String(meter.denominator), juce::dontSendNotification);
     if (!tempo_.hasKeyboardFocus(true)) refreshTempo();
     grid_.refresh();
     const auto loop = controller_.playbackLoop();
@@ -292,7 +323,11 @@ void Workspace::resized()
     const auto libraryArea = bounds.removeFromLeft(libraryVisible_ ? 190 : 0);
     libraryPane_.setBounds(libraryArea);
     libraryTitle_.setBounds(12, 10, 166, 30);
-    import_.setBounds(12, 48, 166, 32);
+    import_.setBounds(12, 44, 166, 32);
+    chooseSoundFolder_.setBounds(12, 82, 166, 30);
+    soundFolder_.setBounds(10, 118, 170, 22);
+    soundSearch_.setBounds(12, 146, 166, 29);
+    soundList_.setBounds(8, 184, 174, std::max(0, libraryArea.getHeight() - 194));
 
     auto header = bounds.removeFromTop(88).reduced(12, 4);
     auto title = header.removeFromTop(32);
@@ -321,7 +356,7 @@ void Workspace::resized()
     };
 
     row(projectActions, { { &open_, 62 }, { &save_, 60 }, { &undo_, 74 }, { &redo_, 74 } });
-    row(header, { { &play_, 78 }, { &stop_, 88 }, { &tempo_, 64 }, { &grid_, 116 },
+    row(header, { { &play_, 78 }, { &stop_, 88 }, { &tempo_, 64 }, { &meter_, 60 }, { &grid_, 116 },
         { &loop_, 94 }, { &punch_, 94 }, { &metronome_, 136 }, { &countIn_, 124 }, { &zoom_, 100 } });
 
     status_.setBounds(bounds.removeFromBottom(28).reduced(10, 0));
@@ -476,6 +511,92 @@ void Workspace::applyFades()
         { static_cast<std::int64_t>(std::llround(fadeOut_.getText().getDoubleValue() / 1000 * rate)) } }, snapshot);
 }
 
+void Workspace::chooseSoundFolder()
+{
+    chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("소리 탐색 폴더"), soundFiles_.getDirectory());
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+            const auto directory = chooser.getResult();
+            if (!safe || !directory.isDirectory()) return;
+
+            safe->soundFolder_.setText(directory.getFileName(), juce::dontSendNotification);
+            safe->soundFolder_.setTooltip(directory.getFullPathName());
+            safe->soundFiles_.setDirectory(directory, false, true);
+            safe->refreshSounds();
+        });
+}
+
+void Workspace::refreshSounds()
+{
+    const auto search = soundSearch_.getText().trim();
+    std::vector<juce::File> matches;
+    const auto count = soundFiles_.getNumFiles();
+    for (int index = 0; index < count; ++index) {
+        const auto file = soundFiles_.getFile(index);
+        if (file != juce::File {} && file.getFileName().containsIgnoreCase(search))
+            matches.push_back(file);
+    }
+
+    if (matches == soundResults_) return;
+
+    soundResults_ = std::move(matches);
+    soundList_.deselectAllRows();
+    soundList_.updateContent();
+    soundList_.repaint();
+}
+
+void Workspace::changeListenerCallback(juce::ChangeBroadcaster*)
+{
+    refreshSounds();
+}
+
+int Workspace::getNumRows()
+{
+    return static_cast<int>(soundResults_.size());
+}
+
+juce::String Workspace::getNameForRow(int row)
+{
+    if (row < 0 || row >= getNumRows()) return {};
+
+    return soundResults_[static_cast<std::size_t>(row)].getFileName();
+}
+
+void Workspace::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
+{
+    if (selected) g.fillAll(juce::Colour(0xff29453f));
+
+    g.setColour(juce::Colour(0xffdce3ed));
+    g.setFont(juce::FontOptions(13.0f));
+    g.drawFittedText(getNameForRow(row), 6, 0, std::max(0, width - 12), height, juce::Justification::centredLeft, 1);
+}
+
+void Workspace::listBoxItemDoubleClicked(int row, const juce::MouseEvent&)
+{
+    insertSound(row);
+}
+
+void Workspace::returnKeyPressed(int row)
+{
+    insertSound(row);
+}
+
+void Workspace::insertSound(int row)
+{
+    if (row < 0 || row >= getNumRows()) return;
+
+    const auto source = controller_.snapshot();
+    const auto position = project::ticksAtSeconds(*source.project, std::max(0.0, controller_.positionSeconds()));
+    if (!position) return;
+
+    project::Id target;
+    if (const auto clip = source.project->audioClips.find(timeline_.selectedClip()); clip != source.project->audioClips.end())
+        target = clip->second.trackId;
+
+    controller_.importFile(soundResults_[static_cast<std::size_t>(row)],
+        DesktopController::ImportPlacement { target, project::snapTicks(*position, controller_.snapStep()) });
+}
+
 void Workspace::chooseAudio()
 {
     chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("오디오 파일 가져오기"), juce::File {}, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
@@ -517,9 +638,14 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
     return false;
 }
 
-void Workspace::filesDropped(const juce::StringArray& files, int, int)
+void Workspace::filesDropped(const juce::StringArray& files, int x, int y)
 {
-    if (files.size() == 1) controller_.importFile(juce::File(files[0]));
+    if (files.size() == 1) {
+        const auto point = juce::Point<int> { x, y };
+        const auto placement = viewport_.getBounds().contains(point)
+            ? timeline_.importPlacement(timeline_.getLocalPoint(this, point)) : std::nullopt;
+        controller_.importFile(juce::File(files[0]), placement);
+    }
     else juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, juce::String::fromUTF8("오디오 가져오기"), juce::String::fromUTF8("파일을 하나씩 가져와주세요."));
 }
 

@@ -52,8 +52,8 @@ void DesktopController::togglePlaybackLoop()
 
     const auto current = playbackLoop();
     if (!current) {
-        const auto resolution = snapshot().project->ticksPerQuarter;
-        setPlaybackLoop({}, { static_cast<std::int64_t>(resolution) * 16 });
+        const auto bar = project::gridStep(*snapshot().project, project::GridDivision::bar);
+        if (bar) setPlaybackLoop({}, { bar->value * 4 });
         return;
     }
 

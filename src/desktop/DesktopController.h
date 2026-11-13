@@ -100,7 +100,11 @@ public:
     [[nodiscard]] const juce::String& status() const { return status_; }
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
-    void importFile(const juce::File&);
+    struct ImportPlacement {
+        project::Id track;
+        project::Ticks position;
+    };
+    void importFile(const juce::File&, std::optional<ImportPlacement> = {});
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
@@ -232,8 +236,8 @@ private:
     struct Completion { DesktopController* owner; };
     static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
     void changed(juce::String status);
-    void addImported(const std::vector<ImportedAudio>&);
-    void startAudioImport(const juce::File&, bool recover);
+    void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
+    void startAudioImport(const juce::File&, bool recover, std::optional<ImportPlacement> = {});
     void startPermittedInput(const engine::AudioDeviceConfiguration&, const project::Id&, bool record, bool monitor);
     void finishInput(engine::AudioRecordingResult);
     juce::String closeInputDevice();

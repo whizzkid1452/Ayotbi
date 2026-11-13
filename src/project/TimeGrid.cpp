@@ -5,6 +5,24 @@
 
 namespace ayotbi::project {
 
+bool supportedMeter(int numerator, int denominator)
+{
+    return (denominator == 4 && (numerator == 3 || numerator == 4))
+        || (denominator == 8 && numerator == 6);
+}
+
+std::variant<Apply, ValidationIssues> planMeterEdit(const Project& project, int numerator, int denominator)
+{
+    if (!supportedMeter(numerator, denominator) || project.timeSignatures.size() != 1
+        || project.timeSignatures.front().position.value != 0)
+        return ValidationIssues { { "timeSignatures", "unsupported_meter", "Select a constant 3/4, 4/4 or 6/8 meter" } };
+
+    auto signatures = project.timeSignatures;
+    signatures.front().numerator = numerator;
+    signatures.front().denominator = denominator;
+    return Apply { { SetTimeMap { project.tempoMap, std::move(signatures) } } };
+}
+
 std::optional<Ticks> gridStep(const Project& project, GridDivision division)
 {
     const auto resolution = static_cast<std::int64_t>(project.ticksPerQuarter);
@@ -13,7 +31,17 @@ std::optional<Ticks> gridStep(const Project& project, GridDivision division)
     int divisor = 1;
     switch (division) {
         case GridDivision::off: return Ticks {};
-        case GridDivision::bar: return Ticks { resolution * 4 };
+        case GridDivision::bar: {
+            if (project.timeSignatures.empty()) return {};
+            const auto& meter = project.timeSignatures.front();
+            if (meter.numerator <= 0 || meter.denominator <= 0) return {};
+
+            const auto quarterTicks = resolution * 4;
+            const auto barTicks = quarterTicks * meter.numerator;
+            if (barTicks % meter.denominator != 0) return {};
+
+            return Ticks { barTicks / meter.denominator };
+        }
         case GridDivision::quarter: break;
         case GridDivision::eighth: divisor = 2; break;
         case GridDivision::sixteenth: divisor = 4; break;

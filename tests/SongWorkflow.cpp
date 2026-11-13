@@ -95,7 +95,7 @@ public:
     }
 
 private:
-    enum class Phase { audio, midi, instrument, save, reopen, render, finalReopen };
+    enum class Phase { audio, midi, instrument, saveAndRender, finalReopen };
 
     void arrangeAudio()
     {
@@ -146,8 +146,8 @@ private:
         require(std::abs(settings_.endSeconds - 1.75) < 0.000001, "Song arrangement length differs");
         controller_->exportWav(settings_, output_);
         require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
-        controller_->save();
-        phase_ = Phase::save;
+        controller_->saveAndExportWav(settings_, output_);
+        phase_ = Phase::saveAndRender;
     }
 
     void verifyWavs(const juce::File& folder, int frames)
@@ -183,23 +183,12 @@ private:
             case Phase::instrument:
                 saveSong();
                 break;
-            case Phase::save:
+            case Phase::saveAndRender: {
                 require(!controller_->dirty() && controller_->storedDocumentHash().has_value(),
                     "Song save failed: " + controller_->status().toStdString());
                 saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
                 require(saved_.project.plugins.size() == 1 && saved_.project.plugins.begin()->second.stateHash.has_value(),
                     "Save did not include the instrument state");
-                controller_->open(song_);
-                phase_ = Phase::reopen;
-                break;
-            case Phase::reopen:
-                require(!controller_->dirty() && !controller_->canUndo() && *controller_->snapshot().project == saved_.project,
-                    "Reopen lost the arrangement or retained stale Undo");
-                controller_->exportWav(settings_, output_);
-                require(controller_->rendering(), "Saved project could not start rendering: " + controller_->status().toStdString());
-                phase_ = Phase::render;
-                break;
-            case Phase::render: {
                 const auto folder = controller_->lastRenderFolder();
                 require(folder.isDirectory(), "Song render failed: " + controller_->renderStatus().toStdString());
                 const auto verified = render::verifyPackage(folder);
@@ -214,7 +203,8 @@ private:
                 break;
             }
             case Phase::finalReopen:
-                require(*controller_->snapshot().project == saved_.project && !controller_->dirty(), "Original song changed after exporting");
+                require(*controller_->snapshot().project == saved_.project && !controller_->dirty() && !controller_->canUndo(),
+                    "Reopen lost the arrangement or retained stale Undo");
                 stopTimer();
                 completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix, stems and reopen");
                 break;

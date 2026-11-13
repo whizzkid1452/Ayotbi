@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "engine/PluginParameter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,6 +106,50 @@ bool DesktopController::replacePlugin(const project::Id& trackId, const project:
     plugin.identifier = identity;
     return applyPluginChainEdit(trackId, id, project::ReplacePluginInChain {
         juce::Uuid().toString().toStdString(), std::move(plugin) }, expected);
+}
+
+std::vector<std::pair<std::string, juce::String>> DesktopController::pluginParameters(const project::Id& id) const
+{
+    std::vector<std::pair<std::string, juce::String>> parameters;
+    auto* native = findNativePlugin(runtime().edit(), id);
+    auto* instance = native ? native->getAudioPluginInstance() : nullptr;
+    if (!instance) return parameters;
+
+    for (int index = 0; index < instance->getParameters().size(); ++index) {
+        if (auto* parameter = instance->getHostedParameter(index))
+            parameters.emplace_back(parameter->getParameterID().toStdString(), parameter->getName(100));
+    }
+
+    return parameters;
+}
+
+std::optional<float> DesktopController::pluginParameterValue(const project::Id& id, const std::string& key) const
+{
+    auto* native = findNativePlugin(runtime().edit(), id);
+    auto* instance = native ? native->getAudioPluginInstance() : nullptr;
+    if (!instance) return {};
+
+    if (const auto* parameter = engine::findPluginParameter(*instance, key)) return parameter->getValue();
+
+    return {};
+}
+
+void DesktopController::setPluginParameter(const project::Id& id, const std::string& key, float value,
+    const project::ProjectSnapshot& expected)
+{
+    const auto current = snapshot();
+    if (editingLocked() || busy() || inputActive() || current.generation != expected.generation
+        || current.revision != expected.revision || !pluginParameterValue(id, key)) {
+        changed(juce::String::fromUTF8("프로젝트나 플러그인이 변경되었습니다. 파라미터를 다시 선택해주세요."));
+        return;
+    }
+
+    if (!std::isfinite(value) || value < 0 || value > 1) {
+        changed(juce::String::fromUTF8("파라미터는 0부터 1 사이의 값을 입력해주세요."));
+        return;
+    }
+
+    queuePluginParameter(runtime().edit(), id, key, value, {});
 }
 
 bool DesktopController::openPluginEditor(const project::Id& id, const project::ProjectSnapshot& expected)

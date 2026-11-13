@@ -55,6 +55,7 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     status_.setFont(juce::Font(juce::FontOptions(12.0f)));
     status_.setColour(juce::Label::textColourId, juce::Colour(0xffa3a3a3));
     addAndMakeVisible(compareChanges_);
+    addAndMakeVisible(github_);
     graph_.setRowHeight(31);
     graph_.setColour(juce::ListBox::backgroundColourId, juce::Colour(sidebarBackground));
     graph_.setTitle(tr("Git 커밋 그래프"));
@@ -69,18 +70,8 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     branch_.onClick = [this] { if (onOpenPanel) onOpenPanel(createBranchPanel(controller_)); };
     commit_.onClick = [this] { if (onOpenPanel) onOpenPanel(createVersionPanel(controller_)); };
     sync_.onClick = [this] { if (onOpenPanel) onOpenPanel(createRemoteSyncPanel(controller_)); };
-    review_.onClick = [this] {
-        juce::PopupMenu menu;
-        menu.addItem(1, tr("Ayotbi 리뷰"));
-        menu.addItem(2, tr("GitHub PR"));
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(review_),
-            [safe = juce::Component::SafePointer(this)](int selected) {
-                if (!safe || !safe->onOpenPanel) return;
-
-                if (selected == 1) safe->onOpenPanel(createReviewListPanel(safe->controller_));
-                if (selected == 2) safe->onOpenPanel(createGitHubReviewsPanel(safe->controller_));
-            });
-    };
+    review_.onClick = [this] { if (onOpenPanel) onOpenPanel(createReviewListPanel(controller_)); };
+    github_.onClick = [this] { if (onOpenPanel) onOpenPanel(createGitHubReviewsPanel(controller_)); };
     compareChanges_.onClick = [this] {
         if (!onOpenPanel) return;
 
@@ -155,6 +146,7 @@ void SourceControlPanel::resized()
     graph_.setVisible(expanded_ && showGraph_);
     changeRow_.setVisible(expanded_ && showChanges_);
     compareChanges_.setVisible(expanded_ && showChanges_);
+    github_.setVisible(expanded_);
     if (!expanded_) return;
 
     auto pane = getLocalBounds().withTrimmedLeft(44).reduced(10, 9);
@@ -166,7 +158,9 @@ void SourceControlPanel::resized()
     branch_.setBounds(toolbar.removeFromLeft(third).reduced(1, 3));
     sync_.setBounds(toolbar.removeFromLeft(third).reduced(1, 3));
     review_.setBounds(toolbar.reduced(1, 3));
-    commit_.setBounds(pane.removeFromTop(37).reduced(1, 3));
+    auto actions = pane.removeFromTop(37);
+    github_.setBounds(actions.removeFromRight(104).reduced(1, 3));
+    commit_.setBounds(actions.reduced(1, 3));
     pane.removeFromTop(8);
     changes_.setBounds(pane.removeFromTop(29));
     if (showChanges_) {

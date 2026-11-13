@@ -25,7 +25,7 @@ private:
     void timerCallback() override;
     void refresh();
     void chooseAudio();
-    void chooseProject();
+
     void refreshClipInspector();
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr);
     void closeTool();
@@ -39,6 +39,10 @@ private:
     void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
     void returnKeyPressed(int row) override;
     void insertSound(int row);
+    void previewSound();
+    void chooseOpenProject();
+    void showProjectMenu();
+    void openProject(const juce::File&);
     void applyFades();
     void applyClipGain();
     void applyCrossfade();
@@ -54,6 +58,11 @@ private:
     juce::TextButton library_ { juce::String::fromUTF8("소리") };
     juce::Component libraryPane_;
     juce::Label libraryTitle_, soundFolder_;
+    juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };
+    juce::TextButton favourite_ { juce::String::fromUTF8("즐겨찾기") };
+    juce::TextButton favouritesOnly_ { juce::String::fromUTF8("즐겨찾기만") };
+    juce::ApplicationProperties preferences_;
+    juce::StringArray favourites_, recentProjects_;
     juce::TextEditor soundSearch_;
     juce::TextButton chooseSoundFolder_ { juce::String::fromUTF8("폴더 열기") };
     juce::TimeSliceThread soundScan_ { "Sound library" };
@@ -63,6 +72,7 @@ private:
     std::vector<juce::File> soundResults_;
     bool libraryVisible_ = true;
     project::Id toolGeneration_;
+    juce::File previousFolder_;
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     juce::Slider zoom_;
@@ -90,6 +100,9 @@ private:
 
     juce::TextButton render_ { juce::String::fromUTF8("WAV 내보내기·청취") };
     juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
+    juce::TextButton plugins_ { juce::String::fromUTF8("장치") };
+    juce::TextButton automation_ { juce::String::fromUTF8("자동화") };
+    juce::TextButton routing_ { juce::String::fromUTF8("라우팅") };
     juce::TextButton piano_ { juce::String::fromUTF8("피아노롤") };
     juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") }, mixer_ { juce::String::fromUTF8("믹서") };
 };

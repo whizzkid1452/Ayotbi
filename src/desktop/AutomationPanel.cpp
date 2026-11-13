@@ -218,5 +218,10 @@ private:
     DesktopController& controller_;
 };
 }
+std::unique_ptr<juce::Component> createAutomationPanel(DesktopController& controller)
+{
+    return std::make_unique<AutomationPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createAutomationWindow(DesktopController& controller) { return std::make_unique<AutomationWindow>(controller); }
 }

@@ -58,7 +58,16 @@ class Application final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "Ayotbi"; }
     const juce::String getApplicationVersion() override { return juce::String(build::version.data()); }
-    bool moreThanOneInstanceAllowed() override { return true; }
+    bool moreThanOneInstanceAllowed() override
+    {
+        const auto args = getCommandLineParameters().trim();
+        return args.startsWith("--smoke-test") || args.contains("-workflow-test");
+    }
+
+    void anotherInstanceStarted(const juce::String&) override
+    {
+        if (mainWindow) mainWindow->toFront(true);
+    }
 
     void initialise(const juce::String& commandLine) override
     {

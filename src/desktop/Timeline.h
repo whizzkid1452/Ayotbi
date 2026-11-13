@@ -55,7 +55,7 @@ private:
     [[nodiscard]] const Clip& clipForPaint(const project::Id&, const Clip&) const;
 
     using TimelineClip = std::variant<project::AudioClip, project::MidiClip>;
-    enum class DragMode { move, trimLeft, trimRight };
+    enum class DragMode { move, trimLeft, trimRight, fadeIn, fadeOut };
     struct Gesture {
         project::ProjectSnapshot source;
         project::Id clipId;

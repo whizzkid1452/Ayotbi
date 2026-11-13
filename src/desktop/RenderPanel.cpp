@@ -36,13 +36,16 @@ public:
         }
         stems_.setSelectedId(1);
         rate_.setTitle(tr("출력 샘플레이트")); depth_.setTitle(tr("출력 비트 깊이")); channels_.setTitle(tr("출력 채널")); block_.setTitle(tr("렌더 블록 크기")); stems_.setTitle(tr("트랙별 파일 선택"));
-        for (auto* button : { &save_, &export_, &cancel_, &listen_, &play_, &stop_, &chooseParent_, &choosePackage_ }) addAndMakeVisible(button);
+        for (auto* button : { &save_, &export_, &cancel_, &listen_, &preview_, &play_, &stop_, &chooseParent_, &choosePackage_ }) addAndMakeVisible(button);
         save_.onClick = [this] { controller_.save(); };
         export_.onClick = [this] { startExport(); };
         cancel_.onClick = [this] { controller_.cancelRender(); };
         listen_.onClick = [this] {
             if (juce::File::isAbsolutePath(package_.getText())) controller_.openRenderedProject(juce::File(package_.getText()));
             else status_.setText(tr("청취할 렌더 폴더의 절대 경로를 입력해주세요."), juce::dontSendNotification);
+        };
+        preview_.onClick = [this] {
+            if (juce::File::isAbsolutePath(package_.getText())) controller_.previewRender(juce::File(package_.getText()));
         };
         play_.onClick = [this] { controller_.playPause(); }; stop_.onClick = [this] { controller_.stop(); controller_.seek(0); };
         chooseParent_.onClick = [this] { choose(false); }; choosePackage_.onClick = [this] { choose(true); };
@@ -62,6 +65,7 @@ public:
         notice_.setBounds(20, 320, 780, 90);
         packageLabel_.setBounds(20, 424, 150, 28); package_.setBounds(180, 424, 490, 30); choosePackage_.setBounds(684, 424, 104, 30);
         listen_.setBounds(24, 470, 210, 32); play_.setBounds(248, 470, 106, 32); stop_.setBounds(368, 470, 106, 32);
+        preview_.setBounds(486, 470, 222, 32);
         status_.setBounds(20, 520, 780, 80);
     }
 private:
@@ -106,6 +110,7 @@ private:
         export_.setButtonText(controller_.dirty() ? tr("저장 후 WAV 내보내기") : tr("WAV 내보내기"));
         save_.setEnabled(!controller_.busy() && !locked && !controller_.inputActive());
         export_.setEnabled(!controller_.busy() && !locked && !controller_.inputActive()); cancel_.setEnabled(active);
+        preview_.setEnabled(!controller_.busy() && !controller_.inputActive() && !controller_.playing());
         listen_.setEnabled(!controller_.busy() && !controller_.inputActive()); play_.setEnabled(!active); stop_.setEnabled(!active);
         for (auto* field : { &begin_, &end_, &timeout_, &parent_ }) field->setEnabled(!active);
         for (auto* box : { &rate_, &depth_, &channels_, &block_, &stems_ }) box->setEnabled(!active);
@@ -120,7 +125,7 @@ private:
     juce::TextEditor begin_, end_, timeout_, parent_, package_;
     juce::ComboBox rate_, depth_, channels_, block_, stems_;
     juce::TextButton save_ { tr("프로젝트 저장") }, export_ { tr("WAV 내보내기") }, cancel_ { tr("렌더 취소") },
-        listen_ { tr("렌더 청취로 열기") }, play_ { tr("재생·정지") }, stop_ { tr("처음으로") }, chooseParent_ { tr("폴더 선택") }, choosePackage_ { tr("폴더 선택") };
+        listen_ { tr("렌더 청취로 열기") }, preview_ { tr("현재 곡에서 출력 듣기") }, play_ { tr("재생·정지") }, stop_ { tr("처음으로") }, chooseParent_ { tr("폴더 선택") }, choosePackage_ { tr("폴더 선택") };
     std::vector<project::Id> trackOptions_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::File shownOutput_;

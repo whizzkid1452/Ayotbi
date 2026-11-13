@@ -106,6 +106,15 @@ public:
         filters_.setSelectedId(1, juce::dontSendNotification);
         filters_.onChange = [this] { refresh(false); };
         refresh_.onClick = [this] { refresh(false); };
+        repo_.onReturnKey = [this] { refresh(false); };
+        repo_.onTextChange = [this] {
+            if (repo_.getText().trim().toStdString() == listedRepo_) return;
+
+            rows_.clear();
+            reviews_.clear(juce::dontSendNotification);
+            more_.setEnabled(false);
+            showSelection();
+        };
         more_.onClick = [this] { refresh(true); };
         more_.setEnabled(false);
         reviews_.setTitle(tr("GitHub PR 선택"));
@@ -218,10 +227,10 @@ private:
                 status = tr(error.what());
             }
 
-            juce::MessageManager::callAsync([safe, cancel, rows = std::move(rows), status, selectedNumber]() mutable {
+            juce::MessageManager::callAsync([safe, cancel, loadedRows = std::move(rows), status, selectedNumber]() mutable {
                 if (!safe || cancel->load()) return;
 
-                safe->rows_ = std::move(rows);
+                safe->rows_ = std::move(loadedRows);
                 safe->reviews_.clear(juce::dontSendNotification);
                 int selectedId = safe->rows_.empty() ? 0 : 1;
                 for (std::size_t index = 0; index < safe->rows_.size(); ++index) {

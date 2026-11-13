@@ -15,6 +15,14 @@ public:
         addAndMakeVisible(branchLabel_);
         addAndMakeVisible(origin_);
         addAndMakeVisible(project_);
+        addAndMakeVisible(provider_);
+        provider_.setTitle(tr("원격 서비스"));
+        provider_.addItemList({ "Ayotbi", "GitHub" }, 1);
+        provider_.setSelectedId(1, juce::dontSendNotification);
+        provider_.onChange = [this] {
+            project_.clear();
+            refreshProvider();
+        };
         addAndMakeVisible(branch_);
         addAndMakeVisible(notice_);
         addAndMakeVisible(status_);
@@ -25,12 +33,11 @@ public:
         origin_.setTextToShowWhenEmpty("https://collaboration.example", juce::Colours::grey);
         origin_.setText(juce::SystemStats::getEnvironmentVariable("AYOTBI_COLLABORATION_ORIGIN", {}), false);
         project_.setTitle(tr("서버 프로젝트 식별자"));
-        project_.setInputRestrictions(36, "0123456789abcdef-");
+        project_.setInputRestrictions(140);
         branch_.setTitle(tr("원격 브랜치"));
         branch_.setText("main", false);
         branch_.setInputRestrictions(160);
-        notice_.setText(tr("협업 계정에서 로그인한 뒤 서버와 프로젝트 식별자를 입력하세요.\n"
-            "밀어넣기는 마지막 커밋을 보내고, 내려받기는 새 폴더에 작업 공간을 만듭니다."), juce::dontSendNotification);
+        refreshProvider();
 
         load_.onClick = [this] { controller_.loadRemoteConnection(); };
         save_.onClick = [this] { controller_.startRemoteTransfer(RemoteOperation::save, link()); };
@@ -54,7 +61,9 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced(20);
-        notice_.setBounds(area.removeFromTop(52));
+        auto heading = area.removeFromTop(52);
+        provider_.setBounds(heading.removeFromLeft(120).withHeight(30));
+        notice_.setBounds(heading.withTrimmedLeft(10));
         for (const auto& [label, field] : { std::pair { &originLabel_, &origin_ }, std::pair { &projectLabel_, &project_ },
             std::pair { &branchLabel_, &branch_ } }) {
             auto row = area.removeFromTop(32);
@@ -79,9 +88,24 @@ public:
     }
 
 private:
+    void refreshProvider()
+    {
+        const bool github = provider_.getSelectedId() == 2;
+        projectLabel_.setText(github ? tr("GitHub 저장소") : tr("프로젝트 ID"), juce::dontSendNotification);
+        project_.setTextToShowWhenEmpty(github ? "owner/repository" : "", juce::Colours::grey);
+        if (github) origin_.setText("https://github.com", false);
+        else if (origin_.getText() == "https://github.com") origin_.clear();
+
+        notice_.setText(github ? tr("GitHub CLI에서 gh auth login으로 계정을 연결하세요.")
+            : tr("Ayotbi 협업 계정에서 로그인한 뒤 연결 정보를 입력하세요."), juce::dontSendNotification);
+    }
+
     version::RemoteLink link() const
     {
-        return { origin_.getText().trim().toStdString(), project_.getText().trim().toStdString(), branch_.getText().trim().toStdString() };
+        const bool github = provider_.getSelectedId() == 2;
+        const auto project = project_.getText().trim().toStdString();
+        return { github ? "https://github.com" : origin_.getText().trim().toStdString(),
+            github ? std::string {} : project, branch_.getText().trim().toStdString(), github ? project : std::string {} };
     }
 
     void chooseDestination()
@@ -91,7 +115,7 @@ private:
         chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
             [safe = juce::Component::SafePointer(this), access](const juce::FileChooser& chooser) {
                 if (safe == nullptr || !chooser.getResult().isDirectory()) return;
-                const auto name = "Ayotbi-" + juce::String(access.projectId).substring(0, 8) + "-" + juce::Uuid().toString().substring(0, 8);
+                const auto name = "Ayotbi-" + juce::String(access.githubRepository.empty() ? access.projectId : access.githubRepository).fromLastOccurrenceOf("/", false, false).substring(0, 24) + "-" + juce::Uuid().toString().substring(0, 8);
                 safe->controller_.startRemoteTransfer(RemoteOperation::pull, access, chooser.getResult().getChildFile(name));
             });
     }
@@ -110,8 +134,10 @@ private:
         if (revision_ != current) {
             revision_ = current;
             if (const auto& link = controller_.remoteLink()) {
+                provider_.setSelectedId(link->githubRepository.empty() ? 1 : 2, juce::dontSendNotification);
+                refreshProvider();
                 origin_.setText(juce::String(link->origin), false);
-                project_.setText(juce::String(link->projectId), false);
+                project_.setText(juce::String(link->githubRepository.empty() ? link->projectId : link->githubRepository), false);
                 branch_.setText(juce::String(link->branch), false);
             }
         }
@@ -124,11 +150,16 @@ private:
         pull_.setEnabled(ready);
         open_.setEnabled(ready && controller_.hasPulledProject());
         cancel_.setEnabled(controller_.remoteTransferring());
-        for (auto* field : { &origin_, &project_, &branch_ }) field->setEnabled(!controller_.remoteTransferring());
+        const bool transferring = controller_.remoteTransferring();
+        provider_.setEnabled(!transferring);
+        origin_.setEnabled(!transferring && provider_.getSelectedId() != 2);
+        project_.setEnabled(!transferring);
+        branch_.setEnabled(!transferring);
         status_.setText(controller_.remoteStatus(), juce::dontSendNotification);
     }
 
     DesktopController& controller_;
+    juce::ComboBox provider_;
     std::uint64_t revision_ = 0;
     juce::File formFolder_;
     juce::Label notice_, originLabel_ { {}, tr("협업 서버") }, projectLabel_ { {}, tr("프로젝트 식별자") },

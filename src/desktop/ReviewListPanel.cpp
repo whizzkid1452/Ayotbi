@@ -82,7 +82,7 @@ private:
                 const auto text = folder.getFullPathName().toStdString();
                 const auto result = version::readRemoteLink(std::filesystem::path(std::u8string(text.begin(), text.end())));
                 if (const auto* saved = std::get_if<std::optional<version::RemoteLink>>(&result)) link = *saved;
-                if (link) reviews = collaboration::readReviewSummaries(juce::String(link->origin), juce::String(link->projectId));
+                if (link && link->githubRepository.empty()) reviews = collaboration::readReviewSummaries(juce::String(link->origin), juce::String(link->projectId));
                 else error = tr("원격 동기화 창에서 먼저 프로젝트 연결을 저장해주세요.");
             } catch (const collaboration::AccountError& failure) {
                 error = std::string_view(failure.what()) == "no_session" || std::string_view(failure.what()) == "session_rejected"

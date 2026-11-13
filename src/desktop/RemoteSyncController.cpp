@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "GitHubReviews.h"
 
 #include "../collaboration/NativeAccount.h"
 
@@ -80,7 +81,10 @@ void DesktopController::startRemoteTransfer(RemoteOperation operation, version::
                     error = *failure;
             } else {
                 if (!version::validRemoteOrigin(settings.origin)) throw collaboration::AccountError("invalid_origin");
-                const version::RemoteAccess access { settings, collaboration::readCredential(juce::String(settings.origin)).toStdString() };
+                const auto cancelled = [lifetime, cancellation] { return lifetime->load() || cancellation->load(); };
+                const auto token = settings.githubRepository.empty()
+                    ? collaboration::readCredential(juce::String(settings.origin)).toStdString() : githubCredential(cancelled);
+                const version::RemoteAccess access { settings, token };
                 const version::RemoteTransferOptions options {
                     [lifetime, cancellation] { return lifetime->load() || cancellation->load(); },
                     [target, cancellation](version::RemoteStage stage) {
@@ -105,7 +109,8 @@ void DesktopController::startRemoteTransfer(RemoteOperation operation, version::
                 ? storage::StoreError { "remote_settings", "HTTPS 협업 서버 주소를 확인해주세요.", {} }
                 : storage::StoreError { "remote_auth", "협업 계정과 운영체제 자격 증명 저장소를 확인해주세요.", {} };
         } catch (const std::exception&) {
-            error = storage::StoreError { "remote_operation", "원격 작업을 준비하지 못했습니다.", {} };
+            error = storage::StoreError { "remote_operation", settings.githubRepository.empty()
+                ? "원격 작업을 준비하지 못했습니다." : "GitHub CLI 설치와 gh auth login 상태를 확인해주세요.", {} };
         }
 
         post(target, [operation, folder, settings, result, error](DesktopController& self) {

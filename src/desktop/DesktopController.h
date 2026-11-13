@@ -103,7 +103,9 @@ public:
     void importFile(const juce::File&);
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
-    void save();
+    using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
+    void save(SaveCompletion = {});
+    void saveAndExportWav(project::RenderSettings, juce::File destinationParent);
     void createDemo();
     void playPause();
     void stop();

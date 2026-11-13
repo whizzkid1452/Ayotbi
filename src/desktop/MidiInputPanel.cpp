@@ -148,17 +148,11 @@ private:
     std::unique_ptr<juce::DialogWindow> pianoWindow_;
 };
 
-class MidiInputWindow final : public juce::DialogWindow {
-public:
-    explicit MidiInputWindow(DesktopController& controller)
-        : DialogWindow(juce::String::fromUTF8("미디 입력과 악기 녹음"), juce::Colour(0xff1c232c), true)
-    {
-        setUsingNativeTitleBar(true); setContentOwned(new MidiInputPanel(controller), true);
-        centreWithSize(getWidth(), getHeight()); setVisible(true);
-    }
-    void closeButtonPressed() override { setVisible(false); }
-};
 }
 
-std::unique_ptr<juce::DialogWindow> createMidiInputWindow(DesktopController& controller) { return std::make_unique<MidiInputWindow>(controller); }
+std::unique_ptr<juce::Component> createMidiInputPanel(DesktopController& controller)
+{
+    return std::make_unique<MidiInputPanel>(controller);
+}
+
 }

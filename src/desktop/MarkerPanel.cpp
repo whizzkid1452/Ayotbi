@@ -196,25 +196,11 @@ private:
         go_ { tr("이동") }, previous_ { tr("이전 마커") }, next_ { tr("다음 마커") };
 };
 
-class MarkerWindow final : public juce::DialogWindow {
-public:
-    explicit MarkerWindow(DesktopController& controller)
-        : DialogWindow(tr("타임라인 마커"), juce::Colour(0xff1c232c), true)
-    {
-        setUsingNativeTitleBar(true);
-        setContentOwned(new MarkerPanel(controller), true);
-        centreWithSize(getWidth(), getHeight());
-        setVisible(true);
-    }
-
-    void closeButtonPressed() override { setVisible(false); }
-};
-
 }
 
-std::unique_ptr<juce::DialogWindow> createMarkerWindow(DesktopController& controller)
+std::unique_ptr<juce::Component> createMarkerPanel(DesktopController& controller)
 {
-    return std::make_unique<MarkerWindow>(controller);
+    return std::make_unique<MarkerPanel>(controller);
 }
 
 }

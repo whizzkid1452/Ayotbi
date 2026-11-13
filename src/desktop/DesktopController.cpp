@@ -338,7 +338,7 @@ void DesktopController::createDemo()
     });
 }
 
-void DesktopController::save()
+void DesktopController::save(SaveCompletion onSaved)
 {
     if (!applyPluginParameterEdits()) return;
 
@@ -357,15 +357,16 @@ void DesktopController::save()
     const auto dispatch = snapshot();
     const auto expected = documentHash_;
     io_.addJob([target = std::weak_ptr(completion_), store, dispatch, expected,
-        capture = std::get<storage::CapturedProjectSnapshot>(std::move(captured))] {
+        capture = std::get<storage::CapturedProjectSnapshot>(std::move(captured)), onSaved = std::move(onSaved)] {
         auto written = storage::saveProjectSnapshot(capture, dispatch, *store, expected);
-        post(target, [result = std::move(written), generation = dispatch.generation](DesktopController& self) {
+        post(target, [result = std::move(written), generation = dispatch.generation, onSaved](DesktopController& self) {
             self.busy_ = false;
             if (self.snapshot().generation != generation) { self.changed(juce::String::fromUTF8("이전 프로젝트 저장 완료")); return; }
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.changed(error->message); return; }
             self.saved_ = std::get<storage::SavedProjectSnapshot>(result);
             self.documentHash_ = self.saved_->documentHash;
             self.changed(self.dirty() ? juce::String::fromUTF8("이전 편집까지 저장됨 · 추가 변경 있음") : juce::String::fromUTF8("프로젝트 저장 완료"));
+            if (onSaved) onSaved(*self.saved_);
         });
     });
 }

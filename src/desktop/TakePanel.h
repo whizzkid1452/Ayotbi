@@ -4,6 +4,6 @@
 
 namespace ayotbi::desktop {
 
-[[nodiscard]] std::unique_ptr<juce::DialogWindow> createTakeWindow(DesktopController&, Timeline&);
+[[nodiscard]] std::unique_ptr<juce::Component> createTakePanel(DesktopController&, Timeline&);
 
 }

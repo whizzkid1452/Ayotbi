@@ -96,7 +96,13 @@ void SourceControlPanel::showWindow(std::unique_ptr<juce::DialogWindow>& window,
 
 void SourceControlPanel::toggle()
 {
-    expanded_ = !expanded_;
+    setExpanded(!expanded_);
+}
+
+void SourceControlPanel::setExpanded(bool expanded)
+{
+    if (expanded_ == expanded) return;
+    expanded_ = expanded;
     if (onToggle) onToggle();
     resized();
     repaint();
@@ -157,6 +163,8 @@ void SourceControlPanel::resized()
 
 void SourceControlPanel::timerCallback()
 {
+    if (!expanded_ || !isShowing()) return;
+
     const bool ready = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
     const auto folder = controller_.folder();
     if (ready && loadedFolder_ != folder && folder.getChildFile("project.json").existsAsFile()) {

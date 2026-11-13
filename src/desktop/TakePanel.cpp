@@ -203,25 +203,11 @@ private:
         replace_ { tr("이 구간에 적용") }, loop_ { tr("루프 구간 입력") }, dissolve_ { tr("그룹 풀기") };
 };
 
-class TakeWindow final : public juce::DialogWindow {
-public:
-    TakeWindow(DesktopController& controller, Timeline& timeline)
-        : DialogWindow(tr("테이크 컴핑"), juce::Colour(0xff1c232c), true)
-    {
-        setUsingNativeTitleBar(true);
-        setContentOwned(new TakePanel(controller, timeline), true);
-        centreWithSize(getWidth(), getHeight());
-        setVisible(true);
-    }
-
-    void closeButtonPressed() override { setVisible(false); }
-};
-
 }
 
-std::unique_ptr<juce::DialogWindow> createTakeWindow(DesktopController& controller, Timeline& timeline)
+std::unique_ptr<juce::Component> createTakePanel(DesktopController& controller, Timeline& timeline)
 {
-    return std::make_unique<TakeWindow>(controller, timeline);
+    return std::make_unique<TakePanel>(controller, timeline);
 }
 
 }

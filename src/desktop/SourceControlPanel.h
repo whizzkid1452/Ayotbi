@@ -12,6 +12,7 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     void toggle();
+    void setExpanded(bool);
     [[nodiscard]] int desiredWidth() const { return expanded_ ? 346 : 44; }
     std::function<void()> onToggle;
 
@@ -33,7 +34,7 @@ private:
 
     DesktopController& controller_;
     juce::File loadedFolder_;
-    bool expanded_ = true, showChanges_ = true, showGraph_ = true;
+    bool expanded_ = false, showChanges_ = true, showGraph_ = true;
     juce::TextButton rail_, refresh_, branch_, commit_, sync_, review_, changes_, graphHeader_;
     juce::Label title_, changeRow_, status_;
     juce::ListBox graph_;

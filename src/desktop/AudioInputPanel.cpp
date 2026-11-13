@@ -139,18 +139,11 @@ private:
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 
-class InputWindow final : public juce::DialogWindow {
-public:
-    explicit InputWindow(DesktopController& controller)
-        : DialogWindow(juce::String::fromUTF8("오디오 입력과 녹음"), juce::Colour(0xff1c232c), true)
-    {
-        setUsingNativeTitleBar(true); setContentOwned(new AudioInputPanel(controller), true);
-        centreWithSize(getWidth(), getHeight()); setVisible(true);
-    }
-    void closeButtonPressed() override { setVisible(false); }
-};
 }
 
-std::unique_ptr<juce::DialogWindow> createAudioInputWindow(DesktopController& controller) { return std::make_unique<InputWindow>(controller); }
+std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController& controller)
+{
+    return std::make_unique<AudioInputPanel>(controller);
+}
 
 }

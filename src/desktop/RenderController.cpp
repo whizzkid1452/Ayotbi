@@ -3,6 +3,24 @@
 
 namespace ayotbi::desktop {
 
+void DesktopController::saveAndExportWav(project::RenderSettings settings, juce::File parent)
+{
+    if (!dirty() && documentHash_) {
+        exportWav(settings, parent);
+        return;
+    }
+
+    save([this, settings = std::move(settings), parent = std::move(parent)](const storage::SavedProjectSnapshot& saved) {
+        if (!saved.matches(snapshot()) || dirty()) {
+            renderStatus_ = juce::String::fromUTF8("저장 중 새 편집이 생겼습니다. 내보내기를 다시 실행해주세요.");
+            changed(renderStatus_);
+            return;
+        }
+
+        exportWav(settings, parent);
+    });
+}
+
 void DesktopController::exportWav(const project::RenderSettings& settings, const juce::File& parent)
 {
     if (busy() || inputActive() || recoveryWriting_ || editingLocked()) return;

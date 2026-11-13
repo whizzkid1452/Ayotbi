@@ -125,7 +125,9 @@ CommandResult run(const Command& command)
 #ifdef _WIN32
     SECURITY_ATTRIBUTES security { sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
     Handle outputRead, outputWrite, errorRead, errorWrite;
-    if (!CreatePipe(&outputRead.value, &outputWrite.value, &security, 0) || !CreatePipe(&errorRead.value, &errorWrite.value, &security, 0)
+    constexpr DWORD pipeBufferBytes = 64 * 1024;
+    if (!CreatePipe(&outputRead.value, &outputWrite.value, &security, pipeBufferBytes)
+        || !CreatePipe(&errorRead.value, &errorWrite.value, &security, pipeBufferBytes)
         || !SetHandleInformation(outputRead.value, HANDLE_FLAG_INHERIT, 0) || !SetHandleInformation(errorRead.value, HANDLE_FLAG_INHERIT, 0))
     { result.startError = "Cannot create process pipes"; return result; }
     const auto* inputPath = command.inputFile ? command.inputFile->c_str() : L"NUL";
@@ -167,14 +169,16 @@ CommandResult run(const Command& command)
     }
     CloseHandle(outputWrite.value); outputWrite.value = nullptr; CloseHandle(errorWrite.value); errorWrite.value = nullptr;
     const auto drain = [&](HANDLE pipe, std::string& target) {
-        std::array<char, 65536> bytes; DWORD available = 0, count = 0;
+        std::array<char, pipeBufferBytes> bytes; DWORD available = 0, count = 0;
         if (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && available
             && ReadFile(pipe, bytes.data(), std::min<DWORD>(available, static_cast<DWORD>(bytes.size())), &count, nullptr))
             append(command, result, target, bytes.data(), count);
+        return count > 0;
     };
     for (;;) {
-        drain(outputRead.value, result.output); drain(errorRead.value, result.error);
-        const auto waited = WaitForSingleObject(processHandle.value, 10);
+        const auto readOutput = drain(outputRead.value, result.output);
+        const auto readError = drain(errorRead.value, result.error);
+        const auto waited = WaitForSingleObject(processHandle.value, readOutput || readError ? 0 : 10);
         if (waited == WAIT_FAILED) result.controlFailed = true;
         if (waited == WAIT_OBJECT_0) {
             for (;;) {

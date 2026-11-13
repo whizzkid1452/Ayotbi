@@ -56,7 +56,9 @@ private:
                 require(controller_->versionHistory().front().parents == std::vector<std::string> { initial_ }, "Linked commit parent wrong");
                 featureHead_ = controller_->versionHistory().front().commit; controller_->switchBranch("main"); ++stage_; break;
             case 8: {
-                require(controller_->folder() == folder_ && controller_->snapshot().project->masterGainDb == -3 && !controller_->canUndo(), "Main WIP not restored");
+                require(std::filesystem::equivalent(path(controller_->folder()), path(folder_))
+                    && controller_->snapshot().project->masterGainDb == -3 && !controller_->canUndo(),
+                    "Main WIP not restored: " + controller_->branchStatus().toStdString());
                 require(success(storage::ProjectStore(path(featureFolder_)).load()).project.masterGainDb == -6
                     && success(version::GitRepository(path(featureFolder_)).status()).head == featureHead_, "Feature state was overwritten on return");
                 version::GitRepository repository(path(folder_)); success(repository.createBranch({ "unsupported", "main", initial_ }));
@@ -72,7 +74,7 @@ private:
                 bookmark_ = storage::detail::readText(path(folder_) / ".local/active-workspace.json");
                 controller_->switchBranch("unsupported"); ++stage_; break;
             case 10:
-                require(controller_->folder() == folder_ && controller_->snapshot().project == before_.project
+                require(std::filesystem::equivalent(path(controller_->folder()), path(folder_)) && controller_->snapshot().project == before_.project
                     && controller_->snapshot().generation == before_.generation && controller_->snapshot().revision == before_.revision
                     && controller_->canUndo() && storage::detail::readText(path(folder_) / ".local/active-workspace.json") == bookmark_,
                     "Failed engine candidate changed active model, Undo or bookmark");

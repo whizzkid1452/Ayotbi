@@ -34,26 +34,29 @@ AutomationEditResult planAutomationEdit(const Project& project, const Automation
             if (found == candidate.automation.end()) return failure("missing_automation", "편집할 오토메이션 레인이 없습니다.");
             auto& lane = found->second;
             if constexpr (std::is_same_v<Operation, EraseAutomationLane>) {
-                candidate.automation.erase(found); apply.commands.push_back(Erase<AutomationLane> { operation.laneId }); return apply;
-            } else if constexpr (std::is_same_v<Operation, PutAutomationPoint>) {
-                if (lane.points.contains(operation.pointId) != (operation.mode == PutMode::replace)) return failure("point_identity", "수정할 포인트가 없거나 새 ID가 중복됩니다.");
-                lane.points.insert_or_assign(operation.pointId, operation.point);
-            } else if constexpr (std::is_same_v<Operation, EraseAutomationPoints>) {
-                if (operation.pointIds.empty()) return failure("missing_points", "삭제할 포인트를 선택해주세요.");
-                std::set<Id> selected;
-                for (const auto& id : operation.pointIds) {
-                    if (!lane.points.contains(id) || !selected.insert(id).second) return failure("missing_points", "선택한 포인트가 없거나 중복됩니다.");
-                    lane.points.erase(id);
-                }
+                candidate.automation.erase(found);
+                apply.commands.push_back(Erase<AutomationLane> { operation.laneId });
             } else {
-                if (operation.begin.value < 0 || operation.end.value < operation.begin.value) return failure("automation_range", "교체 범위의 시작과 끝을 확인해주세요.");
-                std::erase_if(lane.points, [&](const auto& entry) { return entry.second.position >= operation.begin && entry.second.position <= operation.end; });
-                for (const auto& [id, point] : operation.points) {
-                    if (point.position < operation.begin || point.position > operation.end) return failure("automation_range", "새 포인트는 교체 범위 안에 있어야 합니다.");
-                    if (!lane.points.emplace(id, point).second) return failure("point_identity", "범위 밖 포인트의 ID를 덮어쓸 수 없습니다.");
+                if constexpr (std::is_same_v<Operation, PutAutomationPoint>) {
+                    if (lane.points.contains(operation.pointId) != (operation.mode == PutMode::replace)) return failure("point_identity", "수정할 포인트가 없거나 새 ID가 중복됩니다.");
+                    lane.points.insert_or_assign(operation.pointId, operation.point);
+                } else if constexpr (std::is_same_v<Operation, EraseAutomationPoints>) {
+                    if (operation.pointIds.empty()) return failure("missing_points", "삭제할 포인트를 선택해주세요.");
+                    std::set<Id> selected;
+                    for (const auto& id : operation.pointIds) {
+                        if (!lane.points.contains(id) || !selected.insert(id).second) return failure("missing_points", "선택한 포인트가 없거나 중복됩니다.");
+                        lane.points.erase(id);
+                    }
+                } else {
+                    if (operation.begin.value < 0 || operation.end.value < operation.begin.value) return failure("automation_range", "교체 범위의 시작과 끝을 확인해주세요.");
+                    std::erase_if(lane.points, [&](const auto& entry) { return entry.second.position >= operation.begin && entry.second.position <= operation.end; });
+                    for (const auto& [id, point] : operation.points) {
+                        if (point.position < operation.begin || point.position > operation.end) return failure("automation_range", "새 포인트는 교체 범위 안에 있어야 합니다.");
+                        if (!lane.points.emplace(id, point).second) return failure("point_identity", "범위 밖 포인트의 ID를 덮어쓸 수 없습니다.");
+                    }
                 }
+                apply.commands.push_back(Put<AutomationLane> { operation.laneId, lane, PutMode::replace });
             }
-            apply.commands.push_back(Put<AutomationLane> { operation.laneId, lane, PutMode::replace });
         }
         return apply;
     }, edit);

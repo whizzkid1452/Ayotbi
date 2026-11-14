@@ -79,6 +79,12 @@ void testRoundTrip()
     const auto loaded = std::get<Project>(result);
     require(loaded == original, "All fields, units, orders and IDs must survive a round trip");
     require(serialise(loaded) == encoded, "Repeated serialization must be byte-identical");
+    require(loaded.tracks.at("vocal").enabled && encoded.find("\"enabled\"") == std::string::npos,
+        "Existing projects default to enabled tracks without changing canonical output");
+    auto disabled = original;
+    disabled.tracks.at("vocal").enabled = false;
+    require(std::get<Project>(readProjectJson(serialise(disabled))) == disabled,
+        "A disabled track did not survive saving and reopening");
     require(encoded.back() == '\n' && encoded.find('\r') == std::string::npos, "Canonical text uses LF with a final newline");
     require(encoded.find("보컬과 신스") != std::string::npos, "Korean text remains UTF-8");
     require(encoded.find("\"assets\"") < encoded.find("\"audioClips\""), "Root object keys are sorted");

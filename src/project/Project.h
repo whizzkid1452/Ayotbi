@@ -36,6 +36,7 @@ struct Track {
     bool muted = false;
     bool solo = false;
     std::vector<Id> pluginChain;
+    bool enabled = true;
     bool operator==(const Track&) const = default;
 };
 

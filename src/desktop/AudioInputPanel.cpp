@@ -1,11 +1,12 @@
 #include "AudioInputPanel.h"
+#include "InputPanel.h"
 
 #include <limits>
 
 namespace ayotbi::desktop {
 namespace {
 
-class AudioInputPanel final : public juce::Component, private juce::Timer {
+class AudioInputPanel final : public InputPanel, private juce::Timer {
 public:
     explicit AudioInputPanel(DesktopController& controller, TrackSelection selection = {})
         : controller_(controller), selection_(std::move(selection)), choices_(controller.audioDeviceChoices())
@@ -29,8 +30,8 @@ public:
         for (auto* button : { &record_, &listen_, &stop_, &newTrack_, &recover_ }) addAndMakeVisible(button);
         addAndMakeVisible(monitor_); monitor_.setButtonText(juce::String::fromUTF8("녹음 중 입력 듣기"));
         record_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff9c4053));
-        record_.onClick = [this] { start(true, monitor_.getToggleState()); };
-        listen_.onClick = [this] { start(false, true); };
+        record_.onClick = [this] { beginInput(true); };
+        listen_.onClick = [this] { beginInput(false); };
         stop_.onClick = [this] { controller_.stopInput(); };
         newTrack_.onClick = [this] {
             const auto before = controller_.snapshot();
@@ -76,6 +77,27 @@ public:
         latency_.setBounds(20, 366, 574, 34);
         record_.setBounds(24, 470, 174, 36); listen_.setBounds(220, 470, 174, 36); stop_.setBounds(416, 470, 178, 36);
         recover_.setBounds(24, 526, 174, 32); status_.setBounds(214, 518, 384, 68);
+    }
+
+    bool canStartInput() const override
+    {
+        return !controller_.busy() && !controller_.inputActive() && type_.getSelectedId() > 0
+            && input_.getSelectedId() > 0 && output_.getSelectedId() > 0 && target_.getSelectedId() > 0;
+    }
+
+    bool selectInputTrack(const project::Id& id) override
+    {
+        updateTracks(false);
+        const auto found = std::find(targets_.begin(), targets_.end(), id);
+        if (found == targets_.end()) return false;
+
+        target_.setSelectedId(static_cast<int>(found - targets_.begin()) + 1, juce::dontSendNotification);
+        return true;
+    }
+
+    void beginInput(bool record) override
+    {
+        if (canStartInput()) start(record, !record || monitor_.getToggleState());
     }
 
 private:
@@ -130,7 +152,8 @@ private:
     {
         updateTracks(false);
         const bool available = !controller_.busy() && !controller_.inputActive();
-        record_.setEnabled(available && !targets_.empty()); listen_.setEnabled(available && !targets_.empty());
+        record_.setEnabled(canStartInput());
+        listen_.setEnabled(canStartInput());
         newTrack_.setEnabled(available); stop_.setEnabled(controller_.inputActive());
         recover_.setEnabled(available);
         const auto report = controller_.pluginLatencyStatus();

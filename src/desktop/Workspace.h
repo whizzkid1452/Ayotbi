@@ -3,10 +3,12 @@
 #include "GridSelector.h"
 #include "Timeline.h"
 #include "SourceControlPanel.h"
+#include "TransportButton.h"
 
 namespace ayotbi::desktop {
 
-class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ListBoxModel, private juce::ChangeListener {
+class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, public juce::MenuBarModel,
+    private juce::Timer, private juce::ListBoxModel, private juce::ChangeListener {
 public:
     static constexpr int defaultWidth = 1460;
     static constexpr int defaultHeight = 760;
@@ -20,6 +22,9 @@ public:
     void filesDropped(const juce::StringArray&, int, int) override;
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
     void save() { controller_.save(); }
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex(int, const juce::String&) override;
+    void menuItemSelected(int, int) override {}
 
 private:
     void timerCallback() override;
@@ -29,6 +34,11 @@ private:
     void chooseAudio();
 
     void refreshClipInspector();
+    void refreshDockVisibility();
+    void refreshSoundLibraryState();
+    void layoutMenuBar(juce::Rectangle<int>);
+    void layoutTransport(juce::Rectangle<int>&);
+    void layoutDock(juce::Rectangle<int>&);
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr);
     void closeTool();
     void showLibrary(bool visible);
@@ -43,23 +53,26 @@ private:
     void insertSound(int row);
     void previewSound();
     void chooseOpenProject();
-    void showProjectMenu();
+    void showTempoEditor();
+    void selectInputTrack(const project::Id&, bool monitor);
+    void toggleRecord();
     void openProject(const juce::File&);
     void applyFades();
     void applyClipGain();
     void applyCrossfade();
-    void refreshTempo();
-    void applyTempo();
+    juce::LookAndFeel_V4 appearance_;
+    juce::MenuBarComponent menuBar_ { this };
     DesktopController controller_;
     Timeline timeline_;
     SourceControlPanel sourceControl_;
     juce::Viewport viewport_, toolViewport_;
     std::unique_ptr<juce::Component> tool_;
     juce::TextButton* activeTab_ = nullptr;
+    bool choosingClip_ = false;
     juce::TextButton closeTool_ { juce::String::fromUTF8("패널 닫기") };
-    juce::TextButton library_ { juce::String::fromUTF8("소리") };
+    juce::TextButton clipTab_ { juce::String::fromUTF8("클립") };
     juce::Component libraryPane_;
-    juce::Label libraryTitle_, soundFolder_;
+    juce::Label libraryTitle_, soundFolder_, soundEmpty_;
     juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };
     juce::TextButton favourite_ { juce::String::fromUTF8("즐겨찾기") };
     juce::TextButton favouritesOnly_ { juce::String::fromUTF8("즐겨찾기만") };
@@ -76,18 +89,17 @@ private:
     project::Id toolGeneration_;
     juce::String projectPreferencesKey_;
     bool recentProjectRegistered_ = false;
-    juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
-        play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
-    juce::Slider zoom_;
-    juce::TextEditor tempo_;
-    juce::TextButton loop_ { juce::String::fromUTF8("루프 꺼짐") };
+    juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, save_ { juce::String::fromUTF8("저장") },
+        undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
+    TransportButton play_ { TransportButton::Icon::play }, stop_ { TransportButton::Icon::stop },
+        record_ { TransportButton::Icon::record }, click_ { TransportButton::Icon::metronome };
+    MetronomeMode enabledClickMode_ = MetronomeMode::playbackAndRecording;
+    project::Id armedTrack_;
+    project::Id inputGeneration_;
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
-    juce::TextButton punch_ { juce::String::fromUTF8("펀치 꺼짐") };
     GridSelector grid_ { controller_ };
-    juce::ComboBox meter_, metronome_, countIn_;
-    project::ProjectSnapshot tempoSource_;
-    juce::Label status_, position_;
+    juce::Label status_, projectTitle_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_, clipGainLabel_;
     juce::ComboBox clipSelector_;
     std::vector<project::Id> clipOptions_;

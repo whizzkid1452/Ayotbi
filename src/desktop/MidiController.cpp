@@ -154,7 +154,8 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
 
     const auto source = snapshot();
     const auto track = source.project->tracks.find(target);
-    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || !hasTrackInstrument(target, source)) {
+    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi
+        || !track->second.enabled || !hasTrackInstrument(target, source)) {
         changed(juce::String::fromUTF8("MIDI 트랙에 악기를 먼저 연결해주세요.")); return;
     }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
@@ -171,6 +172,7 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
     const auto stopAt = punch ? std::optional(project::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
     const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record, countIn_, stopAt);
     if (started.failed()) { changed(started.getErrorMessage()); return; }
+    monitoringTrack_ = target;
     if (record) recordingSource_ = source;
     recordingPunch_ = punch;
     changed(punch ? juce::String::fromUTF8("MIDI 펀치 녹음 · 구간 끝에서 자동 정지합니다.")
@@ -179,6 +181,7 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
 
 void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 {
+    monitoringTrack_.reset();
     midiRecorder_->detach();
     const auto source = std::exchange(recordingSource_, {});
     const auto punch = std::exchange(recordingPunch_, {});

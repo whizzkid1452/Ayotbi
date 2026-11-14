@@ -634,7 +634,7 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
     if (const auto valid = engine::validateAudioDeviceConfiguration(configuration); valid.failed()) { changed(valid.getErrorMessage()); return; }
     const auto current = snapshot();
     const auto found = current.project->tracks.find(target);
-    if (found == current.project->tracks.end() || found->second.kind != model::TrackKind::audio) {
+    if (found == current.project->tracks.end() || found->second.kind != model::TrackKind::audio || !found->second.enabled) {
         changed(juce::String::fromUTF8("오디오 트랙을 만들고 녹음 대상을 선택해주세요.")); return;
     }
     if (juce::RuntimePermissions::isRequired(juce::RuntimePermissions::recordAudio)
@@ -698,6 +698,7 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     const auto stopAt = punch ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
     const auto started = recorder_->start(runtime().edit(), target, recordingFolder_, configuration, record, monitor, countIn_, stopAt);
     if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
+    monitoringTrack_ = monitor ? std::optional(target) : std::nullopt;
     if (record) recordingSource_ = source;
     recordingPunch_ = punch;
     changed(punch ? juce::String::fromUTF8("오디오 펀치 녹음 · 구간 끝에서 자동 정지합니다.")
@@ -720,6 +721,7 @@ void DesktopController::stopInput() { if (midiRecorder_->active()) midiRecorder_
 
 void DesktopController::finishInput(engine::AudioRecordingResult recording)
 {
+    monitoringTrack_.reset();
     recorder_->detach();
     const auto punch = std::exchange(recordingPunch_, {});
     const auto closeError = closeInputDevice();

@@ -260,33 +260,49 @@ bool DesktopController::editClip(const model::AudioClipEdit& edit, const model::
     return execute(std::get<model::Apply>(std::move(planned)));
 }
 
-void DesktopController::addImported(const std::vector<ImportedAudio>& audio)
+void DesktopController::addImported(const std::vector<ImportedAudio>& audio, std::optional<ImportPlacement> placement)
 {
-    auto order = snapshot().project->trackOrder;
+    const auto sourceProject = snapshot().project;
+    auto order = sourceProject->trackOrder;
+    if (placement && !placement->track.empty()) {
+        const auto track = sourceProject->tracks.find(placement->track);
+        if (track == sourceProject->tracks.end() || track->second.kind != model::TrackKind::audio) {
+            changed(juce::String::fromUTF8("가져올 위치의 오디오 트랙을 다시 선택해주세요."));
+            return;
+        }
+    }
+
     model::Apply apply;
     std::set<std::string> added;
     for (std::size_t index = 0; index < audio.size(); ++index) {
         const auto& source = audio[index];
-        const auto trackId = newId();
-        model::Track track; track.name = source.name;
-        model::Route route; route.sourceTrackId = trackId;
-        apply.commands.push_back(model::Put<model::Track> { trackId, track });
-        apply.commands.push_back(model::Put<model::Route> { newId(), route });
-        order.push_back(trackId);
-        if (!snapshot().project->assets.contains(source.hash) && added.insert(source.hash).second)
+        auto trackId = placement ? placement->track : model::Id {};
+        if (trackId.empty()) {
+            trackId = newId();
+            model::Track track;
+            track.name = source.name;
+            model::Route route;
+            route.sourceTrackId = trackId;
+            apply.commands.push_back(model::Put<model::Track> { trackId, track });
+            apply.commands.push_back(model::Put<model::Route> { newId(), route });
+            order.push_back(trackId);
+        }
+
+        if (!sourceProject->assets.contains(source.hash) && added.insert(source.hash).second)
             apply.commands.push_back(model::Put<model::AudioAsset> { source.hash, source.asset });
         model::AudioClip clip;
         clip.trackId = trackId; clip.assetHash = source.hash; clip.sourceLength = source.asset.length;
-        clip.position.value = static_cast<std::int64_t>(index) * snapshot().project->ticksPerQuarter * 2;
+        clip.position = placement ? placement->position
+            : model::Ticks { static_cast<std::int64_t>(index) * sourceProject->ticksPerQuarter * 2 };
         apply.commands.push_back(model::Put<model::AudioClip> { newId(), clip });
     }
-    apply.commands.push_back(model::SetTrackOrder { order });
+    if (order != sourceProject->trackOrder) apply.commands.push_back(model::SetTrackOrder { order });
     if (execute(std::move(apply))) changed(juce::String::fromUTF8("가져오기 완료 · 원본 샘플레이트 유지"));
 }
 
-void DesktopController::importFile(const juce::File& file)
+void DesktopController::importFile(const juce::File& file, std::optional<ImportPlacement> placement)
 {
-    startAudioImport(file, false);
+    startAudioImport(file, false, std::move(placement));
 }
 
 void DesktopController::recoverRecording(const juce::File& file)
@@ -294,7 +310,7 @@ void DesktopController::recoverRecording(const juce::File& file)
     startAudioImport(file, true);
 }
 
-void DesktopController::startAudioImport(const juce::File& file, bool recover)
+void DesktopController::startAudioImport(const juce::File& file, bool recover, std::optional<ImportPlacement> placement)
 {
     if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료해주세요.")); return; }
     if (busy()) return;
@@ -305,14 +321,14 @@ void DesktopController::startAudioImport(const juce::File& file, bool recover)
     const auto store = store_;
     const auto scratch = folder_.getChildFile(".local/import");
     const auto cancel = cancelled_;
-    io_.addJob([target = std::weak_ptr(completion_), store, scratch, file, generation, cancel, recover] {
+    io_.addJob([target = std::weak_ptr(completion_), store, scratch, file, generation, cancel, recover, placement = std::move(placement)] {
         const auto cancelled = [cancel] { return cancel->load(); };
         auto imported = recover ? recoverAudioRecording(file, scratch, *store, cancelled) : importAudio(file, scratch, *store, cancelled);
-        post(target, [result = std::move(imported), generation](DesktopController& self) {
+        post(target, [result = std::move(imported), generation, placement](DesktopController& self) {
             self.busy_ = false;
             if (self.snapshot().generation != generation) { self.changed(juce::String::fromUTF8("이전 프로젝트의 가져오기를 무시했습니다.")); return; }
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.changed(error->message); return; }
-            self.addImported({ std::get<ImportedAudio>(result) });
+            self.addImported({ std::get<ImportedAudio>(result) }, placement);
         });
     });
 }

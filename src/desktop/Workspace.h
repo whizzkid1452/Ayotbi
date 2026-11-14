@@ -6,7 +6,7 @@
 
 namespace ayotbi::desktop {
 
-class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer {
+class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ListBoxModel, private juce::ChangeListener {
 public:
     static constexpr int defaultWidth = 1460;
     static constexpr int defaultHeight = 760;
@@ -30,6 +30,15 @@ private:
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr);
     void closeTool();
     void showLibrary(bool visible);
+    void chooseSoundFolder();
+    void refreshSounds();
+    void changeListenerCallback(juce::ChangeBroadcaster*) override;
+    int getNumRows() override;
+    void paintListBoxItem(int row, juce::Graphics&, int width, int height, bool selected) override;
+    juce::String getNameForRow(int row) override;
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
+    void returnKeyPressed(int row) override;
+    void insertSound(int row);
     void applyFades();
     void applyClipGain();
     void applyCrossfade();
@@ -44,7 +53,14 @@ private:
     juce::TextButton closeTool_ { juce::String::fromUTF8("패널 닫기") };
     juce::TextButton library_ { juce::String::fromUTF8("소리") };
     juce::Component libraryPane_;
-    juce::Label libraryTitle_;
+    juce::Label libraryTitle_, soundFolder_;
+    juce::TextEditor soundSearch_;
+    juce::TextButton chooseSoundFolder_ { juce::String::fromUTF8("폴더 열기") };
+    juce::TimeSliceThread soundScan_ { "Sound library" };
+    juce::WildcardFileFilter soundFilter_ { "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", "*", "Audio" };
+    juce::DirectoryContentsList soundFiles_ { &soundFilter_, soundScan_ };
+    juce::ListBox soundList_ { juce::String::fromUTF8("오디오 파일"), this };
+    std::vector<juce::File> soundResults_;
     bool libraryVisible_ = true;
     project::Id toolGeneration_;
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
@@ -56,7 +72,7 @@ private:
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
     juce::TextButton punch_ { juce::String::fromUTF8("펀치 꺼짐") };
     GridSelector grid_ { controller_ };
-    juce::ComboBox metronome_, countIn_;
+    juce::ComboBox meter_, metronome_, countIn_;
     project::ProjectSnapshot tempoSource_;
     juce::Label status_, position_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_, clipGainLabel_;

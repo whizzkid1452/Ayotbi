@@ -24,6 +24,7 @@ public:
     void splitSelected();
     void deleteSelected();
     void selectClip(project::Id);
+    [[nodiscard]] std::optional<DesktopController::ImportPlacement> importPlacement(juce::Point<int>) const;
     [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;

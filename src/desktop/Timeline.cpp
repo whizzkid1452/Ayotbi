@@ -192,6 +192,19 @@ const Clip& Timeline::clipForPaint(const project::Id& id, const Clip& stored) co
     return gesture_->clipId == id ? std::get<Clip>(gesture_->preview) : stored;
 }
 
+std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce::Point<int> point) const
+{
+    if (point.x < headerWidth || point.y < rulerHeight) return {};
+
+    const auto source = controller_.snapshot();
+    const auto position = tickAtRuler(*source.project, static_cast<float>(point.x), controller_.snapStep());
+    if (!position) return {};
+
+    const auto row = static_cast<std::size_t>((point.y - rulerHeight) / trackHeight);
+    const auto track = row < source.project->trackOrder.size() ? source.project->trackOrder[row] : project::Id {};
+    return DesktopController::ImportPlacement { track, *position };
+}
+
 void Timeline::selectClip(project::Id id)
 {
     if (id.empty()) selectClips({});

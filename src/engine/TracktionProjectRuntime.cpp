@@ -1,5 +1,6 @@
 #include "TracktionProjectRuntime.h"
 #include "PluginParameter.h"
+#include "project/TimeGrid.h"
 #include "AutomationRuntime.h"
 #include "PluginLatency.h"
 #include "project/MidiEdit.h"
@@ -24,9 +25,13 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 {
     const auto& project = *snapshot.project;
     require(model::validateProject(project).empty(), "Invalid source model");
-    require(project.tempoMap.size() == 1
-        && project.timeSignatures.size() == 1 && project.timeSignatures[0].numerator == 4
-        && project.timeSignatures[0].denominator == 4, "This runtime stage supports constant 4/4 time only");
+    require(project.tempoMap.size() == 1 && project.tempoMap.front().position.value == 0
+        && project.timeSignatures.size() == 1 && project.timeSignatures.front().position.value == 0,
+        "Runtime requires a constant tempo and meter");
+    const auto& meter = project.timeSignatures.front();
+    require(model::supportedMeter(meter.numerator, meter.denominator)
+        && model::gridStep(project, model::GridDivision::bar).has_value(),
+        "Runtime supports 3/4, 4/4 and 6/8 with a whole-tick bar");
     const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
     checkGain(project.masterGainDb);
     for (const auto& [id, track] : project.tracks) {
@@ -37,7 +42,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     options.numAudioTracks = 0;
     auto edit = std::make_unique<te::Edit>(options);
     edit->ensureNumberOfAudioTracks(static_cast<int>(project.tracks.size()));
-    edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap[0].bpm);
+    edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap.front().bpm);
+    edit->tempoSequence.getTimeSig(0)->setStringTimeSig(juce::String(meter.numerator) + "/" + juce::String(meter.denominator));
     edit->getMasterVolumePlugin()->setPanLaw(te::PanLawLinear);
     edit->getMasterVolumePlugin()->smoothingRampTimeSeconds = 0.05;
     edit->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(project.masterGainDb));
@@ -116,6 +122,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
         target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
     }
+    const auto ticksPerEngineBeat = edit->engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
+        ? static_cast<double>(project.ticksPerQuarter) * 4.0 / meter.denominator : project.ticksPerQuarter;
     for (const auto& [id, clip] : arrangement.midi) {
         const auto& pattern = project.patterns.at(clip.patternId);
         const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;
@@ -128,7 +136,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setUsesProxy(false);
         target->getQuantisation().setProportion(0);
         for (const auto& event : model::sliceMidiControls(pattern, clip.sourceOffset, clip.length)) {
-            const auto beat = tracktion::BeatPosition::fromBeats(static_cast<double>(event.position.value) / project.ticksPerQuarter);
+            const auto beat = tracktion::BeatPosition::fromBeats(static_cast<double>(event.position.value) / ticksPerEngineBeat);
             const bool bend = event.controller == -1;
             target->getSequence().addControllerEvent(beat, bend ? static_cast<int>(te::MidiControllerEvent::pitchWheelType) : event.controller,
                 bend ? event.value : event.value << 7, nullptr);
@@ -139,8 +147,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             const auto end = std::min(note.position.value + note.length.value, clip.sourceOffset.value + clip.length.value);
             if (begin >= end) continue;
             auto* created = target->getSequence().addNote(note.pitch,
-                tracktion::BeatPosition::fromBeats(static_cast<double>(begin - clip.sourceOffset.value) / project.ticksPerQuarter),
-                tracktion::BeatDuration::fromBeats(static_cast<double>(end - begin) / project.ticksPerQuarter),
+                tracktion::BeatPosition::fromBeats(static_cast<double>(begin - clip.sourceOffset.value) / ticksPerEngineBeat),
+                tracktion::BeatDuration::fromBeats(static_cast<double>(end - begin) / ticksPerEngineBeat),
                 note.velocity, 0, nullptr);
             require(created != nullptr, "Cannot create engine MIDI note");
             created->state.setProperty("ayotbiId", juce::String(noteId), nullptr);

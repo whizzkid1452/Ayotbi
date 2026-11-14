@@ -12,10 +12,14 @@ std::string newId() { return juce::Uuid().toString().toStdString(); }
 MidiBackup backup(te::MidiClip& clip)
 {
     auto sequence = clip.getSequence().exportToPlaybackMidiSequence(clip, te::MidiList::TimeBase::beatsRaw, false);
-    const auto start = clip.edit.tempoSequence.toBeats(clip.getPosition().getStart()).inBeats();
+    const auto& tempo = clip.edit.tempoSequence;
+    const auto start = tempo.toBeats(clip.getPosition().getStart()).inBeats();
+    const auto meter = tempo.getTimeSig(0)->denominator.get();
+    const auto ticksPerEngineBeat = clip.edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
+        ? 960.0 * 4.0 / meter : 960.0;
     for (int index = 0; index < sequence.getNumEvents(); ++index) {
         auto& message = sequence.getEventPointer(index)->message;
-        message.setTimeStamp(std::max(0.0, (message.getTimeStamp() - start) * 960));
+        message.setTimeStamp(std::max(0.0, (message.getTimeStamp() - start) * ticksPerEngineBeat));
     }
     juce::MidiFile file; file.setTicksPerQuarterNote(960); file.addTrack(sequence);
     juce::MemoryOutputStream output;

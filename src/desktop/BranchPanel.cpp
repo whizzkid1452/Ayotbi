@@ -60,5 +60,10 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
+std::unique_ptr<juce::Component> createBranchPanel(DesktopController& controller)
+{
+    return std::make_unique<BranchPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createBranchWindow(DesktopController& controller) { return std::make_unique<BranchWindow>(controller); }
 }

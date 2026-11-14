@@ -265,6 +265,11 @@ public:
 
 }
 
+std::unique_ptr<juce::Component> createVersionReviewPanel(DesktopController& controller, version::Author author)
+{
+    return std::make_unique<VersionReviewPanel>(controller, std::move(author));
+}
+
 std::unique_ptr<juce::DialogWindow> createVersionReviewWindow(DesktopController& controller, version::Author author)
 {
     return std::make_unique<VersionReviewWindow>(controller, std::move(author));

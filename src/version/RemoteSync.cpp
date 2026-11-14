@@ -4,6 +4,7 @@
 #include "storage/FileIO.h"
 
 #include <nlohmann/json.hpp>
+#include <sstream>
 #include <regex>
 #include <set>
 
@@ -245,7 +246,7 @@ storage::StoreResult<RemoteVersion> pushRemote(const fs::path& folder, const Rem
         notifyStage(options, RemoteStage::git);
         (void) remoteCommand(tools, folder, layout, access, options,
             { "push", "--porcelain", "--no-verify", "ayotbi", commit + ":refs/heads/" + access.link.branch }, true);
-        return RemoteVersion { commit, {} };
+        return RemoteVersion { commit, {}, {} };
     } catch (const std::exception& failure) { return detail::error(failure); }
 }
 
@@ -261,7 +262,18 @@ storage::StoreResult<RemoteVersion> fetchRemote(const fs::path& folder, const Re
         notifyStage(options, RemoteStage::git);
         (void) remoteCommand(tools, folder, layout, access, options,
             { "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "ayotbi", "refs/heads/" + access.link.branch + ":" + ref }, true);
-        return RemoteVersion { readCommit(tools, folder, layout, access, options, ref), {} };
+        const auto commit = readCommit(tools, folder, layout, access, options, ref);
+        RemoteVersion fetched { commit, {}, {} };
+        const auto status = stored(GitRepository(folder, tools).status());
+        if (status.head) {
+            const auto range = *status.head + "..." + commit;
+            const auto counts = remoteCommand(tools, folder, layout, access, options, { "rev-list", "--left-right", "--count", range }, false);
+            std::istringstream countStream(counts);
+            int outgoing = 0, incoming = 0;
+            if (countStream >> outgoing >> incoming) fetched.incomingOutgoing = std::pair { incoming, outgoing };
+        }
+
+        return fetched;
     } catch (const std::exception& failure) { return detail::error(failure); }
 }
 
@@ -289,7 +301,7 @@ storage::StoreResult<RemoteVersion> pullRemote(const fs::path& destination, cons
             materialise(folder, layout, raw, model, commit, tools, access, options);
 
             cleanup.preserve = true;
-            return RemoteVersion { commit, folder };
+            return RemoteVersion { commit, folder, {} };
         } catch (const Failure& failure) {
             cleanup.preserve = failure.code == "remote_stop";
             throw;

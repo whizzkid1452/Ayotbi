@@ -122,6 +122,17 @@ void GitRepository::createRef(const std::string& name, const std::string& commit
     checked(update, &cleanup.preserve);
 }
 
+storage::StoreResult<VersionComparison> GitRepository::compareWorkingVersion(const std::string& base,
+    const project::Project& current, const std::function<bool()>& cancelled) const
+{
+    try {
+        const auto original = committedProject(base, cancelled);
+        return VersionComparison { base, "Working copy", changesBetween(original.project, current) };
+    } catch (const std::exception& error) {
+        return detail::error(error);
+    }
+}
+
 storage::StoreResult<VersionComparison> GitRepository::compareVersions(const std::string& before, const std::string& after,
     const std::function<bool()>& cancelled) const
 {

@@ -127,6 +127,11 @@ void DesktopController::startRemoteTransfer(RemoteOperation operation, version::
                     self.remoteStatus_ = tr("내려받기 완료 · ") + commit + "\n" + self.pulledFolder_.getFullPathName();
                 } else {
                     self.remoteStatus_ = (operation == RemoteOperation::push ? tr("밀어넣기 완료 · ") : tr("참조 가져오기 완료 · ")) + commit;
+                    if (result->incomingOutgoing) {
+                        const auto [incoming, outgoing] = *result->incomingOutgoing;
+                        self.remoteStatus_ += tr("\n가져온 참조 기준 · 들어올 커밋 ") + juce::String(incoming)
+                            + tr("개 · 보낼 커밋 ") + juce::String(outgoing) + tr("개");
+                    }
                 }
             }
 

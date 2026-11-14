@@ -83,6 +83,8 @@ public:
     void switchBranch(std::string name);
     [[nodiscard]] const std::vector<version::BranchInfo>& branchList() const { return branches_; }
     [[nodiscard]] const juce::String& branchStatus() const { return branchStatus_; }
+    void compareWorkingVersion();
+    void saveAndCommitVersion(version::Author, std::string message);
     void compareVersions(std::string before, std::string after);
     void previewVersionMerge(std::string sourceBranch);
     void resolveVersionMerge(project::MergeResolution);

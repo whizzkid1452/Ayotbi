@@ -35,7 +35,7 @@ public:
         };
         save_.onClick = [this] { controller_.save(); };
         initialise_.onClick = [this] { controller_.initialiseVersions(); };
-        commit_.onClick = [this] { controller_.commitVersion({ name_.getText().toStdString(), email_.getText().toStdString() }, message_.getText().toStdString()); };
+        commit_.onClick = [this] { controller_.saveAndCommitVersion({ name_.getText().toStdString(), email_.getText().toStdString() }, message_.getText().toStdString()); };
         refresh_.onClick = [this] { controller_.refreshVersions(); };
         startTimerHz(5); controller_.refreshVersions(); timerCallback();
     }
@@ -57,7 +57,8 @@ private:
         const bool available = !controller_.busy() && !controller_.editingLocked() && !controller_.inputActive();
         const auto& repository = controller_.versionRepository(); const bool initialised = repository && repository->initialised;
         save_.setEnabled(available); initialise_.setEnabled(available && !initialised); refresh_.setEnabled(available);
-        commit_.setEnabled(available && initialised && !controller_.dirty());
+        commit_.setEnabled(available && initialised);
+        commit_.setButtonText(controller_.dirty() ? tr("저장 후 버전 기록") : tr("저장 버전 기록"));
         branches_.setEnabled(available && initialised && repository->head);
         review_.setEnabled(available && initialised && repository->head);
         auto info = repository ? juce::String(repository->gitVersion + " · " + repository->lfsVersion) : tr("Git·LFS 도구 확인 전");
@@ -87,5 +88,10 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
+std::unique_ptr<juce::Component> createVersionPanel(DesktopController& controller)
+{
+    return std::make_unique<VersionPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createVersionWindow(DesktopController& controller) { return std::make_unique<VersionWindow>(controller); }
 }

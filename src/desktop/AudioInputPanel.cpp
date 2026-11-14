@@ -7,7 +7,8 @@ namespace {
 
 class AudioInputPanel final : public juce::Component, private juce::Timer {
 public:
-    explicit AudioInputPanel(DesktopController& controller) : controller_(controller), choices_(controller.audioDeviceChoices())
+    explicit AudioInputPanel(DesktopController& controller, TrackSelection selection = {})
+        : controller_(controller), selection_(std::move(selection)), choices_(controller.audioDeviceChoices())
     {
         setSize(620, 600);
         for (auto* combo : { &type_, &input_, &output_, &target_, &channels_, &sampleRate_, &blockSize_ }) addAndMakeVisible(combo);
@@ -31,7 +32,11 @@ public:
         record_.onClick = [this] { start(true, monitor_.getToggleState()); };
         listen_.onClick = [this] { start(false, true); };
         stop_.onClick = [this] { controller_.stopInput(); };
-        newTrack_.onClick = [this] { controller_.addAudioTrack(); updateTracks(true); };
+        newTrack_.onClick = [this] {
+            const auto before = controller_.snapshot();
+            controller_.addAudioTrack();
+            if (controller_.snapshot().revision != before.revision) updateTracks(true);
+        };
         recover_.onClick = [this] {
             chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("중단된 녹음 WAV 복구 · 새 트랙의 0초에 추가"), controller_.folder().getChildFile(".local/recordings"), "*.wav");
             chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -42,6 +47,11 @@ public:
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
         addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
         status_.setFont(juce::Font(juce::FontOptions(13.0f)));
+        target_.onChange = [this] {
+            const auto index = target_.getSelectedItemIndex();
+            if (selection_.select && index >= 0 && index < static_cast<int>(targets_.size()))
+                selection_.select(targets_[static_cast<std::size_t>(index)]);
+        };
         updateTracks(false); startTimerHz(5);
     }
 
@@ -80,17 +90,24 @@ private:
     void updateTracks(bool chooseLast)
     {
         const auto current = controller_.snapshot();
-        if (!chooseLast && current.generation == generation_ && current.revision == revision_) return;
-        const auto previous = target_.getSelectedItemIndex() >= 0 && target_.getSelectedItemIndex() < static_cast<int>(targets_.size())
-            ? targets_[static_cast<std::size_t>(target_.getSelectedItemIndex())] : project::Id {};
-        target_.clear(juce::dontSendNotification); targets_.clear();
+        const auto shared = selection_.track();
+        if (!chooseLast && current.generation == generation_ && current.revision == revision_ && shared == lastTrackSelection_) return;
+        const auto index = target_.getSelectedItemIndex();
+        auto previous = index >= 0 && index < static_cast<int>(targets_.size())
+            ? targets_[static_cast<std::size_t>(index)] : project::Id {};
+        if (shared != lastTrackSelection_ && !shared.empty()) previous = shared;
+
+        lastTrackSelection_ = shared;
+        target_.clear(juce::dontSendNotification);
+        targets_.clear();
         for (const auto& id : current.project->trackOrder) {
             const auto& track = current.project->tracks.at(id);
             if (track.kind != project::TrackKind::audio) continue;
             targets_.push_back(id); target_.addItem(juce::String(track.name), static_cast<int>(targets_.size()));
             if (id == previous) target_.setSelectedId(static_cast<int>(targets_.size()), juce::dontSendNotification);
         }
-        if (chooseLast || target_.getSelectedId() == 0) target_.setSelectedId(targets_.empty() ? 0 : (chooseLast ? static_cast<int>(targets_.size()) : 1));
+        if (chooseLast || target_.getSelectedId() == 0) target_.setSelectedId(targets_.empty() ? 0 : (chooseLast ? static_cast<int>(targets_.size()) : 1), juce::dontSendNotification);
+        if (chooseLast && !targets_.empty() && selection_.select) selection_.select(targets_.back());
         generation_ = current.generation; revision_ = current.revision;
     }
     void start(bool record, bool monitor)
@@ -125,6 +142,9 @@ private:
         }
     }
     DesktopController& controller_;
+    TrackSelection selection_;
+    project::Id lastTrackSelection_;
+
     std::vector<AudioDeviceChoices> choices_;
     std::vector<project::Id> targets_;
     project::Id generation_;
@@ -141,9 +161,9 @@ private:
 
 }
 
-std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController& controller)
+std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController& controller, TrackSelection selection)
 {
-    return std::make_unique<AudioInputPanel>(controller);
+    return std::make_unique<AudioInputPanel>(controller, std::move(selection));
 }
 
 }

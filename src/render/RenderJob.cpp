@@ -27,6 +27,28 @@ Json readJson(const juce::File& file)
     return project::detail::parseCheckedJson(storage::detail::readText(path(file), 8 * 1024 * 1024));
 }
 
+#if JUCE_WINDOWS
+juce::String progressLockName(const juce::File& folder)
+{
+    return "AyotbiRenderProgress-" + folder.getFileName();
+}
+#endif
+
+std::optional<float> readRenderProgress(const juce::File& folder)
+{
+#if JUCE_WINDOWS
+    juce::InterProcessLock lock(progressLockName(folder));
+    if (!lock.enter(0)) return {};
+#endif
+
+    const auto file = folder.getChildFile("progress.json");
+    if (!file.existsAsFile()) return {};
+
+    const auto value = readJson(file).at("progress").get<float>();
+    require(std::isfinite(value) && value >= 0 && value <= 1, "렌더 진행률이 유효하지 않습니다.");
+    return value;
+}
+
 bool hexDigest(const Json& value, std::size_t digits)
 {
     if (!value.is_string()) return false;
@@ -182,6 +204,17 @@ juce::File companionRenderer()
     return packaged.existsAsFile() ? packaged : development;
 }
 
+void writeRenderProgress(const juce::File& folder, double value)
+{
+#if JUCE_WINDOWS
+    // Windows requires the previous progress file to be closed before replacement.
+    juce::InterProcessLock lock(progressLockName(folder));
+    const juce::InterProcessLock::ScopedLockType guard(lock);
+    require(guard.isLocked(), "렌더 진행 상태를 잠그지 못했습니다.");
+#endif
+    writeJson(folder.getChildFile("progress.json"), { { "progress", value } });
+}
+
 storage::StoreResult<VerifiedRender> exportProject(const juce::File& projectFolder, const std::string& expectedDocumentHash,
     const engine::PluginRegistry& registry, const project::RenderSettings& settings, const juce::File& destinationParent,
     const std::function<bool()>& cancelled, std::atomic<float>& progress)
@@ -204,19 +237,22 @@ storage::StoreResult<VerifiedRender> exportProject(const juce::File& projectFold
         writeJson(stage.getChildFile("job.json"), { { "version", 1 }, { "projectFolder", projectFolder.getFullPathName().toStdString() },
             { "documentHash", expectedDocumentHash }, { "sourceHash", textHash(canonicalProject(loaded.project)) },
             { "settings", settingsJson(plan.settings) }, { "plugins", descriptions } });
+        std::string progressError;
         const auto child = plugins::runChildProcess({ helper.getFullPathName(), "--job", stage.getFullPathName() }, settings.timeoutSeconds * 1000,
             cancelled, [&] {
-                const auto file = stage.getChildFile("progress.json");
-                if (!file.existsAsFile()) return;
-                const auto value = readJson(file).at("progress").get<float>();
-                require(std::isfinite(value) && value >= 0 && value <= 1, "렌더 진행률이 유효하지 않습니다."); progress.store(value);
+                try {
+                    if (const auto value = readRenderProgress(stage)) progress.store(*value);
+                } catch (const std::exception& error) {
+                    progressError = error.what();
+                    throw;
+                }
             });
         safeToClean = !child.started || child.stopped;
         require(safeToClean, "렌더 도구를 종료하지 못했습니다. 준비 폴더를 보존했습니다: " + stage.getFullPathName().toStdString());
         require(child.started, "렌더 도구를 실행하지 못했습니다.");
         require(!child.cancelled && (!cancelled || !cancelled()), "렌더를 취소했습니다.");
         require(!child.timedOut, "설정한 렌더 제한 시간을 초과했습니다.");
-        require(!child.controlFailed, "렌더 진행 상태를 읽지 못했습니다.");
+        require(!child.controlFailed, "렌더 진행 상태를 읽지 못했습니다. " + progressError);
         if (child.exitCode != 0 || child.signal != 0) {
             const auto report = stage.getChildFile("error.json");
             throw std::runtime_error(report.existsAsFile() ? readJson(report).at("error").get<std::string>() : "렌더 도구가 비정상 종료되었습니다.");

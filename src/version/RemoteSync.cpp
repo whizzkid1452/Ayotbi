@@ -85,7 +85,7 @@ std::string remoteCommand(const GitTools& tools, const fs::path& folder, const s
     request.cancelled = options.cancelled;
     request.timeoutMs = network ? transferTimeoutMs : 60000;
     request.outputLimitBytes = limit;
-    request.arguments = { utf8(tools.git), "--no-pager",
+    request.arguments = { utf8(tools.git), "--no-pager", "-c", "core.longpaths=true",
         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + utf8(folder / ".local/git/no-hooks"),
         "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
         "-c", "http.followRedirects=false", "-c", "http.sslVerify=true", "-c", "credential.helper=",

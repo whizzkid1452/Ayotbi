@@ -64,28 +64,7 @@ AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdi
         const auto asset = project.assets.find(clip.assetHash);
         if (asset == project.assets.end()) return failure(operation.clipId, "missing_asset", "Audio asset is unavailable");
         using Operation = std::decay_t<decltype(operation)>;
-        if constexpr (std::is_same_v<Operation, MoveAudioClip>) {
-            const auto target = project.tracks.find(operation.trackId);
-            if (target == project.tracks.end() || target->second.kind != TrackKind::audio || operation.position.value < 0)
-                return failure(operation.clipId, "invalid_destination", "Audio clips require an audio track and a nonnegative position");
-            clip.trackId = operation.trackId; clip.position = operation.position;
-        } else if constexpr (std::is_same_v<Operation, TrimAudioClip>) {
-            if (operation.position.value < 0 || operation.sourceOffset.value < 0 || operation.sourceLength.value <= 0
-                || operation.sourceOffset.value > asset->second.length.value
-                || operation.sourceLength.value > asset->second.length.value - operation.sourceOffset.value)
-                return failure(operation.clipId, "invalid_trim", "Trim range must remain inside the original audio asset");
-            clip.position = operation.position; clip.sourceOffset = operation.sourceOffset; clip.sourceLength = operation.sourceLength;
-            fitFades(clip);
-        } else if constexpr (std::is_same_v<Operation, FadeAudioClip>) {
-            if (operation.fadeIn.value < 0 || operation.fadeOut.value < 0 || operation.fadeIn.value > clip.sourceLength.value
-                || operation.fadeOut.value > clip.sourceLength.value - operation.fadeIn.value)
-                return failure(operation.clipId, "invalid_fade", "Fade lengths must fit inside the audio clip");
-            clip.fadeIn = operation.fadeIn; clip.fadeOut = operation.fadeOut;
-        } else if constexpr (std::is_same_v<Operation, GainAudioClip>) {
-            if (!std::isfinite(operation.gainDb) || operation.gainDb < -60 || operation.gainDb > 6)
-                return failure(operation.clipId, "invalid_clip_gain", "클립 게인은 -60~+6 dB로 입력해주세요.");
-            clip.gainDb = operation.gainDb;
-        } else if constexpr (std::is_same_v<Operation, SplitAudioClip>) {
+        if constexpr (std::is_same_v<Operation, SplitAudioClip>) {
             if (operation.rightClipId.empty() || project.audioClips.contains(operation.rightClipId))
                 return failure(operation.clipId, "duplicate_clip", "The right clip requires a fresh ID");
             const double elapsed = secondsAtTicks(project, operation.position) - secondsAtTicks(project, clip.position);
@@ -95,17 +74,44 @@ AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdi
             const auto leftLength = static_cast<std::int64_t>(std::round(splitSample));
             if (leftLength <= 0 || leftLength >= clip.sourceLength.value)
                 return failure(operation.clipId, "invalid_split", "Split must leave a sample on both sides");
+
             auto right = clip;
             right.position = operation.position;
             right.sourceOffset.value += leftLength;
             right.sourceLength.value -= leftLength;
             // Preserve only the original outer fades; a split adds no new fade.
             right.fadeIn.value = 0;
-            clip.sourceLength.value = leftLength; clip.fadeOut.value = 0;
-            fitFades(clip); fitFades(right);
+            clip.sourceLength.value = leftLength;
+            clip.fadeOut.value = 0;
+            fitFades(clip);
+            fitFades(right);
             return Apply { { Put<AudioClip> { operation.clipId, clip, PutMode::replace }, Put<AudioClip> { operation.rightClipId, right } } };
+        } else {
+            if constexpr (std::is_same_v<Operation, MoveAudioClip>) {
+                const auto target = project.tracks.find(operation.trackId);
+                if (target == project.tracks.end() || target->second.kind != TrackKind::audio || operation.position.value < 0)
+                    return failure(operation.clipId, "invalid_destination", "Audio clips require an audio track and a nonnegative position");
+                clip.trackId = operation.trackId; clip.position = operation.position;
+            } else if constexpr (std::is_same_v<Operation, TrimAudioClip>) {
+                if (operation.position.value < 0 || operation.sourceOffset.value < 0 || operation.sourceLength.value <= 0
+                    || operation.sourceOffset.value > asset->second.length.value
+                    || operation.sourceLength.value > asset->second.length.value - operation.sourceOffset.value)
+                    return failure(operation.clipId, "invalid_trim", "Trim range must remain inside the original audio asset");
+                clip.position = operation.position; clip.sourceOffset = operation.sourceOffset; clip.sourceLength = operation.sourceLength;
+                fitFades(clip);
+            } else if constexpr (std::is_same_v<Operation, FadeAudioClip>) {
+                if (operation.fadeIn.value < 0 || operation.fadeOut.value < 0 || operation.fadeIn.value > clip.sourceLength.value
+                    || operation.fadeOut.value > clip.sourceLength.value - operation.fadeIn.value)
+                    return failure(operation.clipId, "invalid_fade", "Fade lengths must fit inside the audio clip");
+                clip.fadeIn = operation.fadeIn; clip.fadeOut = operation.fadeOut;
+            } else if constexpr (std::is_same_v<Operation, GainAudioClip>) {
+                if (!std::isfinite(operation.gainDb) || operation.gainDb < -60 || operation.gainDb > 6)
+                    return failure(operation.clipId, "invalid_clip_gain", "클립 게인은 -60~+6 dB로 입력해주세요.");
+                clip.gainDb = operation.gainDb;
+            }
+
+            return Apply { { Put<AudioClip> { operation.clipId, clip, PutMode::replace } } };
         }
-        return Apply { { Put<AudioClip> { operation.clipId, clip, PutMode::replace } } };
     }, edit);
 }
 

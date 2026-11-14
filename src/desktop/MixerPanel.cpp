@@ -8,9 +8,14 @@ namespace ayotbi::desktop {
 namespace {
 class MixerStrip final : public juce::Component {
 public:
-    MixerStrip(DesktopController& controller, project::Id track) : controller_(controller), track_(std::move(track))
+    MixerStrip(DesktopController& controller, project::Id track, TrackSelection selection)
+        : controller_(controller), track_(std::move(track)), selection_(std::move(selection))
     {
         setSize(174, 480);
+        if (!track_.empty() && selection_.select) {
+            addAndMakeVisible(heading_);
+            heading_.onClick = [this] { selection_.select(track_); };
+        }
         for (auto* slider : { &gain_, &pan_ }) addAndMakeVisible(slider);
         gain_.setRange(-60, 6, 0.01); gain_.setSliderStyle(juce::Slider::LinearVertical);
         gain_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 100, 26); gain_.setTextValueSuffix(" dB"); gain_.setDoubleClickReturnValue(true, 0);
@@ -33,6 +38,8 @@ public:
         const auto found = source.project->tracks.find(track_);
         if (!track_.empty() && found == source.project->tracks.end()) { setEnabled(false); return; }
         name_ = track_.empty() ? juce::String::fromUTF8("마스터") : juce::String(found->second.name);
+        heading_.setButtonText(name_);
+        heading_.setToggleState(selection_.track() == track_, juce::dontSendNotification);
         const auto title = name_ + juce::String::fromUTF8(" 볼륨 데시벨"); gain_.setTitle(title);
         mute_.setTitle(name_ + juce::String::fromUTF8(" 음소거")); solo_.setTitle(name_ + juce::String::fromUTF8(" 솔로"));
         if (gesture_ && (source.generation != gesture_->source.generation || source.revision != gesture_->source.revision)) gesture_->cancelled = true;
@@ -57,7 +64,7 @@ public:
         g.fillAll(juce::Colour(track_.empty() ? 0xff29313a : 0xff1d2731));
         g.setColour(juce::Colour(0xff344352)); g.drawRect(getLocalBounds());
         g.setColour(juce::Colour(track_.empty() ? 0xfff1c979 : 0xffdce7f3)); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        g.drawFittedText(name_, 12, 10, 150, 36, juce::Justification::centred, 2);
+        if (!heading_.isVisible()) g.drawFittedText(name_, 12, 10, 150, 36, juce::Justification::centred, 2);
         for (int channel = 0; channel < 2; ++channel) {
             const int x = 126 + channel * 16;
             const juce::Rectangle<float> area { static_cast<float>(x), 100, 10, 254 };
@@ -75,6 +82,7 @@ public:
     }
     void resized() override
     {
+        heading_.setBounds(10, 8, 154, 36);
         mute_.setBounds(12, 54, 46, 28); solo_.setBounds(64, 54, 46, 28);
         gain_.setBounds(14, 94, 96, 294); pan_.setBounds(12, 424, 150, 50);
     }
@@ -107,6 +115,8 @@ private:
     DesktopController& controller_;
     project::Id track_;
     juce::String name_;
+    TrackSelection selection_;
+    juce::TextButton heading_;
     juce::Slider gain_, pan_;
     juce::TextButton mute_ { "M" }, solo_ { "S" };
     std::optional<Gesture> gesture_;
@@ -116,7 +126,8 @@ private:
 
 class MixerPanel final : public juce::Component, private juce::Timer {
 public:
-    explicit MixerPanel(DesktopController& controller) : controller_(controller)
+    explicit MixerPanel(DesktopController& controller, TrackSelection selection)
+        : controller_(controller), selection_(std::move(selection))
     {
         setSize(1000, 622); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(false, true);
         for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_, &automation_, &plugins_ }) addAndMakeVisible(button);
@@ -150,7 +161,8 @@ private:
         if (ids == ids_ && source.generation == generation_) return;
         channels_.clear(); ids_ = std::move(ids); generation_ = source.generation;
         for (std::size_t index = 0; index < ids_.size(); ++index) {
-            auto strip = std::make_unique<MixerStrip>(controller_, ids_[index]); strips_.addAndMakeVisible(*strip);
+            auto strip = std::make_unique<MixerStrip>(controller_, ids_[index], selection_);
+            strips_.addAndMakeVisible(*strip);
             strip->setBounds(static_cast<int>(index) * 182, 0, 174, 480); channels_.push_back(std::move(strip));
         }
         strips_.setSize(std::max(968, static_cast<int>(ids_.size()) * 182), 480);
@@ -165,6 +177,7 @@ private:
         status_.setText(controller_.status(), juce::dontSendNotification);
     }
     DesktopController& controller_;
+    TrackSelection selection_;
     juce::Viewport viewport_;
     juce::Component strips_;
     std::vector<std::unique_ptr<MixerStrip>> channels_;
@@ -184,9 +197,9 @@ private:
 
 }
 
-std::unique_ptr<juce::Component> createMixerPanel(DesktopController& controller)
+std::unique_ptr<juce::Component> createMixerPanel(DesktopController& controller, TrackSelection selection)
 {
-    return std::make_unique<MixerPanel>(controller);
+    return std::make_unique<MixerPanel>(controller, std::move(selection));
 }
 
 }

@@ -25,9 +25,11 @@ public:
     void splitSelected();
     void deleteSelected();
     void selectClip(project::Id);
+    void selectTrack(project::Id);
     void showAutomationLane(project::Id lane);
     [[nodiscard]] std::optional<DesktopController::ImportPlacement> importPlacement(juce::Point<int>) const;
     [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
+    [[nodiscard]] const project::Id& selectedTrack() const { return selectedTrack_; }
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;
     std::function<void(project::Id)> onMidiEdit;
@@ -89,7 +91,7 @@ private:
     project::Id generation_;
     std::shared_ptr<const project::Project> compSource_;
     project::CompClips comp_;
-    project::Id primary_;
+    project::Id primary_, selectedTrack_;
     std::set<project::Id> selected_;
     std::optional<project::ClipClipboard> clipboard_;
     juce::File clipboardFolder_;

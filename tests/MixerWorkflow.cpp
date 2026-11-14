@@ -4,11 +4,14 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <thread>
 
 namespace ayotbi::desktop::testing {
 namespace {
 namespace te = tracktion::engine;
+constexpr int audioBlockSize = 256;
+
 void require(bool condition, const std::string& message) { if (!condition) throw std::runtime_error(message); }
 template <typename T> T stored(storage::StoreResult<T> result)
 {
@@ -67,8 +70,8 @@ private:
         });
         auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
         te::HostedAudioDeviceInterface::Parameters parameters;
-        parameters.sampleRate = 48000; parameters.blockSize = 256; parameters.inputChannels = 0; parameters.outputChannels = 2;
-        hosted.initialise(parameters); hosted.prepareToPlay(48000, 256);
+        parameters.sampleRate = 48000; parameters.blockSize = audioBlockSize; parameters.inputChannels = 0; parameters.outputChannels = 2;
+        hosted.initialise(parameters); hosted.prepareToPlay(48000, audioBlockSize);
         require(engine_->getDeviceManager().deviceManager.getCurrentAudioDeviceType() == "Hosted Device", "Mixer test opened a physical driver");
         edit_ = &runtime().edit();
         engine_->getDeviceManager().deviceManager.sendChangeMessage();
@@ -77,13 +80,13 @@ private:
         edit_->dispatchPendingUpdatesSynchronously();
 
         audio_ = std::thread([this, &hosted] {
-            juce::AudioBuffer<float> audio(2, 256); juce::MidiBuffer midi; auto next = std::chrono::steady_clock::now();
+            juce::AudioBuffer<float> audio(2, audioBlockSize); juce::MidiBuffer midi; auto next = std::chrono::steady_clock::now();
             while (!stopping_.load()) {
                 audio.clear(); midi.clear(); hosted.processBlock(audio, midi);
                 const int offset = count_.load(std::memory_order_relaxed);
-                if (offset + 256 <= capture_.getNumSamples()) {
-                    for (int channel = 0; channel < 2; ++channel) capture_.copyFrom(channel, offset, audio, channel, 0, 256);
-                    count_.store(offset + 256, std::memory_order_release);
+                if (offset + audioBlockSize <= capture_.getNumSamples()) {
+                    for (int channel = 0; channel < 2; ++channel) capture_.copyFrom(channel, offset, audio, channel, 0, audioBlockSize);
+                    count_.store(offset + audioBlockSize, std::memory_order_release);
                 }
                 next += std::chrono::microseconds(5333); std::this_thread::sleep_until(next);
             }
@@ -140,10 +143,13 @@ private:
     {
         try {
             require(juce::Time::getMillisecondCounterHiRes() - started_ < 15000, "Mixer workflow exceeded deadline");
-            const auto a = runtime().readLevels("a"), b = runtime().readLevels("b"), master = runtime().readLevels({});
             const int samples = count_.load(std::memory_order_acquire);
             if (phase_ == 0 && samples < 24000) return;
             if (phase_ > 0 && phase_ < 14 && samples - marker_ < 4864) return;
+
+            if (phase_ < 14 && !meterWindowReady(samples)) return;
+            const auto a = runtime().readLevels("a"), b = runtime().readLevels("b"), master = runtime().readLevels({});
+
             const double quiet = 0.25 * std::pow(10.0, -6.0 / 20), quieter = 0.25 * std::pow(10.0, -9.0 / 20);
             switch (phase_) {
                 case 0:
@@ -202,6 +208,24 @@ private:
             }
         } catch (const std::exception& error) { stopTimer(); stopAudio(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
+
+    bool meterWindowReady(int samples)
+    {
+        if (!meterWindowStart_) {
+            // The meters accumulate peaks, including any samples from the gain ramp.
+            (void)runtime().readLevels("a");
+            (void)runtime().readLevels("b");
+            (void)runtime().readLevels({});
+            meterWindowStart_ = count_.load(std::memory_order_acquire);
+            return false;
+        }
+
+        // One block may already be in flight while clearing the meters.
+        if (samples - *meterWindowStart_ < 2 * audioBlockSize) return false;
+        meterWindowStart_.reset();
+        return true;
+    }
+
     void saveAndReopen()
     {
         const auto source = session_->editor().snapshot();
@@ -224,6 +248,7 @@ private:
     std::atomic<int> count_ { 0 };
     std::atomic_bool stopping_ { false };
     std::thread audio_;
+    std::optional<int> meterWindowStart_;
     int phase_ = 0, marker_ = 0, preparations_ = 0, requests_ = 0;
     double started_ = juce::Time::getMillisecondCounterHiRes();
 };

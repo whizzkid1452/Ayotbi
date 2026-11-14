@@ -191,40 +191,42 @@ TakeEditResult planTakeEdit(const Project& project, const TakeEdit& edit)
                 for (const auto& [id, clip] : group.audioTakes) result.commands.push_back(Put<AudioClip> { id, clip });
                 for (const auto& [id, clip] : group.midiTakes) result.commands.push_back(Put<MidiClip> { id, clip });
                 return result;
-            } else if constexpr (std::is_same_v<Operation, UseWholeTake>) {
-                const auto range = takeRange(project, group, operation.takeId);
-                if (!range) return failure(operation.groupId, "missing_take", "선택한 테이크를 찾을 수 없습니다.");
-
-                group.sections = { { operation.takeId, range->begin, range->end, true } };
             } else {
-                const auto& selected = operation.section;
-                if (selected.wholeTake || !validTakeSection(project, group, selected))
-                    return failure(operation.groupId, "invalid_take_range", "구간이 선택한 테이크 안에 있어야 합니다.");
+                if constexpr (std::is_same_v<Operation, UseWholeTake>) {
+                    const auto range = takeRange(project, group, operation.takeId);
+                    if (!range) return failure(operation.groupId, "missing_take", "선택한 테이크를 찾을 수 없습니다.");
 
-                std::vector<TakeSection> sections { selected };
-                for (auto section : group.sections) {
-                    if (section.wholeTake) {
-                        const auto range = *takeRange(project, group, section.takeId);
-                        section = { section.takeId, range.begin, range.end };
-                    }
-                    if (section.end <= selected.begin || selected.end <= section.begin) {
-                        sections.push_back(section);
-                        continue;
-                    }
-                    if (section.begin < selected.begin) sections.push_back({ section.takeId, section.begin, selected.begin });
-                    if (selected.end < section.end) sections.push_back({ section.takeId, selected.end, section.end });
-                }
-                std::sort(sections.begin(), sections.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
+                    group.sections = { { operation.takeId, range->begin, range->end, true } };
+                } else {
+                    const auto& selected = operation.section;
+                    if (selected.wholeTake || !validTakeSection(project, group, selected))
+                        return failure(operation.groupId, "invalid_take_range", "구간이 선택한 테이크 안에 있어야 합니다.");
 
-                group.sections.clear();
-                for (const auto& section : sections) {
-                    if (!group.sections.empty() && group.sections.back().takeId == section.takeId && group.sections.back().end == section.begin)
-                        group.sections.back().end = section.end;
-                    else
-                        group.sections.push_back(section);
+                    std::vector<TakeSection> sections { selected };
+                    for (auto section : group.sections) {
+                        if (section.wholeTake) {
+                            const auto range = *takeRange(project, group, section.takeId);
+                            section = { section.takeId, range.begin, range.end };
+                        }
+                        if (section.end <= selected.begin || selected.end <= section.begin) {
+                            sections.push_back(section);
+                            continue;
+                        }
+                        if (section.begin < selected.begin) sections.push_back({ section.takeId, section.begin, selected.begin });
+                        if (selected.end < section.end) sections.push_back({ section.takeId, selected.end, section.end });
+                    }
+                    std::sort(sections.begin(), sections.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
+
+                    group.sections.clear();
+                    for (const auto& section : sections) {
+                        if (!group.sections.empty() && group.sections.back().takeId == section.takeId && group.sections.back().end == section.begin)
+                            group.sections.back().end = section.end;
+                        else
+                            group.sections.push_back(section);
+                    }
                 }
+                return Apply { { Put<TakeGroup> { operation.groupId, std::move(group), PutMode::replace } } };
             }
-            return Apply { { Put<TakeGroup> { operation.groupId, std::move(group), PutMode::replace } } };
         }
     }, edit);
 }

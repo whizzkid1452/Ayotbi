@@ -101,7 +101,10 @@ private:
             const auto status = task_->runJob();
             require(task_->errorMessage.isEmpty(), task_->errorMessage.toRawUTF8());
             const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / (1 + plan_.settings.stems.size()));
-            if (percent != percent_) { percent_ = percent; json("progress.json", { { "progress", percent / 100.0 } }); }
+            if (percent != percent_) {
+                writeRenderProgress(folder_, percent / 100.0);
+                percent_ = percent;
+            }
             if (status == juce::ThreadPoolJob::jobNeedsRunningAgain) { triggerAsyncUpdate(); return; }
             task_.reset(); rendering_.reset(); runtime_.reset();
             outputs_.push_back(inspectWav(folder_.getChildFile(name_), plan_));

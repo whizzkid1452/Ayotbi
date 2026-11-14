@@ -78,17 +78,19 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         };
     };
 
-    bindTool(input_, [this] { return createAudioInputPanel(controller_); });
-    bindTool(mixer_, [this] { return createMixerPanel(controller_); });
-    bindTool(plugins_, [this] { return createPluginLatencyPanel(controller_); });
+    const TrackSelection trackSelection { [this] { return timeline_.selectedTrack(); },
+        [this](project::Id id) { timeline_.selectTrack(std::move(id)); } };
+    bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection); });
+    bindTool(mixer_, [this, trackSelection] { return createMixerPanel(controller_, trackSelection); });
+    bindTool(plugins_, [this, trackSelection] { return createPluginLatencyPanel(controller_, trackSelection); });
     bindTool(automation_, [this] {
         return createAutomationPanel(controller_, [this](project::Id lane) {
             timeline_.showAutomationLane(std::move(lane));
             timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
         });
     });
-    bindTool(routing_, [this] { return createRoutingPanel(controller_); });
-    bindTool(midi_, [this] { return createMidiInputPanel(controller_); });
+    bindTool(routing_, [this, trackSelection] { return createRoutingPanel(controller_, trackSelection); });
+    bindTool(midi_, [this, trackSelection] { return createMidiInputPanel(controller_, trackSelection); });
     bindTool(piano_, [this] { return createPianoRollPanel(controller_, timeline_.selectedClip()); });
     bindTool(markers_, [this] { return createMarkerPanel(controller_); });
     bindTool(takes_, [this] { return createTakePanel(controller_, timeline_); });
@@ -730,9 +732,9 @@ void Workspace::insertSound(int row)
     const auto position = project::ticksAtSeconds(*source.project, std::max(0.0, controller_.positionSeconds()));
     if (!position) return;
 
-    project::Id target;
-    if (const auto clip = source.project->audioClips.find(timeline_.selectedClip()); clip != source.project->audioClips.end())
-        target = clip->second.trackId;
+    auto target = timeline_.selectedTrack();
+    const auto track = source.project->tracks.find(target);
+    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio) target.clear();
 
     controller_.importFile(soundResults_[static_cast<std::size_t>(row)],
         DesktopController::ImportPlacement { target, project::snapTicks(*position, controller_.snapStep()) });

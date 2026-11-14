@@ -18,7 +18,7 @@ private:
             if (controller_->busy()) return;
             switch (stage_) {
             case 0:
-                require(controller_->snapshot().project->tracks.size() == 2, "Version demo failed");
+                require(controller_->snapshot().project->tracks.size() == 2, "Version demo failed: " + controller_->status().toStdString());
                 controller_->save(); ++stage_; break;
             case 1: {
                 require(!controller_->dirty() && controller_->savedDocumentHash(), "Version source not saved");

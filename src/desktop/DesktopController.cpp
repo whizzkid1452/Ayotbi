@@ -1,6 +1,7 @@
 #include "DesktopController.h"
 #include "NativePluginEditor.h"
 #include "engine/DeviceUpdates.h"
+#include "storage/JuceFilePath.h"
 
 #include <cmath>
 
@@ -93,7 +94,7 @@ storage::StoreResult<std::vector<ImportedAudio>> makeDemo(
 }
 
 DesktopController::DesktopController(juce::File folder, juce::File pluginCatalogue)
-    : folder_(std::move(folder)), store_(std::make_shared<storage::ProjectStore>(folder_.getFullPathName().toStdString())),
+    : folder_(std::move(folder)), store_(std::make_shared<storage::ProjectStore>(storage::filePath(folder_))),
       completion_(std::make_shared<Completion>(Completion { this }))
 {
     engine_ = std::make_unique<te::Engine>(std::make_unique<DesktopStorage>(folder_.getChildFile(".local/engine")),
@@ -346,7 +347,7 @@ void DesktopController::createProject()
 
     const auto folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("Ayotbi/Projects").getChildFile(juce::Uuid().toString());
-    auto store = std::make_shared<storage::ProjectStore>(folder.getFullPathName().toStdString());
+    auto store = std::make_shared<storage::ProjectStore>(storage::filePath(folder));
     try {
         juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
         auto candidate = std::make_unique<session::ProjectSession>(newProject(), newId(),
@@ -461,14 +462,14 @@ void DesktopController::open(const juce::File& folder)
         auto selected = folder; std::shared_ptr<storage::ProjectStore> store;
         storage::StoreResult<storage::StoredProject> loadedProject;
         try {
-            const auto text = folder.getFullPathName().toStdString(); auto root = std::filesystem::path(std::u8string(text.begin(), text.end()));
+            auto root = storage::filePath(folder);
             const bool managedMain = std::filesystem::is_directory(root / ".git") && std::filesystem::exists(root / ".git/ayotbi-project.json");
             const bool managedLinked = std::filesystem::is_regular_file(root / ".git") && std::filesystem::exists(root / ".local/ayotbi-workspace.json");
             if (managedMain || managedLinked) {
                 auto active = version::GitRepository(root).activeWorkspace();
                 if (const auto* error = std::get_if<storage::StoreError>(&active)) throw *error;
-                root = std::get<std::filesystem::path>(std::move(active)); const auto bytes = root.u8string();
-                selected = juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size())));
+                root = std::get<std::filesystem::path>(std::move(active));
+                selected = storage::juceFile(root);
             }
             store = std::make_shared<storage::ProjectStore>(root); loadedProject = store->load();
         } catch (const storage::StoreError& error) { loadedProject = error; }

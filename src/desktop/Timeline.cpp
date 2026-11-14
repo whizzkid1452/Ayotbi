@@ -35,6 +35,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     std::erase_if(valid, [&](const auto& id) { return !project.audioClips.contains(id) && !project.midiClips.contains(id); });
     if (generation_ != snapshot.generation) {
         valid.clear();
+        selectedTrack_.clear();
         automationLane_.clear();
         if (clipboard_ && (clipboard_->source->id != project.id || clipboardFolder_ != controller_.folder()))
             clipboard_.reset();
@@ -43,6 +44,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         generation_ = snapshot.generation;
     }
 
+    if (!project.tracks.contains(selectedTrack_)) selectedTrack_.clear();
     selectClips(std::move(valid), primary_);
     automationTrack_.reset();
     const auto lane = project.automation.find(automationLane_);
@@ -278,6 +280,15 @@ void Timeline::selectClip(project::Id id)
     else selectClips({ id }, id);
 }
 
+void Timeline::selectTrack(project::Id id)
+{
+    if (!controller_.snapshot().project->tracks.contains(id) || selectedTrack_ == id) return;
+
+    selectedTrack_ = std::move(id);
+    selectClips({});
+    repaint();
+}
+
 void Timeline::selectClips(std::set<project::Id> ids, project::Id primary)
 {
     if (!ids.contains(primary)) primary = ids.empty() ? project::Id {} : *ids.begin();
@@ -285,6 +296,11 @@ void Timeline::selectClips(std::set<project::Id> ids, project::Id primary)
 
     selected_ = std::move(ids);
     primary_ = std::move(primary);
+    const auto source = controller_.snapshot();
+    if (const auto clip = source.project->audioClips.find(primary_); clip != source.project->audioClips.end())
+        selectedTrack_ = clip->second.trackId;
+    else if (const auto midi = source.project->midiClips.find(primary_); midi != source.project->midiClips.end())
+        selectedTrack_ = midi->second.trackId;
     if (onSelection) onSelection();
     repaint();
 }
@@ -467,6 +483,10 @@ void Timeline::paint(juce::Graphics& g)
         const auto& trackId = project.trackOrder[index];
         const auto& track = project.tracks.at(trackId);
         const auto colour = colours[index % std::size(colours)];
+        if (selectedTrack_ == trackId) {
+            g.setColour(colour.withAlpha(0.16f));
+            g.fillRect(0, y, headerWidth, trackHeight);
+        }
         g.setColour(grid); g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));
         g.setColour(colour); g.fillRoundedRectangle(12.0f, static_cast<float>(y + 22), 3.0f, 56.0f, 1.5f);
         g.setColour(text); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
@@ -583,6 +603,10 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
             return;
         }
     }
+    if (!popup && event.x < headerWidth) {
+        if (const auto row = trackRowAt(event.y, project.trackOrder.size())) selectTrack(project.trackOrder[*row]);
+        if (event.y >= rulerHeight) return;
+    }
     if (event.y < rulerHeight) {
         if (!popup && event.mods.isShiftDown() && event.x >= headerWidth) {
             const auto step = controller_.snapStep();
@@ -625,7 +649,10 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     const bool hit = beginDrag(clipAt(project, project.audioClips, event.getPosition()))
         || beginDrag(clipAt(project, project.midiClips, event.getPosition()));
     if (popup) showEditMenu(event.getScreenPosition());
-    else if (!hit && !event.mods.isShiftDown()) selectClips({});
+    else if (!hit && !event.mods.isShiftDown()) {
+        if (const auto row = trackRowAt(event.y, project.trackOrder.size())) selectTrack(project.trackOrder[*row]);
+        selectClips({});
+    }
 }
 
 void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, double delta)

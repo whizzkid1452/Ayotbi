@@ -27,7 +27,6 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     auto* settings = preferences_.getUserSettings();
     favourites_.addLines(settings->getValue("favouriteSounds"));
     recentProjects_.addLines(settings->getValue("recentProjects"));
-    previousFolder_ = controller_.folder();
     addAndMakeVisible(sourceControl_);
     sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel) { showTool(std::move(panel)); };
     sourceControl_.onToggle = [this] {
@@ -82,7 +81,12 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     bindTool(input_, [this] { return createAudioInputPanel(controller_); });
     bindTool(mixer_, [this] { return createMixerPanel(controller_); });
     bindTool(plugins_, [this] { return createPluginLatencyPanel(controller_); });
-    bindTool(automation_, [this] { return createAutomationPanel(controller_); });
+    bindTool(automation_, [this] {
+        return createAutomationPanel(controller_, [this](project::Id lane) {
+            timeline_.showAutomationLane(std::move(lane));
+            timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+        });
+    });
     bindTool(routing_, [this] { return createRoutingPanel(controller_); });
     bindTool(midi_, [this] { return createMidiInputPanel(controller_); });
     bindTool(piano_, [this] { return createPianoRollPanel(controller_, timeline_.selectedClip()); });
@@ -236,6 +240,10 @@ void Workspace::showLibrary(bool visible)
 
 void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextButton* tab)
 {
+    if (activeTab_ == &automation_ && tab != &automation_) {
+        timeline_.showAutomationLane({});
+        timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    }
     toolViewport_.setViewedComponent(nullptr, false);
     if (activeTab_) activeTab_->setToggleState(false, juce::dontSendNotification);
 
@@ -254,6 +262,10 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
 void Workspace::closeTool()
 {
     if (activeTab_ == &render_) controller_.stopPreview();
+    if (activeTab_ == &automation_) {
+        timeline_.showAutomationLane({});
+        timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    }
     toolViewport_.setViewedComponent(nullptr, false);
     tool_.reset();
     if (activeTab_) activeTab_->setToggleState(false, juce::dontSendNotification);
@@ -264,19 +276,79 @@ void Workspace::closeTool()
     resized();
 }
 
+void Workspace::storeProjectPreferences()
+{
+    if (projectPreferencesKey_.isEmpty() || !controller_.storedDocumentHash()) return;
+
+    const auto transport = controller_.transportSettings();
+    juce::DynamicObject::Ptr data = new juce::DynamicObject;
+    data->setProperty("schema", 1);
+    data->setProperty("zoom", zoom_.getValue());
+    data->setProperty("grid", static_cast<int>(transport.grid));
+    data->setProperty("metronome", static_cast<int>(transport.metronome));
+    data->setProperty("countIn", static_cast<int>(transport.countIn));
+    if (transport.loop) {
+        data->setProperty("loopBegin", juce::var(static_cast<juce::int64>(transport.loop->begin.value)));
+        data->setProperty("loopEnd", juce::var(static_cast<juce::int64>(transport.loop->end.value)));
+        data->setProperty("loopEnabled", transport.loop->enabled);
+        data->setProperty("punch", transport.punch);
+    }
+
+    preferences_.getUserSettings()->setValue(projectPreferencesKey_, juce::JSON::toString(juce::var(data.get()), true));
+}
+
+void Workspace::refreshProjectPreferences()
+{
+    if (controller_.renderListening()) {
+        projectPreferencesKey_.clear();
+        return;
+    }
+
+    const auto path = controller_.folder().getFullPathName();
+    const auto id = juce::String(controller_.snapshot().project->id);
+    const auto key = "projectUi." + juce::URL::addEscapeChars(path + "\n" + id, true);
+    auto* settings = preferences_.getUserSettings();
+    if (projectPreferencesKey_ != key) {
+        projectPreferencesKey_ = key;
+        recentProjectRegistered_ = false;
+        TransportSettings transport;
+        double zoom = 90.0;
+        const auto saved = juce::JSON::parse(settings->getValue(key));
+        if (static_cast<int>(saved.getProperty("schema", 0)) == 1) {
+            const auto readChoice = [&](const char* name, auto fallback, auto last) {
+                const int value = static_cast<int>(saved.getProperty(name, static_cast<int>(fallback)));
+                return value >= 1 && value <= static_cast<int>(last) ? static_cast<decltype(fallback)>(value) : fallback;
+            };
+            transport.grid = readChoice("grid", transport.grid, project::GridDivision::thirtySecond);
+            transport.metronome = readChoice("metronome", transport.metronome, MetronomeMode::recordingOnly);
+            transport.countIn = readChoice("countIn", transport.countIn, engine::RecordingCountIn::twoBars);
+            const auto begin = static_cast<juce::int64>(saved.getProperty("loopBegin", -1));
+            const auto end = static_cast<juce::int64>(saved.getProperty("loopEnd", -1));
+            if (begin >= 0 && end > begin)
+                transport.loop = PlaybackLoop { { begin }, { end }, static_cast<bool>(saved.getProperty("loopEnabled", false)) };
+            transport.punch = static_cast<bool>(saved.getProperty("punch", false));
+            zoom = static_cast<double>(saved.getProperty("zoom", zoom));
+        }
+
+        controller_.restoreTransportSettings(transport);
+        zoom_.setValue(std::isfinite(zoom) ? zoom : 90.0, juce::dontSendNotification);
+        timeline_.setZoom(zoom_.getValue());
+        viewport_.setViewPosition(0, 0);
+    }
+
+    if (!recentProjectRegistered_ && controller_.storedDocumentHash()) {
+        recentProjects_.removeString(path);
+        recentProjects_.insert(0, path);
+        while (recentProjects_.size() > 8) recentProjects_.remove(recentProjects_.size() - 1);
+        settings->setValue("recentProjects", recentProjects_.joinIntoString("\n"));
+        recentProjectRegistered_ = true;
+    }
+    storeProjectPreferences();
+}
+
 void Workspace::refresh()
 {
-    const auto folder = controller_.folder();
-    if (!controller_.renderListening() && (folder != previousFolder_ || recentProjects_.isEmpty())) {
-        previousFolder_ = folder;
-        if (folder.getChildFile("project.json").existsAsFile()) {
-            const auto path = folder.getFullPathName();
-            recentProjects_.removeString(path);
-            recentProjects_.insert(0, path);
-            while (recentProjects_.size() > 8) recentProjects_.remove(recentProjects_.size() - 1);
-            preferences_.getUserSettings()->setValue("recentProjects", recentProjects_.joinIntoString("\n"));
-        }
-    }
+    refreshProjectPreferences();
 
     if (tool_ && toolGeneration_ != controller_.snapshot().generation) {
         if (activeTab_ == &render_ && controller_.renderListening())

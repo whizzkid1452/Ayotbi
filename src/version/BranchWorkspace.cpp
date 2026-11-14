@@ -18,7 +18,8 @@ std::vector<Worktree> readWorktrees(const std::string& output)
         else if (field.starts_with("worktree ")) entry.folder = fs::weakly_canonical(path(field.substr(9)));
         else if (field.starts_with("branch refs/heads/")) entry.branch = field.substr(18);
     }
-    if (!entry.folder.empty()) result.push_back(std::move(entry)); return result;
+    if (!entry.folder.empty()) result.push_back(std::move(entry));
+    return result;
 }
 void directories(const fs::path& primary)
 {

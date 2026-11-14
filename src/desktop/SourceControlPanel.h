@@ -26,13 +26,13 @@ private:
 
     void timerCallback() override;
     void refreshGraph();
+    void searchGraph(bool next);
     int getNumRows() override;
     void paintListBoxItem(int, juce::Graphics&, int, int, bool) override;
     juce::String getNameForRow(int) override;
     void listBoxItemDoubleClicked(int, const juce::MouseEvent&) override;
+    void returnKeyPressed(int index) override { compare(index); }
     void compare(int);
-
-
     DesktopController& controller_;
     juce::File loadedFolder_;
     bool expanded_ = false, showChanges_ = true, showGraph_ = true;
@@ -40,8 +40,12 @@ private:
     juce::Label title_, changeRow_, status_;
     juce::TextButton github_ { "GitHub PR" };
     juce::TextButton compareChanges_ { juce::String::fromUTF8("음악 변경 비교") };
+    juce::TextButton moreCommits_ { juce::String::fromUTF8("이전 커밋 더 보기") };
+    juce::ComboBox graphReference_;
+    juce::TextEditor graphSearch_;
     juce::ListBox graph_;
     std::vector<version::GraphEntry> commits_;
+    std::vector<version::GraphReference> references_;
     std::vector<GraphRow> rows_;
 
 };

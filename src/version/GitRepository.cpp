@@ -19,7 +19,8 @@ fs::path path(const std::string& text) { return fs::path(std::u8string(text.begi
 std::string hash(const std::string& text) { return picosha2::hash256_hex_string(text.begin(), text.end()); }
 std::string trim(std::string text)
 {
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back(); return text;
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    return text;
 }
 bool oid(const std::string& value) { return value.size() == 40 && value.find_first_not_of("0123456789abcdef") == std::string::npos; }
 void require(bool condition, const char* code, const std::string& message) { if (!condition) throw Failure(code, message); }
@@ -361,25 +362,59 @@ storage::StoreResult<std::vector<HistoryEntry>> GitRepository::history(int limit
     } catch (const std::exception& value) { return error(value); }
 }
 
-storage::StoreResult<std::vector<GraphEntry>> GitRepository::graphHistory(int limit) const
+storage::StoreResult<GraphPage> GitRepository::graphHistory(int limit, std::size_t offset,
+    const std::string& reference, const std::vector<GraphReference>& expected) const
 {
     try {
         require(limit >= 1 && limit <= 100, "history_limit", "그래프는 한 번에 1~100개까지 조회합니다.");
+        require(offset == 0 || !expected.empty(), "git_graph_changed", "그래프를 먼저 새로고침해주세요.");
         const auto layout = readLayout();
-        const auto raw = checked(command({ "log", "--branches", "--remotes", "--topo-order", "--decorate=short",
-            "--max-count=" + std::to_string(limit), "-z", "--format=%H%x00%P%x00%D%x00%an%x00%s" }, root_, layout.adminDirectory));
+        const auto readReferences = [&] {
+            std::vector<GraphReference> references;
+            const auto raw = checked(command({ "for-each-ref", "--sort=refname", "--format=%(objectname) %(refname)",
+                "refs/heads/", "refs/remotes/" }, root_, layout.adminDirectory));
+            for (const auto& line : split(trim(raw), '\n')) {
+                const auto space = line.find(' ');
+                require(space != std::string::npos && oid(line.substr(0, space)), "git_graph",
+                    "Git 그래프의 참조 형식이 유효하지 않습니다.");
+                references.push_back({ line.substr(space + 1), line.substr(0, space) });
+            }
+            return references;
+        };
+        GraphPage page;
+        page.references = readReferences();
+        require(expected.empty() || expected == page.references, "git_graph_changed",
+            "브랜치 이력이 바뀌었습니다. 그래프를 새로고침해주세요.");
+
+        std::vector<std::string> args { "log", "--topo-order", "--decorate=short", "--skip=" + std::to_string(offset),
+            "--max-count=" + std::to_string(limit + 1), "-z", "--format=%H%x00%P%x00%D%x00%an%x00%s" };
+        const auto firstTip = args.size();
+        for (const auto& tip : page.references)
+            if (reference.empty() || tip.name == reference) args.push_back(tip.commit);
+
+        if (args.size() == firstTip) {
+            require(reference.empty(), "git_graph_changed", "브랜치가 없어졌습니다. 그래프를 새로고침해주세요.");
+            return page;
+        }
+
+        args.emplace_back("--");
+        const auto raw = checked(command(args, root_, layout.adminDirectory));
+        require(page.references == readReferences(), "git_graph_changed",
+            "조회 중 브랜치 이력이 바뀌었습니다. 그래프를 새로고침해주세요.");
         const auto fields = split(raw, '\0');
         require(fields.size() % 5 == 0, "git_graph", "Git 그래프의 커밋 메타데이터가 유효하지 않습니다.");
 
-        std::vector<GraphEntry> rows;
-        for (std::size_t index = 0; index < fields.size(); index += 5) {
+        const auto rowCount = std::min(fields.size() / 5, static_cast<std::size_t>(limit));
+        page.entries.reserve(rowCount);
+        for (std::size_t index = 0; index < rowCount * 5; index += 5) {
             const auto parents = split(fields[index + 1], ' ');
             require(oid(fields[index]) && std::all_of(parents.begin(), parents.end(), oid),
                 "git_graph", "Git 그래프의 커밋 식별자가 유효하지 않습니다.");
-            rows.push_back({ fields[index], fields[index + 4], fields[index + 3], fields[index + 2], parents });
+            page.entries.push_back({ fields[index], fields[index + 4], fields[index + 3], fields[index + 2], parents });
         }
 
-        return rows;
+        page.hasMore = fields.size() / 5 > rowCount;
+        return page;
     } catch (const std::exception& failure) { return detail::error(failure); }
 }
 

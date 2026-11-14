@@ -372,7 +372,8 @@ void DesktopController::activateProject(std::unique_ptr<session::ProjectSession>
 
     versionRepository_.reset();
     versionHistory_.clear();
-    versionGraph_.clear();
+    versionGraph_ = {};
+    versionGraphReference_.clear();
     versionStatus_ = juce::String::fromUTF8("새 프로젝트의 버전 이력을 확인해주세요.");
     clearVersionReview();
     branches_.clear();

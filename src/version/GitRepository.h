@@ -56,6 +56,15 @@ struct GraphEntry {
     std::vector<std::string> parents;
     bool operator==(const GraphEntry&) const = default;
 };
+struct GraphReference {
+    std::string name, commit;
+    bool operator==(const GraphReference&) const = default;
+};
+struct GraphPage {
+    std::vector<GraphEntry> entries;
+    std::vector<GraphReference> references;
+    bool hasMore = false;
+};
 enum class CommitStage { prepared, objectWritten, refUpdated, indexPublished };
 
 struct BranchRef { std::string name, commit; };
@@ -102,7 +111,8 @@ public:
     [[nodiscard]] storage::StoreResult<CommitResult> commitSaved(const CommitRequest&, const std::function<bool()>& cancelled = {},
         const std::function<void(CommitStage)>& observer = {});
     [[nodiscard]] storage::StoreResult<std::vector<HistoryEntry>> history(int limit = 25) const;
-    [[nodiscard]] storage::StoreResult<std::vector<GraphEntry>> graphHistory(int limit = 80) const;
+    [[nodiscard]] storage::StoreResult<GraphPage> graphHistory(int limit = 80, std::size_t offset = 0,
+        const std::string& reference = {}, const std::vector<GraphReference>& expected = {}) const;
     [[nodiscard]] storage::StoreResult<RepositoryLayout> layout() const;
     [[nodiscard]] storage::StoreResult<std::vector<BranchInfo>> branches(int limit = 100) const;
     [[nodiscard]] storage::StoreResult<std::string> branchHead(const std::string&) const;

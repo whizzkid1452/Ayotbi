@@ -95,6 +95,19 @@ void run()
     const auto second = success(repository.commitSaved(request)); require(second.indexSynchronized, "Second index did not synchronize");
     history = success(repository.history()); require(history.size() == 2 && history.front().parents == std::vector<std::string> { first.commit }
         && history.front().message == request.message, "History parent/message lost");
+    (void) git(tools, song, { "update-ref", "refs/heads/earlier", first.commit });
+    const auto firstPage = success(repository.graphHistory(1));
+    require(firstPage.hasMore && firstPage.entries.size() == 1 && firstPage.entries.front().commit == second.commit,
+        "First graph page did not start at the latest commit");
+    const auto olderPage = success(repository.graphHistory(1, 1, {}, firstPage.references));
+    require(!olderPage.hasMore && olderPage.entries.size() == 1 && olderPage.entries.front().commit == first.commit,
+        "Second graph page duplicated or skipped history");
+    const auto filtered = success(repository.graphHistory(1, 0, "refs/heads/earlier"));
+    require(!filtered.hasMore && filtered.entries.size() == 1 && filtered.entries.front().commit == first.commit,
+        "Branch filter included a commit unreachable from the selected reference");
+    (void) git(tools, song, { "update-ref", "refs/heads/earlier", second.commit, first.commit });
+    failure(repository.graphHistory(1, 1, {}, firstPage.references), "git_graph_changed");
+
     // An unrelated native Git staging area is retained byte for byte.
     (void) git(tools, song, { "add", "--", "unrelated.txt" }); const auto indexBytes = storage::detail::readText(song / ".git/index");
     model.masterGainDb = -3; document = save(model, document); request.expectedDocumentHash = document; request.expectedHead = second.commit; request.message = "색인을 섞지 않는 커밋";

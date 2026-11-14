@@ -149,7 +149,19 @@ private:
         view.selectPoint("gesture-point"); require(view.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)), "Automation Delete not handled");
         require(controller_.snapshot().project->automation.at("gesture-auto").points.empty(), "Automation Delete did not remove selected point");
         require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *baseline.project, "Automation point delete Undo differs"); view.synchronize();
-        view.mouseDoubleClick(event(292, 170)); require(controller_.snapshot().project->automation.at("gesture-auto").points.size() == 2, "Automation double click did not create point");
+        view.setTimelineScale(90);
+        const auto expectedX = project::secondsAtTicks(*baseline.project, { 960 }) * 90;
+        require(std::abs(view.pointBounds("gesture-point").getCentreX() - expectedX) < 0.01,
+            "Automation point did not follow the Arrangement time scale");
+        view.setTimelineScale(180);
+        require(std::abs(view.pointBounds("gesture-point").getCentreX() - expectedX * 2) < 0.01,
+            "Automation point did not follow Arrangement zoom");
+        const project::Ticks laterPosition { baseline.project->ticksPerQuarter * 4 };
+        const auto laterX = project::secondsAtTicks(*baseline.project, laterPosition) * 180;
+        view.mouseDoubleClick(event(static_cast<float>(laterX), 170));
+        const auto& points = controller_.snapshot().project->automation.at("gesture-auto").points;
+        require(points.size() == 2 && points.at(view.selectedPoint()).position == laterPosition,
+            "Arrangement automation double-click did not use the shared time scale");
         require(controller_.execute(project::Undo {}) && controller_.execute(project::Undo {}) && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project, "Automation controller did not restore initial state");
     }
 

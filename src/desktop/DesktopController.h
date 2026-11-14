@@ -43,6 +43,14 @@ struct PlaybackLoop {
     bool operator==(const PlaybackLoop&) const = default;
 };
 
+struct TransportSettings {
+    project::GridDivision grid = project::GridDivision::sixteenth;
+    MetronomeMode metronome = MetronomeMode::off;
+    engine::RecordingCountIn countIn = engine::RecordingCountIn::off;
+    std::optional<PlaybackLoop> loop;
+    bool punch = false;
+};
+
 class DesktopController : private juce::Timer {
 public:
     explicit DesktopController(juce::File workspaceFolder, juce::File pluginCatalogue = {});
@@ -74,7 +82,10 @@ public:
     void commitVersion(version::Author, std::string message);
     [[nodiscard]] const std::optional<version::RepositoryStatus>& versionRepository() const { return versionRepository_; }
     [[nodiscard]] const std::vector<version::HistoryEntry>& versionHistory() const { return versionHistory_; }
-    [[nodiscard]] const std::vector<version::GraphEntry>& versionGraph() const { return versionGraph_; }
+    [[nodiscard]] const version::GraphPage& versionGraph() const { return versionGraph_; }
+    [[nodiscard]] const std::string& versionGraphReference() const { return versionGraphReference_; }
+    void selectVersionGraphReference(std::string reference);
+    void loadMoreVersions();
     [[nodiscard]] const std::optional<std::string>& storedDocumentHash() const { return documentHash_; }
     [[nodiscard]] const juce::String& versionStatus() const { return versionStatus_; }
     void refreshBranches();
@@ -130,6 +141,8 @@ public:
     void setRecordingCountIn(engine::RecordingCountIn);
     [[nodiscard]] MetronomeMode metronome() const { return metronome_; }
     [[nodiscard]] engine::RecordingCountIn recordingCountIn() const { return countIn_; }
+    [[nodiscard]] TransportSettings transportSettings() const;
+    void restoreTransportSettings(const TransportSettings&);
     bool execute(project::EditAction, std::optional<project::Id> undoGroup = {});
     bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
@@ -265,6 +278,7 @@ private:
     void startRecoverySave(bool checkpoint, bool manual);
     void failRecovery(const storage::StoreError&);
     void startVersionJob(bool initialise, std::optional<version::CommitRequest> commit = {});
+    void readVersionGraph(std::string reference, bool append);
     void startBranchListing(std::optional<std::string> create = {}, std::optional<std::string> startCommit = {});
     void startMergePreview(version::MergeRequest);
     void clearVersionReview();
@@ -325,7 +339,8 @@ private:
     bool versionWriting_ = false;
     std::optional<version::RepositoryStatus> versionRepository_;
     std::vector<version::HistoryEntry> versionHistory_;
-    std::vector<version::GraphEntry> versionGraph_;
+    version::GraphPage versionGraph_;
+    std::string versionGraphReference_;
     juce::String versionStatus_ = juce::String::fromUTF8("저장한 프로젝트를 버전으로 기록합니다.");
     std::vector<version::BranchInfo> branches_;
     juce::String branchStatus_ = juce::String::fromUTF8("브랜치를 열기 전에 재생·입력을 정지해주세요.");

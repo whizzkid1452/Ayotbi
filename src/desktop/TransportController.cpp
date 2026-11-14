@@ -27,6 +27,31 @@ std::optional<PlaybackLoop> DesktopController::playbackLoop() const
     return playbackLoop_->range;
 }
 
+TransportSettings DesktopController::transportSettings() const
+{
+    return { gridDivision_, metronome_, countIn_, playbackLoop(), punchRange().has_value() };
+}
+
+void DesktopController::restoreTransportSettings(const TransportSettings& settings)
+{
+    const auto source = snapshot();
+    const auto& project = *source.project;
+    gridDivision_ = project::gridStep(project, settings.grid) ? settings.grid : project::GridDivision::sixteenth;
+    metronome_ = settings.metronome;
+    countIn_ = settings.countIn;
+    playbackLoop_.reset();
+    punchEnabled_ = false;
+
+    if (settings.loop && loopTimeRange(project, *settings.loop)) {
+        const auto& range = *settings.loop;
+        playbackLoop_ = WorkspaceLoop { project.id, folder_, range };
+        punchEnabled_ = !range.enabled && settings.punch && project::validPunchRange(project, { range.begin, range.end });
+    }
+
+    applyPlaybackLoop();
+    applyMetronome();
+}
+
 bool DesktopController::setPlaybackLoop(project::Ticks begin, project::Ticks end)
 {
     if (editingLocked() || busy() || inputActive()) return false;

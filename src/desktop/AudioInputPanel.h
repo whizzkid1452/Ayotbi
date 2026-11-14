@@ -3,5 +3,5 @@
 #include "DesktopController.h"
 
 namespace ayotbi::desktop {
-[[nodiscard]] std::unique_ptr<juce::DialogWindow> createAudioInputWindow(DesktopController&);
+[[nodiscard]] std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController&);
 }

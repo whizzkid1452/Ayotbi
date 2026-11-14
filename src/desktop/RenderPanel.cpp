@@ -82,9 +82,14 @@ private:
             settings.sampleRateHz = rates[rate_.getSelectedItemIndex()]; settings.bitDepth = depths[depth_.getSelectedItemIndex()];
             settings.channels = channels_.getSelectedId(); settings.blockSize = blocks[block_.getSelectedItemIndex()];
             const auto& model = *controller_.snapshot().project;
-            if (stems_.getSelectedId() == 2) for (const auto& id : model.trackOrder) { if (model.tracks.at(id).kind != project::TrackKind::bus) settings.stems.push_back(id); }
-            else if (stems_.getSelectedId() > 2) settings.stems.push_back(trackOptions_.at(static_cast<std::size_t>(stems_.getSelectedId() - 3)));
-            controller_.exportWav(settings, juce::File(parent_.getText()));
+            if (stems_.getSelectedId() == 2) {
+                for (const auto& id : model.trackOrder)
+                    if (model.tracks.at(id).kind != project::TrackKind::bus) settings.stems.push_back(id);
+            } else if (stems_.getSelectedId() > 2) {
+                settings.stems.push_back(trackOptions_.at(static_cast<std::size_t>(stems_.getSelectedId() - 3)));
+            }
+
+            controller_.saveAndExportWav(std::move(settings), juce::File(parent_.getText()));
         } catch (const std::exception& error) { status_.setText(tr(error.what()), juce::dontSendNotification); }
     }
     void choose(bool package)
@@ -98,6 +103,7 @@ private:
     void timerCallback() override
     {
         const bool active = controller_.rendering(), locked = controller_.editingLocked();
+        export_.setButtonText(controller_.dirty() ? tr("저장 후 WAV 내보내기") : tr("WAV 내보내기"));
         save_.setEnabled(!controller_.busy() && !locked && !controller_.inputActive());
         export_.setEnabled(!controller_.busy() && !locked && !controller_.inputActive()); cancel_.setEnabled(active);
         listen_.setEnabled(!controller_.busy() && !controller_.inputActive()); play_.setEnabled(!active); stop_.setEnabled(!active);
@@ -120,12 +126,12 @@ private:
     juce::File shownOutput_;
     juce::String shownStatus_;
 };
-class RenderWindow final : public juce::DialogWindow {
-public:
-    explicit RenderWindow(DesktopController& controller) : DialogWindow(tr("WAV 내보내기·렌더 청취"), juce::Colour(0xff1c232c), true)
-    { setUsingNativeTitleBar(true); setContentOwned(new RenderPanel(controller), true); centreWithSize(820, 610); setVisible(true); }
-    void closeButtonPressed() override { setVisible(false); }
-};
+
 }
-std::unique_ptr<juce::DialogWindow> createRenderWindow(DesktopController& controller) { return std::make_unique<RenderWindow>(controller); }
+
+std::unique_ptr<juce::Component> createRenderPanel(DesktopController& controller)
+{
+    return std::make_unique<RenderPanel>(controller);
+}
+
 }

@@ -27,6 +27,9 @@ private:
     void chooseAudio();
     void chooseProject();
     void refreshClipInspector();
+    void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr);
+    void closeTool();
+    void showLibrary(bool visible);
     void applyFades();
     void applyClipGain();
     void applyCrossfade();
@@ -35,7 +38,15 @@ private:
     DesktopController controller_;
     Timeline timeline_;
     SourceControlPanel sourceControl_;
-    juce::Viewport viewport_;
+    juce::Viewport viewport_, toolViewport_;
+    std::unique_ptr<juce::Component> tool_;
+    juce::TextButton* activeTab_ = nullptr;
+    juce::TextButton closeTool_ { juce::String::fromUTF8("패널 닫기") };
+    juce::TextButton library_ { juce::String::fromUTF8("소리") };
+    juce::Component libraryPane_;
+    juce::Label libraryTitle_;
+    bool libraryVisible_ = true;
+    project::Id toolGeneration_;
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, open_ { juce::String::fromUTF8("열기") }, save_ { juce::String::fromUTF8("저장") },
         play_ { juce::String::fromUTF8("재생") }, stop_ { juce::String::fromUTF8("처음으로") }, undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     juce::Slider zoom_;
@@ -47,7 +58,7 @@ private:
     GridSelector grid_ { controller_ };
     juce::ComboBox metronome_, countIn_;
     project::ProjectSnapshot tempoSource_;
-    juce::Label status_, position_, recoveryStatus_;
+    juce::Label status_, position_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_, clipGainLabel_;
     juce::ComboBox clipSelector_;
     std::vector<project::Id> clipOptions_;
@@ -60,9 +71,10 @@ private:
     project::Id shownId_;
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
-    std::unique_ptr<juce::DialogWindow> inputWindow_, midiWindow_, pianoWindow_, mixerWindow_, recoveryWindow_, renderWindow_, markerWindow_, takeWindow_;
+
     juce::TextButton render_ { juce::String::fromUTF8("WAV 내보내기·청취") };
     juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
+    juce::TextButton piano_ { juce::String::fromUTF8("피아노롤") };
     juce::TextButton midi_ { juce::String::fromUTF8("미디·악기") }, mixer_ { juce::String::fromUTF8("믹서") };
 };
 

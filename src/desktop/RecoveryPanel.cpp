@@ -111,12 +111,12 @@ private:
     juce::TextButton projectSave_ { text("프로젝트 저장") }, play_ { text("재생") };
     juce::TextButton exportMidi_ { text("MIDI 원본 내보내기") }; std::unique_ptr<juce::FileChooser> chooser_;
 };
-class RecoveryWindow final : public juce::DialogWindow {
-public:
-    explicit RecoveryWindow(DesktopController& controller) : DialogWindow(text("자동 저장·복구"), juce::Colour(0xff17212b), true)
-    { setUsingNativeTitleBar(true); setContentOwned(new RecoveryPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true); }
-    void closeButtonPressed() override { setVisible(false); }
-};
+
 }
-std::unique_ptr<juce::DialogWindow> createRecoveryWindow(DesktopController& controller) { return std::make_unique<RecoveryWindow>(controller); }
+
+std::unique_ptr<juce::Component> createRecoveryPanel(DesktopController& controller)
+{
+    return std::make_unique<RecoveryPanel>(controller);
+}
+
 }

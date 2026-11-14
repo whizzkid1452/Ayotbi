@@ -364,5 +364,10 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
+std::unique_ptr<juce::Component> createPianoRollPanel(DesktopController& controller, project::Id clip)
+{
+    return std::make_unique<PianoRollPanel>(controller, std::move(clip));
+}
+
 std::unique_ptr<juce::DialogWindow> createPianoRollWindow(DesktopController& controller, project::Id clip) { return std::make_unique<PianoRollWindow>(controller, std::move(clip)); }
 }

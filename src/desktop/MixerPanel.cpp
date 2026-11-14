@@ -181,14 +181,12 @@ private:
     juce::Label status_;
     double lastPoll_ = juce::Time::getMillisecondCounterHiRes();
 };
-class MixerWindow final : public juce::DialogWindow {
-public:
-    explicit MixerWindow(DesktopController& controller) : DialogWindow(juce::String::fromUTF8("믹서"), juce::Colour(0xff141b23), true)
-    {
-        setUsingNativeTitleBar(true); setContentOwned(new MixerPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true);
-    }
-    void closeButtonPressed() override { setVisible(false); }
-};
+
 }
-std::unique_ptr<juce::DialogWindow> createMixerWindow(DesktopController& controller) { return std::make_unique<MixerWindow>(controller); }
+
+std::unique_ptr<juce::Component> createMixerPanel(DesktopController& controller)
+{
+    return std::make_unique<MixerPanel>(controller);
+}
+
 }

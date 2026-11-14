@@ -4,6 +4,6 @@
 
 namespace ayotbi::desktop {
 
-[[nodiscard]] std::unique_ptr<juce::DialogWindow> createMarkerWindow(DesktopController&);
+[[nodiscard]] std::unique_ptr<juce::Component> createMarkerPanel(DesktopController&);
 
 }

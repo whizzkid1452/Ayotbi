@@ -6,6 +6,7 @@ namespace ayotbi::version {
 
 struct RemoteLink {
     std::string origin, projectId, branch;
+    std::string githubRepository;
     bool operator==(const RemoteLink&) const = default;
 };
 
@@ -27,6 +28,7 @@ struct RemoteVersion {
     std::optional<std::pair<int, int>> incomingOutgoing;
 };
 
+[[nodiscard]] bool validGitHubRepository(const std::string&);
 [[nodiscard]] bool validRemoteOrigin(const std::string&);
 [[nodiscard]] storage::StoreResult<std::optional<RemoteLink>> readRemoteLink(const std::filesystem::path&);
 [[nodiscard]] storage::StoreResult<std::monostate> saveRemoteLink(const std::filesystem::path&, const RemoteLink&);

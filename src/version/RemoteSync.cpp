@@ -19,13 +19,18 @@ constexpr auto documentLimit = 64 * 1024 * 1024;
 void validateLink(const RemoteLink& link)
 {
     static const std::regex projectId(R"(^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)");
-    require(validRemoteOrigin(link.origin) && std::regex_match(link.projectId, projectId), "remote_settings",
+    const bool github = !link.githubRepository.empty();
+    const bool valid = github ? link.origin == "https://github.com" && validGitHubRepository(link.githubRepository)
+        : validRemoteOrigin(link.origin) && std::regex_match(link.projectId, projectId);
+    require(valid, "remote_settings",
         "HTTPS 협업 서버 주소와 프로젝트 식별자를 확인해주세요.");
     validateBranchText(link.branch);
 }
 
 std::string remoteUrl(const RemoteLink& link)
 {
+    if (!link.githubRepository.empty()) return link.origin + "/" + link.githubRepository + ".git";
+
     return link.origin + "/git/" + link.projectId + ".git";
 }
 
@@ -40,9 +45,28 @@ void writeLink(const RepositoryLayout& layout, const RemoteLink& link)
 {
     const auto staging = layout.primaryRoot / ".local/staging";
     storage::detail::ensureDirectory(staging);
-    storage::detail::atomicWrite(staging, layout.commonDirectory / "ayotbi-remote.json", Json{
-        { "version", 1 }, { "origin", link.origin }, { "projectId", link.projectId }, { "branch", link.branch }
-    }.dump(2));
+    Json data { { "version", 1 }, { "origin", link.origin }, { "projectId", link.projectId }, { "branch", link.branch } };
+    if (!link.githubRepository.empty()) data["githubRepository"] = link.githubRepository;
+
+    storage::detail::atomicWrite(staging, layout.commonDirectory / "ayotbi-remote.json", data.dump(2));
+}
+
+std::string encodeBasicAuth(std::string_view input)
+{
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    for (std::size_t offset = 0; offset < input.size(); offset += 3) {
+        const auto remaining = input.size() - offset;
+        const auto first = static_cast<unsigned char>(input[offset]);
+        const auto second = remaining > 1 ? static_cast<unsigned char>(input[offset + 1]) : 0;
+        const auto third = remaining > 2 ? static_cast<unsigned char>(input[offset + 2]) : 0;
+        encoded += alphabet[first >> 2];
+        encoded += alphabet[((first & 3) << 4) | (second >> 4)];
+        encoded += remaining > 1 ? alphabet[((second & 15) << 2) | (third >> 6)] : '=';
+        encoded += remaining > 2 ? alphabet[third & 63] : '=';
+    }
+
+    return encoded;
 }
 
 std::string remoteCommand(const GitTools& tools, const fs::path& folder, const std::optional<RepositoryLayout>& layout,
@@ -76,10 +100,18 @@ std::string remoteCommand(const GitTools& tools, const fs::path& folder, const s
     }
     if (network) {
         static const std::regex tokenPattern(R"(^[A-Za-z0-9_-]{43}$)");
-        require(std::regex_match(access.token, tokenPattern), "remote_auth", "협업 계정에서 로그인한 뒤 다시 시도해주세요.");
+        static const std::regex githubToken(R"(^[A-Za-z0-9_]{20,255}$)");
+        const bool github = !access.link.githubRepository.empty();
+        require(std::regex_match(access.token, github ? githubToken : tokenPattern),
+            "remote_auth", "연결에 사용할 계정에 로그인한 뒤 다시 시도해주세요.");
         request.environment["GIT_CONFIG_COUNT"] = "1";
         request.environment["GIT_CONFIG_KEY_0"] = "http." + url + ".extraHeader";
-        request.environment["GIT_CONFIG_VALUE_0"] = "Authorization: Bearer " + access.token;
+        if (github) {
+            const auto userAndToken = "x-access-token:" + access.token;
+            request.environment["GIT_CONFIG_VALUE_0"] = "Authorization: Basic " + encodeBasicAuth(userAndToken);
+        } else {
+            request.environment["GIT_CONFIG_VALUE_0"] = "Authorization: Bearer " + access.token;
+        }
     }
 
     request.arguments.insert(request.arguments.end(), args.begin(), args.end());
@@ -191,6 +223,16 @@ void materialise(const fs::path& folder, const RepositoryLayout& layout, const s
 
 }
 
+bool validGitHubRepository(const std::string& text)
+{
+    static const std::regex pattern(R"(^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$)");
+    const auto slash = text.find('/');
+    if (slash == std::string::npos || !std::regex_match(text, pattern)) return false;
+
+    const auto name = text.substr(slash + 1);
+    return name != "." && name != ".." && !name.ends_with(".git");
+}
+
 bool validRemoteOrigin(const std::string& text)
 {
     static const std::regex pattern(R"(^(https|http)://([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)(?::([1-9][0-9]{0,4}))?$)");
@@ -210,8 +252,10 @@ storage::StoreResult<std::optional<RemoteLink>> readRemoteLink(const fs::path& f
         if (!fs::exists(file)) return std::optional<RemoteLink>();
 
         const auto json = Json::parse(storage::detail::readText(file, 4096));
-        require(json.at("version") == 1 && json.size() == 4, "remote_settings", "원격 연결 형식을 확인해주세요.");
-        RemoteLink link { json.at("origin").get<std::string>(), json.at("projectId").get<std::string>(), json.at("branch").get<std::string>() };
+        require(json.at("version") == 1 && json.size() == (json.contains("githubRepository") ? 5 : 4),
+            "remote_settings", "원격 연결 형식을 확인해주세요.");
+        RemoteLink link { json.at("origin").get<std::string>(), json.at("projectId").get<std::string>(),
+            json.at("branch").get<std::string>(), json.value("githubRepository", std::string {}) };
         validateLink(link);
         return std::optional(std::move(link));
     } catch (const std::exception& failure) { return detail::error(failure); }
@@ -257,7 +301,8 @@ storage::StoreResult<RemoteVersion> fetchRemote(const fs::path& folder, const Re
         const auto tools = discoverTools();
         checkBranch(tools, folder, access, options);
         const auto layout = stored(GitRepository(folder, tools).layout());
-        const auto ref = "refs/remotes/ayotbi/" + hash(access.link.origin) + "/" + access.link.projectId + "/" + access.link.branch;
+        const auto remoteId = access.link.githubRepository.empty() ? access.link.projectId : hash(access.link.githubRepository);
+        const auto ref = "refs/remotes/ayotbi/" + hash(access.link.origin) + "/" + remoteId + "/" + access.link.branch;
 
         notifyStage(options, RemoteStage::git);
         (void) remoteCommand(tools, folder, layout, access, options,

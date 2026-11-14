@@ -1,6 +1,7 @@
 #include "SourceControlPanel.h"
 
 #include "BranchPanel.h"
+#include "GitHubReviews.h"
 #include "RemoteSyncPanel.h"
 #include "ReviewListPanel.h"
 #include "VersionPanel.h"
@@ -68,7 +69,18 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     branch_.onClick = [this] { if (onOpenPanel) onOpenPanel(createBranchPanel(controller_)); };
     commit_.onClick = [this] { if (onOpenPanel) onOpenPanel(createVersionPanel(controller_)); };
     sync_.onClick = [this] { if (onOpenPanel) onOpenPanel(createRemoteSyncPanel(controller_)); };
-    review_.onClick = [this] { if (onOpenPanel) onOpenPanel(createReviewListPanel(controller_)); };
+    review_.onClick = [this] {
+        juce::PopupMenu menu;
+        menu.addItem(1, tr("Ayotbi 리뷰"));
+        menu.addItem(2, tr("GitHub PR"));
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(review_),
+            [safe = juce::Component::SafePointer(this)](int selected) {
+                if (!safe || !safe->onOpenPanel) return;
+
+                if (selected == 1) safe->onOpenPanel(createReviewListPanel(safe->controller_));
+                if (selected == 2) safe->onOpenPanel(createGitHubReviewsPanel(safe->controller_));
+            });
+    };
     compareChanges_.onClick = [this] {
         if (!onOpenPanel) return;
 

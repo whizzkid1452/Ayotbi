@@ -38,6 +38,7 @@ private:
     bool expanded_ = false, showChanges_ = true, showGraph_ = true;
     juce::TextButton rail_, refresh_, branch_, commit_, sync_, review_, changes_, graphHeader_;
     juce::Label title_, changeRow_, status_;
+    juce::TextButton github_ { "GitHub PR" };
     juce::TextButton compareChanges_ { juce::String::fromUTF8("음악 변경 비교") };
     juce::ListBox graph_;
     std::vector<version::GraphEntry> commits_;

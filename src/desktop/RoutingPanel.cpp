@@ -176,5 +176,10 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
+std::unique_ptr<juce::Component> createRoutingPanel(DesktopController& controller)
+{
+    return std::make_unique<RoutingPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createRoutingWindow(DesktopController& controller) { return std::make_unique<RoutingWindow>(controller); }
 }

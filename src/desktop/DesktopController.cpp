@@ -120,6 +120,8 @@ DesktopController::DesktopController(juce::File folder, juce::File pluginCatalog
 DesktopController::~DesktopController()
 {
     stopTimer();
+    stopPreview();
+    previewThread_.stopThread(1000);
     renderCancelled_->store(true);
     automationTake_.reset();
     cancelled_->store(true);
@@ -333,6 +335,62 @@ void DesktopController::startAudioImport(const juce::File& file, bool recover, s
     });
 }
 
+void DesktopController::createProject()
+{
+    if (busy() || inputActive() || recoveryWriting_ || hasPendingMidiBackup()) return;
+    if (!applyPluginParameterEdits()) return;
+    if (!canCloseWithoutSaving()) {
+        changed(juce::String::fromUTF8("현재 프로젝트를 저장한 뒤 새 프로젝트를 만들어주세요."));
+        return;
+    }
+
+    const auto folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Ayotbi/Projects").getChildFile(juce::Uuid().toString());
+    auto store = std::make_shared<storage::ProjectStore>(folder.getFullPathName().toStdString());
+    try {
+        juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
+        auto candidate = std::make_unique<session::ProjectSession>(newProject(), newId(),
+            [this, store](const model::ProjectSnapshot& source) { return prepareRuntime(source, *store); });
+        activateProject(std::move(candidate), std::move(store), folder, {});
+    } catch (const std::exception& error) {
+        changed(juce::String::fromUTF8(error.what()));
+        return;
+    }
+
+    changed(juce::String::fromUTF8("새 프로젝트 · 소리를 가져와 시작하세요."));
+}
+
+void DesktopController::activateProject(std::unique_ptr<session::ProjectSession> session,
+    std::shared_ptr<storage::ProjectStore> store, juce::File folder, std::optional<std::string> hash)
+{
+    stop();
+    session_ = std::move(session);
+    store_ = std::move(store);
+    folder_ = std::move(folder);
+    renderListening_ = false;
+    renderedPlayback_.reset();
+
+    versionRepository_.reset();
+    versionHistory_.clear();
+    versionGraph_.clear();
+    versionStatus_ = juce::String::fromUTF8("새 프로젝트의 버전 이력을 확인해주세요.");
+    clearVersionReview();
+    branches_.clear();
+    branchStatus_ = juce::String::fromUTF8("브랜치 목록을 확인해주세요.");
+    remoteLink_.reset();
+    ++remoteLinkRevision_;
+    pulledFolder_ = juce::File();
+    remoteStatus_ = juce::String::fromUTF8("저장한 원격 연결을 확인해주세요.");
+
+    documentHash_ = std::move(hash);
+    saved_ = documentHash_ ? std::optional(storage::SavedProjectSnapshot { *documentHash_, snapshot() }) : std::nullopt;
+    pristine_ = true;
+    recoveryIdentity_.reset();
+    recoveryFailed_ = false;
+    recoveries_ = {};
+    recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
+}
+
 void DesktopController::createDemo()
 {
     if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료해주세요.")); return; }
@@ -423,26 +481,17 @@ void DesktopController::open(const juce::File& folder)
             }
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.busy_ = false; self.changed(error->message); return; }
             auto& loaded = std::get<storage::StoredProject>(result);
-            juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
             try {
+                juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
                 auto candidate = std::make_unique<session::ProjectSession>(std::move(loaded.project), newId(),
                     [&self, store](const project::ProjectSnapshot& source) { return self.prepareRuntime(source, *store); });
-                self.stop(); self.session_ = std::move(candidate); self.store_ = store; self.renderedPlayback_.reset();
+                self.activateProject(std::move(candidate), store, folder, loaded.documentHash);
             } catch (const std::exception& error) {
                 self.busy_ = false; self.changed(juce::String::fromUTF8(error.what())
                     + juce::String::fromUTF8(" · 플러그인이 없다면 WAV 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
             }
             self.busy_ = false;
-            self.renderListening_ = false;
-            self.versionRepository_.reset(); self.versionHistory_.clear(); self.versionGraph_.clear(); self.versionStatus_ = juce::String::fromUTF8("새 프로젝트의 버전 이력을 확인해주세요.");
-            self.clearVersionReview();
-            self.branches_.clear(); self.branchStatus_ = juce::String::fromUTF8("브랜치 목록을 확인해주세요.");
-            self.recoveryStatus_ = juce::String::fromUTF8("10초마다 자동 저장 · 프로젝트 파일과 Undo 유지");
-            self.folder_ = folder;
-            self.documentHash_ = loaded.documentHash;
-            self.saved_ = storage::SavedProjectSnapshot { loaded.documentHash, self.snapshot() };
-            self.pristine_ = true;
-            self.recoveryIdentity_.reset(); self.recoveryFailed_ = false; self.recoveries_ = {}; self.refreshRecoveries();
+            self.refreshRecoveries();
             self.changed(loaded.recovered ? juce::String::fromUTF8("이전 정상 저장에서 복구했습니다.") : juce::String::fromUTF8("프로젝트 열기 완료"));
         });
     });
@@ -450,6 +499,7 @@ void DesktopController::open(const juce::File& folder)
 
 void DesktopController::playPause()
 {
+    stopPreview();
     if (rendering_ || versionWriting_) return;
     if (automationRecording()) { finishAutomationRecording(); return; }
     if (playbackRequest_) { stop(); return; }
@@ -505,6 +555,7 @@ bool DesktopController::ensureAudioOutput()
 
 void DesktopController::stop()
 {
+    stopPreview();
     playbackRequest_.reset();
     if (automationRecording()) { finishAutomationRecording(); return; }
     if (inputActive()) { stopInput(); return; }
@@ -605,6 +656,7 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
 
 void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration, const model::Id& target, bool record, bool monitor)
 {
+    stopPreview();
     const auto source = snapshot();
     const auto punch = record ? punchRange() : std::nullopt;
     auto startSeconds = positionSeconds();

@@ -10,9 +10,10 @@ public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
         setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
-        for (auto* button : { &editor_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
+        for (auto* button : { &editor_, &parameters_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
 
         editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
+        parameters_.onClick = [this] { chooseParameter(); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
         earlier_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::earlier, source_); };
         later_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::later, source_); };
@@ -39,6 +40,7 @@ public:
         bypass_.setEnabled(available);
         editor_.setTitle(name_ + text(" 편집기 열기"));
         editor_.setEnabled(available);
+        parameters_.setEnabled(available);
         earlier_.setTitle(name_ + text(" 위로 이동"));
         later_.setTitle(name_ + text(" 아래로 이동"));
         replace_.setTitle(name_ + text(" 교체"));
@@ -52,13 +54,14 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(0xff222d38)); g.setColour(juce::Colour(0xffd7e5f2)); g.setFont(juce::FontOptions(14.0f));
-        g.drawFittedText(name_, 175, 10, 258, 42, juce::Justification::centredLeft, 2);
+        g.drawFittedText(name_, 266, 10, 169, 42, juce::Justification::centredLeft, 2);
         g.setColour(juce::Colour(0xff9fb9c7)); g.drawText(delay_, 440, 18, 195, 28, juce::Justification::centredLeft);
     }
     void resized() override
     {
         bypass_.setBounds(14, 16, 66, 32);
         editor_.setBounds(82, 16, 80, 32);
+        parameters_.setBounds(166, 16, 92, 32);
         earlier_.setBounds(645, 16, 62, 32);
         later_.setBounds(714, 16, 62, 32);
         replace_.setBounds(783, 16, 62, 32);
@@ -66,6 +69,44 @@ public:
     }
 
 private:
+    void chooseParameter()
+    {
+        const auto choices = controller_.pluginParameters(id_);
+        juce::PopupMenu menu;
+        for (const auto& [id, name] : choices) {
+            menu.addItem(name.isEmpty() ? juce::String(id) : name,
+                [safe = juce::Component::SafePointer(this), id, name] {
+                    if (safe) safe->editParameter(id, name);
+                });
+        }
+        if (choices.empty()) menu.addItem(1, text("공개 파라미터 없음"), false);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(parameters_));
+    }
+
+    void editParameter(const std::string& key, const juce::String& name)
+    {
+        const auto value = controller_.pluginParameterValue(id_, key);
+        if (!value) return;
+
+        auto dialog = std::make_shared<juce::AlertWindow>(name, text("0부터 1 사이의 값을 입력하세요."),
+            juce::MessageBoxIconType::NoIcon, this);
+        dialog->addTextEditor("value", juce::String(*value, 4));
+        dialog->addButton(text("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton(text("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+            [safe = juce::Component::SafePointer(this), dialog, key, source = source_](int result) {
+                if (!safe || result != 1 || safe->controller_.busy() || safe->controller_.inputActive()
+                    || safe->controller_.snapshot().generation != source.generation) return;
+
+                const auto input = dialog->getTextEditorContents("value").trim();
+                if (input.removeCharacters(".").isEmpty() || !input.containsOnly("0123456789.")
+                    || input.indexOfChar('.') != input.lastIndexOfChar('.')) return;
+
+                const auto value = static_cast<float>(input.getDoubleValue());
+                safe->controller_.setPluginParameter(safe->id_, key, value, source);
+            }), false);
+    }
+
     void chooseReplacement()
     {
         const auto choices = controller_.pluginReplacements(id_, source_);
@@ -90,6 +131,7 @@ private:
     project::Id id_, trackId_;
     project::ProjectSnapshot source_;
     juce::ToggleButton bypass_;
+    juce::TextButton parameters_ { text("파라미터") };
     juce::TextButton editor_ { text("편집기") }, earlier_ { text("위로") }, later_ { text("아래로") };
     juce::TextButton replace_ { text("교체") }, remove_ { text("삭제") };
     juce::String name_, delay_;
@@ -198,5 +240,10 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
+std::unique_ptr<juce::Component> createPluginLatencyPanel(DesktopController& controller)
+{
+    return std::make_unique<PluginPanel>(controller);
+}
+
 std::unique_ptr<juce::DialogWindow> createPluginLatencyWindow(DesktopController& controller) { return std::make_unique<PluginWindow>(controller); }
 }

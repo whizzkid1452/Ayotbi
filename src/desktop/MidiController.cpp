@@ -158,6 +158,7 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
         changed(juce::String::fromUTF8("MIDI 트랙에 악기를 먼저 연결해주세요.")); return;
     }
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
+    stopPreview();
     if (!ensureAudioOutput()) return;
     const auto punch = record ? punchRange() : std::nullopt;
     const auto playhead = project::ticksAtSeconds(*source.project, positionSeconds());

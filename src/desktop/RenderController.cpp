@@ -1,7 +1,98 @@
 #include "DesktopController.h"
 #include "render/RenderJob.h"
 
+#include <juce_cryptography/juce_cryptography.h>
+
 namespace ayotbi::desktop {
+
+void DesktopController::stopPreview()
+{
+    previewRequest_.reset();
+    if (!previewReader_) return;
+
+    previewTransport_.stop();
+    engine_->getDeviceManager().deviceManager.removeAudioCallback(&previewPlayer_);
+    previewPlayer_.setSource(nullptr);
+    previewTransport_.setSource(nullptr);
+    previewReader_.reset();
+}
+
+void DesktopController::previewAudio(const juce::File& file, std::optional<std::string> expectedHash)
+{
+    if (busy() || inputActive() || editingLocked() || playing()) {
+        changed(juce::String::fromUTF8("재생과 입력을 멈춘 뒤 미리 들어주세요."));
+        return;
+    }
+
+    stopPreview();
+    const auto request = juce::Uuid().toString().toStdString();
+    previewRequest_ = request;
+    io_.addJob([target = std::weak_ptr(completion_), file, request, expectedHash] {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        auto result = std::make_shared<std::unique_ptr<juce::AudioFormatReader>>();
+        try {
+            if (!expectedHash) {
+                result->reset(formats.createReaderFor(file));
+            } else if (auto input = file.createInputStream();
+                input && juce::SHA256(*input).toHexString().toStdString() == *expectedHash && input->setPosition(0)) {
+                result->reset(formats.createReaderFor(std::move(input)));
+            }
+        } catch (const std::exception&) {
+            result->reset();
+        }
+
+        post(target, [request, result](DesktopController& self) {
+            if (self.previewRequest_ != request) return;
+
+            self.previewRequest_.reset();
+            if (self.inputActive() || self.playing() || self.busy()) return;
+            if (!*result) {
+                self.changed(juce::String::fromUTF8("미리 들을 오디오 파일을 읽지 못했습니다."));
+                return;
+            }
+            if (!self.ensureAudioOutput()) return;
+
+            const auto rate = (*result)->sampleRate;
+            if (!self.previewThread_.isThreadRunning()) self.previewThread_.startThread();
+            self.previewReader_ = std::make_unique<juce::AudioFormatReaderSource>(result->release(), true);
+            self.previewTransport_.setSource(self.previewReader_.get(), 32768, &self.previewThread_, rate);
+            self.previewPlayer_.setSource(&self.previewTransport_);
+            self.engine_->getDeviceManager().deviceManager.addAudioCallback(&self.previewPlayer_);
+            self.previewTransport_.start();
+            self.changed(juce::String::fromUTF8("미리 듣기 재생 중"));
+        });
+    });
+}
+
+void DesktopController::previewRender(const juce::File& folder)
+{
+    if (busy() || inputActive() || editingLocked() || playing()) return;
+
+    stopPreview();
+    const auto request = juce::Uuid().toString().toStdString();
+    previewRequest_ = request;
+    io_.addJob([target = std::weak_ptr(completion_), folder, request, lifetime = cancelled_] {
+        storage::StoreResult<render::VerifiedRender> result;
+        try {
+            result = render::verifyPackage(folder, [lifetime] { return lifetime->load(); });
+        } catch (const std::exception& error) {
+            result = storage::StoreError { "render_package", error.what(), {} };
+        }
+
+        post(target, [result = std::move(result), folder, request](DesktopController& self) {
+            if (self.previewRequest_ != request) return;
+
+            self.previewRequest_.reset();
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.changed(error->message);
+                return;
+            }
+
+            self.previewAudio(folder.getChildFile("mix.wav"), std::get<render::VerifiedRender>(result).mixHash);
+        });
+    });
+}
 
 void DesktopController::saveAndExportWav(project::RenderSettings settings, juce::File parent)
 {

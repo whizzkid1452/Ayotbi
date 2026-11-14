@@ -111,6 +111,8 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
     menu.addItem(1, juce::String::fromUTF8("이름 바꾸기"));
     menu.addItem(2, juce::String::fromUTF8("위로 이동"), position > 0);
     menu.addItem(3, juce::String::fromUTF8("아래로 이동"), position + 1 < order.size());
+    menu.addSeparator();
+    menu.addItem(4, juce::String::fromUTF8("트랙 삭제…"));
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor).withParentComponent(this),
         [safe = juce::Component::SafePointer<Timeline>(this), source, id, position](int choice) {
             if (!safe) return;
@@ -118,6 +120,16 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
             if (choice == 1) safe->showRenameTrack(id, source);
             if (choice == 2) safe->controller_.moveTrack(id, position - 1, source);
             if (choice == 3) safe->controller_.moveTrack(id, position + 1, source);
+            if (choice == 4) {
+                juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
+                    .withIconType(juce::MessageBoxIconType::WarningIcon)
+                    .withTitle(juce::String::fromUTF8("트랙 삭제"))
+                    .withMessage(juce::String::fromUTF8("트랙의 클립과 장치, 연결을 함께 삭제합니다. 실행 취소로 복원할 수 있습니다."))
+                    .withButton(juce::String::fromUTF8("삭제")).withButton(juce::String::fromUTF8("취소")),
+                    [safe, source, id](int result) {
+                        if (safe && result == 1) safe->controller_.editRouting(project::RemoveTrack { id }, source);
+                    });
+            }
         });
 }
 
@@ -465,6 +477,10 @@ void Timeline::paint(juce::Graphics& g)
             if (selected_.contains(id)) {
                 g.fillRect(bounds.getX() + 3, bounds.getCentreY() - 10, 2, 20);
                 g.fillRect(bounds.getRight() - 5, bounds.getCentreY() - 10, 2, 20);
+                if (!comp && bounds.getWidth() >= 32) {
+                    g.fillEllipse(static_cast<float>(bounds.getX() + 9), static_cast<float>(bounds.getY() + 5), 6.0f, 6.0f);
+                    g.fillEllipse(static_cast<float>(bounds.getRight() - 15), static_cast<float>(bounds.getY() + 5), 6.0f, 6.0f);
+                }
             }
         };
         for (const auto& [id, clip] : project.audioClips) paintAudio(id, clip, false);
@@ -528,8 +544,12 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         }
 
         const auto bounds = clipBounds(project, hit->second);
-        const auto mode = event.x - bounds.getX() < 8 ? DragMode::trimLeft
-            : bounds.getRight() - event.x < 8 ? DragMode::trimRight : DragMode::move;
+        const auto left = event.x - bounds.getX();
+        const auto right = bounds.getRight() - event.x;
+        const bool fadeHandle = std::holds_alternative<project::AudioClip>(TimelineClip { hit->second })
+            && bounds.getWidth() >= 32 && event.y - bounds.getY() <= 13;
+        const auto mode = left < 8 ? DragMode::trimLeft : right < 8 ? DragMode::trimRight
+            : fadeHandle && left < 16 ? DragMode::fadeIn : fadeHandle && right < 16 ? DragMode::fadeOut : DragMode::move;
         if (mode != DragMode::move && !popup) selection = { hit->first };
         selectClips(std::move(selection), hit->first);
         if (!popup) {
@@ -645,7 +665,15 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         return project::secondsAtTicks(project, project::snapTicks(*ticks, gesture.snapStep)) - edge;
     };
 
-    if (gesture.mode == DragMode::trimLeft) {
+    if (gesture.mode == DragMode::fadeIn || gesture.mode == DragMode::fadeOut) {
+        const auto samples = static_cast<std::int64_t>(std::llround(delta * asset.sampleRateHz));
+        if (gesture.mode == DragMode::fadeIn)
+            preview.fadeIn.value = std::clamp(original.fadeIn.value + samples, std::int64_t { 0 },
+                original.sourceLength.value - original.fadeOut.value);
+        else
+            preview.fadeOut.value = std::clamp(original.fadeOut.value - samples, std::int64_t { 0 },
+                original.sourceLength.value - original.fadeIn.value);
+    } else if (gesture.mode == DragMode::trimLeft) {
         const auto earliest = std::max(-original.sourceOffset.value, -static_cast<std::int64_t>(std::floor(start * asset.sampleRateHz)));
         const auto samples = juce::jlimit(earliest, original.sourceLength.value - 1, static_cast<std::int64_t>(std::llround(snappedDelta(start) * asset.sampleRateHz)));
         preview.sourceOffset.value += samples; preview.sourceLength.value -= samples;
@@ -701,7 +729,10 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
             controller_.editMidi(project::TrimMidiClip { gesture.clipId, midi->position, midi->sourceOffset, midi->length }, gesture.source);
         else {
             const auto& audio = std::get<project::AudioClip>(gesture.preview);
-            controller_.editClip(project::TrimAudioClip { gesture.clipId, audio.position, audio.sourceOffset, audio.sourceLength }, gesture.source);
+            if (gesture.mode == DragMode::fadeIn || gesture.mode == DragMode::fadeOut)
+                controller_.editClip(project::FadeAudioClip { gesture.clipId, audio.fadeIn, audio.fadeOut }, gesture.source);
+            else
+                controller_.editClip(project::TrimAudioClip { gesture.clipId, audio.position, audio.sourceOffset, audio.sourceLength }, gesture.source);
         }
     }
     repaint();

@@ -2,6 +2,9 @@
 #include "AudioInputPanel.h"
 #include "MidiInputPanel.h"
 #include "PianoRollPanel.h"
+#include "PluginLatencyPanel.h"
+#include "AutomationPanel.h"
+#include "RoutingPanel.h"
 #include "MixerPanel.h"
 #include "MarkerPanel.h"
 #include "TakePanel.h"
@@ -15,6 +18,16 @@ namespace ayotbi::desktop {
 Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_), sourceControl_(controller_)
 {
     setWantsKeyboardFocus(true);
+    juce::PropertiesFile::Options preferences;
+    preferences.applicationName = "Ayotbi";
+    preferences.filenameSuffix = "settings";
+    preferences.folderName = "Ayotbi";
+    preferences.osxLibrarySubFolder = "Application Support";
+    preferences_.setStorageParameters(preferences);
+    auto* settings = preferences_.getUserSettings();
+    favourites_.addLines(settings->getValue("favouriteSounds"));
+    recentProjects_.addLines(settings->getValue("recentProjects"));
+    previousFolder_ = controller_.folder();
     addAndMakeVisible(sourceControl_);
     sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel) { showTool(std::move(panel)); };
     sourceControl_.onToggle = [this] {
@@ -30,6 +43,22 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     libraryPane_.addAndMakeVisible(soundSearch_);
     libraryPane_.addAndMakeVisible(chooseSoundFolder_);
     libraryPane_.addAndMakeVisible(soundList_);
+    libraryPane_.addAndMakeVisible(audition_);
+    libraryPane_.addAndMakeVisible(favourite_);
+    libraryPane_.addAndMakeVisible(favouritesOnly_);
+    audition_.onClick = [this] { previewSound(); };
+    favourite_.onClick = [this] {
+        const auto row = soundList_.getSelectedRow();
+        if (row < 0 || row >= getNumRows()) return;
+
+        const auto path = soundResults_[static_cast<std::size_t>(row)].getFullPathName();
+        if (favourites_.contains(path)) favourites_.removeString(path);
+        else favourites_.add(path);
+        preferences_.getUserSettings()->setValue("favouriteSounds", favourites_.joinIntoString("\n"));
+        refreshSounds();
+    };
+    favouritesOnly_.setClickingTogglesState(true);
+    favouritesOnly_.onClick = [this] { refreshSounds(); };
     soundList_.setRowHeight(28);
     soundSearch_.setTitle(juce::String::fromUTF8("소리 이름 검색"));
     soundSearch_.setTextToShowWhenEmpty(juce::String::fromUTF8("파일 이름 검색"), juce::Colour(0xffa9b7ca));
@@ -52,6 +81,9 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 
     bindTool(input_, [this] { return createAudioInputPanel(controller_); });
     bindTool(mixer_, [this] { return createMixerPanel(controller_); });
+    bindTool(plugins_, [this] { return createPluginLatencyPanel(controller_); });
+    bindTool(automation_, [this] { return createAutomationPanel(controller_); });
+    bindTool(routing_, [this] { return createRoutingPanel(controller_); });
     bindTool(midi_, [this] { return createMidiInputPanel(controller_); });
     bindTool(piano_, [this] { return createPianoRollPanel(controller_, timeline_.selectedClip()); });
     bindTool(markers_, [this] { return createMarkerPanel(controller_); });
@@ -72,7 +104,9 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     import_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff257b72));
     play_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff257b72));
     import_.onClick = [this] { chooseAudio(); };
-    open_.onClick = [this] { chooseProject(); };
+    open_.onClick = [this] { showProjectMenu(); };
+    open_.setButtonText(juce::String::fromUTF8("프로젝트"));
+    open_.setTooltip(juce::String::fromUTF8("새 프로젝트 · 열기 · 최근 프로젝트"));
     save_.onClick = [this] { controller_.save(); };
     play_.onClick = [this] { controller_.playPause(); };
     stop_.onClick = [this] { controller_.stop(); controller_.seek(0); };
@@ -192,6 +226,7 @@ Workspace::~Workspace()
 void Workspace::showLibrary(bool visible)
 {
     libraryVisible_ = visible;
+    if (!visible) controller_.stopPreview();
     if (visible) sourceControl_.setExpanded(false);
     libraryPane_.setVisible(visible);
     library_.setToggleState(visible, juce::dontSendNotification);
@@ -218,6 +253,7 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
 
 void Workspace::closeTool()
 {
+    if (activeTab_ == &render_) controller_.stopPreview();
     toolViewport_.setViewedComponent(nullptr, false);
     tool_.reset();
     if (activeTab_) activeTab_->setToggleState(false, juce::dontSendNotification);
@@ -230,6 +266,18 @@ void Workspace::closeTool()
 
 void Workspace::refresh()
 {
+    const auto folder = controller_.folder();
+    if (!controller_.renderListening() && (folder != previousFolder_ || recentProjects_.isEmpty())) {
+        previousFolder_ = folder;
+        if (folder.getChildFile("project.json").existsAsFile()) {
+            const auto path = folder.getFullPathName();
+            recentProjects_.removeString(path);
+            recentProjects_.insert(0, path);
+            while (recentProjects_.size() > 8) recentProjects_.remove(recentProjects_.size() - 1);
+            preferences_.getUserSettings()->setValue("recentProjects", recentProjects_.joinIntoString("\n"));
+        }
+    }
+
     if (tool_ && toolGeneration_ != controller_.snapshot().generation) {
         if (activeTab_ == &render_ && controller_.renderListening())
             toolGeneration_ = controller_.snapshot().generation;
@@ -243,8 +291,8 @@ void Workspace::refresh()
     import_.setEnabled(available && !editingLocked); open_.setEnabled(available); save_.setEnabled(available && !editingLocked);
     input_.setEnabled(true);
     midi_.setEnabled(true);
-    mixer_.setEnabled(!editingLocked);
-    piano_.setEnabled(!editingLocked);
+    for (auto* button : { &mixer_, &piano_, &plugins_, &automation_, &routing_ })
+        button->setEnabled(!editingLocked);
     undo_.setEnabled(controller_.canUndo() && !editingLocked); redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
     tempo_.setEnabled(available && !editingLocked);
@@ -291,6 +339,7 @@ void Workspace::timerCallback()
     stop_.setButtonText(controller_.inputActive() ? juce::String::fromUTF8("입력 정지") : juce::String::fromUTF8("처음으로"));
     timeline_.repaint();
     recovery_.setTooltip(controller_.recoveryStatus());
+    audition_.setButtonText(controller_.previewing() ? juce::String::fromUTF8("듣기 정지") : juce::String::fromUTF8("미리 듣기"));
 }
 
 void Workspace::paint(juce::Graphics& g)
@@ -313,7 +362,7 @@ void Workspace::paint(juce::Graphics& g)
 
     g.setColour(juce::Colour(0xffa9b7ca));
     g.setFont(juce::FontOptions(12.0f));
-    g.drawText("BPM", tempo_.getX() + 1, 39, tempo_.getWidth(), 14, juce::Justification::centredLeft);
+    g.drawText("BPM", tempo_.getX() + 1, 32, tempo_.getWidth(), 13, juce::Justification::centredLeft);
 }
 
 void Workspace::resized()
@@ -328,7 +377,10 @@ void Workspace::resized()
     chooseSoundFolder_.setBounds(12, 82, 166, 30);
     soundFolder_.setBounds(10, 118, 170, 22);
     soundSearch_.setBounds(12, 146, 166, 29);
-    soundList_.setBounds(8, 184, 174, std::max(0, libraryArea.getHeight() - 194));
+    favouritesOnly_.setBounds(12, 181, 166, 28);
+    audition_.setBounds(12, 215, 81, 28);
+    favourite_.setBounds(97, 215, 81, 28);
+    soundList_.setBounds(8, 251, 174, std::max(0, libraryArea.getHeight() - 261));
 
     auto header = bounds.removeFromTop(88).reduced(12, 4);
     auto title = header.removeFromTop(32);
@@ -368,8 +420,11 @@ void Workspace::resized()
     }
 
     auto tools = bounds.removeFromBottom(36).reduced(8, 3);
-    row(tools, { { &demo_, 78 }, { &mixer_, 62 }, { &piano_, 88 }, { &midi_, 86 }, { &input_, 90 }, { &markers_, 64 },
-        { &takes_, 64 }, { &render_, 146 }, { &recovery_, 130 }, { &closeTool_, 94 } });
+    row(tools, { { &mixer_, 62 }, { &plugins_, 62 }, { &routing_, 68 }, { &automation_, 80 },
+        { &piano_, 88 }, { &midi_, 86 }, { &input_, 90 }, { &closeTool_, 94 } });
+
+    auto projectTools = bounds.removeFromBottom(31).reduced(8, 2);
+    row(projectTools, { { &demo_, 78 }, { &markers_, 80 }, { &takes_, 80 }, { &render_, 146 }, { &recovery_, 130 } });
 
     row(bounds.removeFromBottom(31).reduced(8, 2), { { &clipInfo_, 228 }, { &clipGainLabel_, 62 },
         { &clipGain_, 60 }, { &setClipGain_, 86 }, { &crossfade_, 116 } });
@@ -531,14 +586,26 @@ void Workspace::refreshSounds()
 {
     const auto search = soundSearch_.getText().trim();
     std::vector<juce::File> matches;
-    const auto count = soundFiles_.getNumFiles();
-    for (int index = 0; index < count; ++index) {
-        const auto file = soundFiles_.getFile(index);
-        if (file != juce::File {} && file.getFileName().containsIgnoreCase(search))
-            matches.push_back(file);
+    if (favouritesOnly_.getToggleState()) {
+        for (const auto& path : favourites_) {
+            if (!juce::File::isAbsolutePath(path)) continue;
+
+            const auto file = juce::File(path);
+            if (file.getFileName().containsIgnoreCase(search)) matches.push_back(file);
+        }
+    } else {
+        const auto count = soundFiles_.getNumFiles();
+        for (int index = 0; index < count; ++index) {
+            const auto file = soundFiles_.getFile(index);
+            if (file != juce::File {} && file.getFileName().containsIgnoreCase(search))
+                matches.push_back(file);
+        }
     }
 
-    if (matches == soundResults_) return;
+    if (matches == soundResults_) {
+        soundList_.repaint();
+        return;
+    }
 
     soundResults_ = std::move(matches);
     soundList_.deselectAllRows();
@@ -560,7 +627,8 @@ juce::String Workspace::getNameForRow(int row)
 {
     if (row < 0 || row >= getNumRows()) return {};
 
-    return soundResults_[static_cast<std::size_t>(row)].getFileName();
+    const auto& file = soundResults_[static_cast<std::size_t>(row)];
+    return (favourites_.contains(file.getFullPathName()) ? juce::String::fromUTF8("★ ") : juce::String()) + file.getFileName();
 }
 
 void Workspace::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
@@ -607,12 +675,61 @@ void Workspace::chooseAudio()
         });
 }
 
-void Workspace::chooseProject()
+void Workspace::previewSound()
+{
+    if (controller_.previewing()) {
+        controller_.stopPreview();
+        return;
+    }
+
+    const auto row = soundList_.getSelectedRow();
+    if (row < 0 || row >= getNumRows()) return;
+
+    controller_.previewAudio(soundResults_[static_cast<std::size_t>(row)]);
+}
+
+void Workspace::showProjectMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, juce::String::fromUTF8("새 프로젝트"));
+    menu.addItem(2, juce::String::fromUTF8("프로젝트 열기…"));
+    if (!recentProjects_.isEmpty()) menu.addSectionHeader(juce::String::fromUTF8("최근 프로젝트"));
+
+    for (int index = 0; index < recentProjects_.size(); ++index) {
+        const auto path = recentProjects_[index];
+        if (!juce::File::isAbsolutePath(path)) continue;
+
+        const auto folder = juce::File(path);
+        menu.addItem(3 + index, folder.getFileName(), folder.getChildFile("project.json").existsAsFile());
+    }
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(open_),
+        [safe = juce::Component::SafePointer(this), recent = recentProjects_](int selected) {
+            if (!safe) return;
+
+            if (selected == 1) safe->controller_.createProject();
+            if (selected == 2) safe->chooseOpenProject();
+            if (selected >= 3 && selected - 3 < recent.size()) safe->openProject(juce::File(recent[selected - 3]));
+        });
+}
+
+void Workspace::openProject(const juce::File& folder)
+{
+    const auto current = controller_.folder().getFullPathName();
+    if (controller_.folder().getChildFile("project.json").existsAsFile()) {
+        recentProjects_.removeString(current);
+        recentProjects_.insert(0, current);
+    }
+
+    controller_.open(folder);
+}
+
+void Workspace::chooseOpenProject()
 {
     chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("project.json 열기"), controller_.folder(), "project.json");
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
-            if (safe && chooser.getResult().existsAsFile()) safe->controller_.open(chooser.getResult().getParentDirectory());
+            if (safe && chooser.getResult().existsAsFile()) safe->openProject(chooser.getResult().getParentDirectory());
         });
 }
 

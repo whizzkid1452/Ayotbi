@@ -112,7 +112,12 @@ public:
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
     void save(SaveCompletion = {});
     void saveAndExportWav(project::RenderSettings, juce::File destinationParent);
+    void createProject();
     void createDemo();
+    void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {});
+    void stopPreview();
+    [[nodiscard]] bool previewing() const { return previewTransport_.isPlaying(); }
+    void previewRender(const juce::File&);
     void playPause();
     void stop();
     void seek(double seconds);
@@ -146,6 +151,9 @@ public:
     bool removePlugin(const project::Id& track, const project::Id& plugin, const project::ProjectSnapshot&);
     bool replacePlugin(const project::Id& track, const project::Id& plugin, const std::string& identity, const project::ProjectSnapshot&);
     bool openPluginEditor(const project::Id&, const project::ProjectSnapshot& expected);
+    [[nodiscard]] std::vector<std::pair<std::string, juce::String>> pluginParameters(const project::Id&) const;
+    void setPluginParameter(const project::Id&, const std::string&, float, const project::ProjectSnapshot& expected);
+    [[nodiscard]] std::optional<float> pluginParameterValue(const project::Id&, const std::string&) const;
     void queuePluginParameter(const tracktion::engine::Edit&, const project::Id&, std::string parameterId, float value,
         std::optional<project::Id> undoGroup);
     bool setPluginBypassed(const project::Id&, bool, const project::ProjectSnapshot& expected);
@@ -238,6 +246,8 @@ private:
     struct Completion { DesktopController* owner; };
     static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
     void changed(juce::String status);
+    void activateProject(std::unique_ptr<session::ProjectSession>, std::shared_ptr<storage::ProjectStore>,
+        juce::File, std::optional<std::string> hash);
     void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
     void startAudioImport(const juce::File&, bool recover, std::optional<ImportPlacement> = {});
     void startPermittedInput(const engine::AudioDeviceConfiguration&, const project::Id&, bool record, bool monitor);
@@ -270,6 +280,11 @@ private:
     std::shared_ptr<storage::ProjectStore> store_;
     engine::RecordingDiagnostics diagnostics_;
     std::unique_ptr<tracktion::engine::Engine> engine_;
+    juce::TimeSliceThread previewThread_ { "Audio preview" };
+    juce::AudioTransportSource previewTransport_;
+    juce::AudioSourcePlayer previewPlayer_;
+    std::unique_ptr<juce::AudioFormatReaderSource> previewReader_;
+    std::optional<project::Id> previewRequest_;
     std::unique_ptr<engine::AudioRecording> recorder_;
     std::unique_ptr<engine::MidiRecording> midiRecorder_;
     engine::PluginRegistry plugins_;

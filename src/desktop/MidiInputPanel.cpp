@@ -1,9 +1,10 @@
 #include "MidiInputPanel.h"
+#include "InputPanel.h"
 #include "PianoRollPanel.h"
 
 namespace ayotbi::desktop {
 namespace {
-class MidiInputPanel final : public juce::Component, private juce::Timer, private juce::MidiKeyboardState::Listener {
+class MidiInputPanel final : public InputPanel, private juce::Timer, private juce::MidiKeyboardState::Listener {
 public:
     explicit MidiInputPanel(DesktopController& controller, TrackSelection selection = {})
         : controller_(controller), selection_(std::move(selection)), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
@@ -32,7 +33,8 @@ public:
                 });
         };
         piano_.onClick = [this] { pianoWindow_ = createPianoRollWindow(controller_); };
-        record_.onClick = [this] { start(true); }; listen_.onClick = [this] { start(false); };
+        record_.onClick = [this] { beginInput(true); };
+        listen_.onClick = [this] { beginInput(false); };
         stop_.onClick = [this] { releaseKeys(); controller_.stopInput(); };
         export_.onClick = [this] {
             chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("보존 중인 MIDI 원본 내보내기"), controller_.folder());
@@ -68,6 +70,26 @@ public:
         keyboard_.setBounds(24, 354, 672, 96);
         export_.setBounds(24, 470, 174, 32); status_.setBounds(212, 458, 484, 64);
     }
+    bool canStartInput() const override
+    {
+        return !controller_.busy() && !controller_.inputActive() && input_.getSelectedId() > 0 && !targetId().empty();
+    }
+
+    bool selectInputTrack(const project::Id& id) override
+    {
+        updateTracks(false);
+        const auto found = std::find(targets_.begin(), targets_.end(), id);
+        if (found == targets_.end()) return false;
+
+        target_.setSelectedId(static_cast<int>(found - targets_.begin()) + 1, juce::dontSendNotification);
+        return true;
+    }
+
+    void beginInput(bool record) override
+    {
+        if (canStartInput()) start(record);
+    }
+
 private:
     project::Id targetId() const
     {

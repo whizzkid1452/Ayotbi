@@ -1,13 +1,199 @@
 #include "Timeline.h"
+#include "WorkspaceColours.h"
 
 #include <cmath>
 #include <limits>
 
 namespace ayotbi::desktop {
 namespace {
-const juce::Colour background { 0xff141920 }, grid { 0xff29323d }, text { 0xffdce4ec };
-const juce::Colour colours[] { juce::Colour(0xff5dd6c5), juce::Colour(0xffa99aff), juce::Colour(0xffe8b879), juce::Colour(0xff7ba9ed) };
+
+using namespace workspaceColours;
+
+const juce::Colour grid { 0xff30363a };
+const juce::Colour colours[] { juce::Colour(0xff74d6c1), juce::Colour(0xffb9a1f1), juce::Colour(0xffefb573), juce::Colour(0xff8fb6ee) };
+
+void paintClipSurface(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour, bool selected)
+{
+    g.setColour(colour.interpolatedWith(background, 0.77f));
+    g.fillRect(bounds);
+    g.setColour(colour);
+    g.fillRect(bounds.withHeight(21));
+
+    g.setColour(selected ? accent : colour.withAlpha(0.45f));
+    g.drawRect(bounds, selected ? 2 : 1);
 }
+
+}
+
+class Timeline::TrackHeader final : public juce::Component {
+public:
+    TrackHeader(Timeline& owner, project::Id id) : owner_(owner), id_(std::move(id))
+    {
+        addMouseListener(this, true);
+        number_.setJustificationType(juce::Justification::centred);
+        name_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+        name_.setMinimumHorizontalScale(0.8f);
+        for (auto* label : { &number_, &name_ }) {
+            addAndMakeVisible(label);
+            label->setInterceptsMouseClicks(false, false);
+        }
+
+        for (auto* button : { &enabled_, &mute_, &solo_, &arm_, &monitor_ }) {
+            addAndMakeVisible(button);
+            button->setLookAndFeel(&headerLook_);
+            button->setColour(juce::TextButton::buttonColourId, raised);
+            button->setColour(juce::TextButton::buttonOnColourId, accent);
+            button->setColour(juce::TextButton::textColourOffId, text);
+            button->setColour(juce::TextButton::textColourOnId, accentText);
+        }
+        enabled_.onClick = [this] { editSwitch(&project::Track::enabled); };
+        mute_.onClick = [this] { editSwitch(&project::Track::muted); };
+        solo_.onClick = [this] { editSwitch(&project::Track::solo); };
+        arm_.onClick = [this] { if (owner_.onTrackInput) owner_.onTrackInput(id_, false); };
+        monitor_.onClick = [this] { if (owner_.onTrackInput) owner_.onTrackInput(id_, true); };
+        arm_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffd75d60));
+        arm_.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+        configureSlider(gain_, juce::Slider::LinearHorizontal, -60, 6);
+        configureSlider(pan_, juce::Slider::RotaryHorizontalVerticalDrag, -1, 1);
+        gain_.setTextValueSuffix(" dB");
+        gain_.setColour(juce::Slider::backgroundColourId, separator);
+        gain_.setColour(juce::Slider::trackColourId, separator);
+        pan_.setColour(juce::Slider::rotarySliderOutlineColourId, secondary);
+        pan_.setColour(juce::Slider::rotarySliderFillColourId, accent);
+        gain_.onValueChange = [this] { editMix(true); };
+        pan_.onValueChange = [this] { editMix(false); };
+    }
+
+    ~TrackHeader() override
+    {
+        for (auto* button : { &enabled_, &mute_, &solo_, &arm_, &monitor_ }) button->setLookAndFeel(nullptr);
+    }
+
+    void sync(const project::ProjectSnapshot& source, std::size_t index)
+    {
+        const auto& track = source.project->tracks.at(id_);
+        const auto name = juce::String::fromUTF8(track.name.c_str());
+        number_.setText(juce::String(index + 1), juce::dontSendNotification);
+        name_.setText(name, juce::dontSendNotification);
+        const auto label = [&](juce::Component& control, const char* purpose) {
+            control.setTitle(name + " " + juce::String::fromUTF8(purpose));
+        };
+        label(enabled_, "트랙 켜기");
+        label(mute_, "음소거");
+        label(solo_, "솔로");
+        label(arm_, "녹음 준비");
+        label(monitor_, "입력 듣기");
+        label(gain_, "볼륨");
+        label(pan_, "팬");
+        enabled_.setToggleState(track.enabled, juce::dontSendNotification);
+        mute_.setToggleState(track.muted, juce::dontSendNotification);
+        solo_.setToggleState(track.solo, juce::dontSendNotification);
+        arm_.setToggleState(owner_.armedTrack_ == id_, juce::dontSendNotification);
+        monitor_.setToggleState(owner_.monitoredTrack_ == id_, juce::dontSendNotification);
+        gain_.setValue(track.gainDb, juce::dontSendNotification);
+        pan_.setValue(track.pan, juce::dontSendNotification);
+
+        const bool input = owner_.controller_.inputActive();
+        const bool available = !owner_.controller_.busy() && !owner_.controller_.editingLocked();
+        for (auto* button : { &enabled_, &mute_, &solo_ }) button->setEnabled(available && !input);
+        gain_.setEnabled(available && !input);
+        pan_.setEnabled(available && !input);
+        arm_.setEnabled(available && !input && track.enabled && track.kind != project::TrackKind::bus);
+        monitor_.setEnabled(available && track.enabled && track.kind != project::TrackKind::bus
+            && (!input || owner_.monitoredTrack_ == id_));
+    }
+
+    void resized() override
+    {
+        number_.setBounds(5, 18, 31, 54);
+        name_.setBounds(40, 18, getWidth() - 48, 24);
+        auto controls = juce::Rectangle<int> { 39, 47, getWidth() - 46, 28 };
+        for (auto* button : { &enabled_, &mute_, &solo_, &arm_, &monitor_ })
+            button->setBounds(controls.removeFromLeft(22).reduced(1, 2));
+        pan_.setBounds(controls.removeFromRight(28));
+        gain_.setBounds(controls.reduced(2, 0));
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (key.getKeyCode() != juce::KeyPress::F10Key || !key.getModifiers().isShiftDown()) return false;
+
+        owner_.showTrackMenu(id_, getScreenBounds());
+        return true;
+    }
+
+private:
+    class HeaderLook final : public juce::LookAndFeel_V4 {
+    public:
+        void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override
+        {
+            const auto state = button.getToggleState();
+            const auto id = state ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId;
+            g.setColour(button.findColour(id).withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.45f));
+            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred);
+        }
+    };
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        if (event.mods.isPopupMenu()) {
+            const auto at = event.getScreenPosition();
+            owner_.showTrackMenu(id_, { at.x, at.y, 1, 1 });
+        } else if (event.eventComponent == this) {
+            owner_.selectTrack(id_);
+            owner_.grabKeyboardFocus();
+        }
+    }
+
+    void configureSlider(juce::Slider& slider, juce::Slider::SliderStyle style, double minimum, double maximum)
+    {
+        addAndMakeVisible(slider);
+        slider.setSliderStyle(style);
+        slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        slider.setRange(minimum, maximum, 0.01);
+        slider.setDoubleClickReturnValue(true, 0);
+        slider.setPopupDisplayEnabled(true, false, this);
+        slider.onDragStart = [this] {
+            mixSource_ = owner_.controller_.snapshot();
+            mixGroup_ = juce::Uuid().toString().toStdString();
+        };
+        slider.onDragEnd = [this] { mixGroup_.reset(); };
+    }
+
+    void editSwitch(bool project::Track::*field)
+    {
+        const auto source = owner_.controller_.snapshot();
+        const auto found = source.project->tracks.find(id_);
+        if (found == source.project->tracks.end()) return;
+
+        auto track = found->second;
+        track.*field = !(track.*field);
+        owner_.controller_.execute(project::Apply { { project::Put<project::Track> { id_, std::move(track), project::PutMode::replace } } });
+    }
+
+    void editMix(bool gain)
+    {
+        const auto source = owner_.controller_.snapshot();
+        if (mixGroup_ && (source.generation != mixSource_.generation || source.revision != mixSource_.revision)) return;
+        const auto found = source.project->tracks.find(id_);
+        if (found == source.project->tracks.end()) return;
+
+        const auto& track = found->second;
+        if (owner_.controller_.editMixer(id_, {
+            gain ? gain_.getValue() : track.gainDb, gain ? track.pan : pan_.getValue(), track.muted, track.solo
+        }, source, mixGroup_)) mixSource_ = owner_.controller_.snapshot();
+    }
+
+    Timeline& owner_;
+    project::Id id_;
+    project::ProjectSnapshot mixSource_;
+    std::optional<project::Id> mixGroup_;
+    HeaderLook headerLook_;
+    juce::Label number_, name_;
+    juce::TextButton enabled_ { juce::String::fromUTF8("⏻") }, mute_ { "M" }, solo_ { "S" }, arm_ { "R" }, monitor_ { "I" };
+    juce::Slider gain_, pan_;
+};
 
 Timeline::Timeline(DesktopController& controller) : controller_(controller)
 {
@@ -62,7 +248,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         }
     }
 
-    refreshTrackMenus(project);
+    refreshTrackHeaders(snapshot);
     if (compSource_ != snapshot.project) {
         comp_ = project::compileCompClips(project);
         compSource_ = snapshot.project;
@@ -136,23 +322,29 @@ std::optional<std::size_t> Timeline::trackRowAt(int y, std::size_t trackCount) c
     return row < trackCount ? std::optional(row) : std::nullopt;
 }
 
-void Timeline::refreshTrackMenus(const project::Project& project)
+void Timeline::setInputTracks(project::Id armed, std::optional<project::Id> monitored)
 {
-    std::erase_if(trackMenus_, [&](const auto& entry) { return !project.tracks.contains(entry.first); });
+    if (armedTrack_ == armed && monitoredTrack_ == monitored) return;
+
+    armedTrack_ = std::move(armed);
+    monitoredTrack_ = std::move(monitored);
+    refreshTrackHeaders(controller_.snapshot());
+}
+
+void Timeline::refreshTrackHeaders(const project::ProjectSnapshot& source)
+{
+    const auto& project = *source.project;
+    std::erase_if(trackHeaders_, [&](const auto& entry) { return !project.tracks.contains(entry.first); });
     for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
         const auto& id = project.trackOrder[index];
-        auto& button = trackMenus_[id];
-        if (!button) {
-            button = std::make_unique<juce::TextButton>(juce::String::fromUTF8("…"));
-            auto* menu = button.get();
-            menu->onClick = [this, id, menu] { showTrackMenu(id, menu->getScreenBounds()); };
-            addAndMakeVisible(*menu);
+        auto& header = trackHeaders_[id];
+        if (!header) {
+            header = std::make_unique<TrackHeader>(*this, id);
+            addAndMakeVisible(*header);
         }
 
-        const auto title = juce::String(project.tracks.at(id).name) + juce::String::fromUTF8(" 트랙 메뉴");
-        button->setTitle(title);
-        button->setTooltip(title);
-        button->setBounds(headerWidth - 36, rowTop(index) + 22, 24, 24);
+        header->setBounds(0, rowTop(index), headerWidth, trackHeight);
+        header->sync(source, index);
     }
 }
 
@@ -411,9 +603,9 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     if (right <= left) return;
 
     const bool punch = controller_.punchRange().has_value();
-    const auto colour = juce::Colour(punch ? 0xfff59568 : 0xff5dd6c5);
+    const auto colour = punch ? juce::Colour(0xfff59568) : accent;
     const bool active = punch || loop->enabled;
-    g.setColour(colour.withAlpha(active ? 0.16f : 0.06f));
+    g.setColour(colour.withAlpha(active ? 0.055f : 0.02f));
     g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
     g.setColour(colour.withAlpha(active ? 0.9f : 0.35f));
     g.fillRect(left, rulerHeight - 5, right - left, 3);
@@ -434,13 +626,13 @@ void Timeline::paint(juce::Graphics& g)
     g.fillAll(background);
     const auto& project = *controller_.snapshot().project;
     const auto visible = g.getClipBounds();
-    g.setColour(juce::Colour(0xff1c232c));
+    g.setColour(surface);
     g.fillRect(0, 0, headerWidth, getHeight());
     g.fillRect(0, 0, getWidth(), rulerHeight);
     paintPlaybackLoop(g, project);
     g.setFont(juce::FontOptions(12.0f));
-    g.setColour(juce::Colour(0xff94a2b3));
-    g.drawText(juce::String::fromUTF8("트랙 / 원본 샘플레이트"), 20, 0, headerWidth - 28, rulerHeight, juce::Justification::centredLeft);
+    g.setColour(secondary);
+    g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, rulerHeight, juce::Justification::centredLeft);
     const auto barStep = project::gridStep(project, project::GridDivision::bar).value();
     const double secondsPerBar = project::secondsAtTicks(project, barStep);
     const auto snapStep = controller_.snapStep();
@@ -483,30 +675,22 @@ void Timeline::paint(juce::Graphics& g)
         const auto& trackId = project.trackOrder[index];
         const auto& track = project.tracks.at(trackId);
         const auto colour = colours[index % std::size(colours)];
-        if (selectedTrack_ == trackId) {
-            g.setColour(colour.withAlpha(0.16f));
-            g.fillRect(0, y, headerWidth, trackHeight);
-        }
+        g.setColour(selectedTrack_ == trackId ? colour.interpolatedWith(surface, 0.63f) : surface);
+        g.fillRect(0, y, headerWidth, trackHeight);
         g.setColour(grid); g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));
-        g.setColour(colour); g.fillRoundedRectangle(12.0f, static_cast<float>(y + 22), 3.0f, 56.0f, 1.5f);
-        g.setColour(text); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        g.drawFittedText(juce::String(track.name), 25, y + 23, headerWidth - 69, 22, juce::Justification::centredLeft, 1);
-        g.setFont(juce::FontOptions(11.0f)); g.setColour(juce::Colour(0xff8797a9));
-        juce::String kind = "AUDIO";
-        if (track.kind == project::TrackKind::midi) kind = "MIDI";
-        if (track.kind == project::TrackKind::bus) kind = "BUS";
-        g.drawText(juce::String(static_cast<int>(index + 1)).paddedLeft('0', 2) + "  /  " + kind, 25, y + 53, 170, 20, juce::Justification::centredLeft);
+        g.setColour(colour);
+        g.fillRect(0, y + 1, 4, trackHeight - 2);
         const auto paintMidi = [&](const project::Id& id, const project::MidiClip& stored, bool comp) {
             const auto& clip = clipForPaint(id, stored);
             if (clip.trackId != trackId) return;
             const auto bounds = clipBounds(project, clip);
             if (!bounds.intersects(visible)) return;
             juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(bounds);
-            g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
-            g.setColour(selected_.contains(id) ? colour : colour.withAlpha(0.65f));
-            g.drawRoundedRectangle(bounds.toFloat().reduced(1), 5, selected_.contains(id) ? 2.0f : 1.0f);
+            paintClipSurface(g, bounds, colour, selected_.contains(id));
+            g.setColour(background);
+            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.drawText(juce::String::fromUTF8(comp ? "컴프 · " : "MIDI · ") + juce::String(static_cast<int>(project.patterns.at(clip.patternId).notes.size())) + juce::String::fromUTF8(" 노트"), bounds.reduced(8, 0).withHeight(21), juce::Justification::centredLeft);
             g.setColour(colour);
-            g.drawText(juce::String::fromUTF8(comp ? "컴프 · " : "MIDI · ") + juce::String(static_cast<int>(project.patterns.at(clip.patternId).notes.size())) + juce::String::fromUTF8(" 노트"), bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
             for (const auto& [noteId, note] : project.patterns.at(clip.patternId).notes) {
                 (void)noteId;
                 const auto begin = std::max(note.position.value, clip.sourceOffset.value);
@@ -528,12 +712,12 @@ void Timeline::paint(juce::Graphics& g)
             const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
             const auto bounds = clipBounds(project, clip);
             if (!bounds.intersects(visible)) return;
-            g.setColour(colour.withAlpha(0.16f)); g.fillRoundedRectangle(bounds.toFloat(), 5);
-            g.setColour(selected_.contains(id) ? colour : colour.withAlpha(0.65f));
-            g.drawRoundedRectangle(bounds.toFloat().reduced(1.0f), 5, selected_.contains(id) ? 2.0f : 1.0f);
-            g.setColour(colour); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            paintClipSurface(g, bounds, colour, selected_.contains(id));
+            g.setColour(background);
+            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
             const auto label = comp ? juce::String::fromUTF8("컴프") : juce::String(track.name);
-            g.drawText(label, bounds.reduced(10, 2).removeFromTop(22), juce::Justification::centredLeft);
+            g.drawText(label, bounds.reduced(16, 0).withHeight(21), juce::Justification::centredLeft);
+            g.setColour(colour);
             auto wave = bounds.reduced(3).withTrimmedTop(24);
             const auto drawn = wave.getIntersection(visible);
             if (!drawn.isEmpty()) {
@@ -545,14 +729,16 @@ void Timeline::paint(juce::Graphics& g)
             const float fadeIn = static_cast<float>(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * pixelsPerSecond_);
             const float fadeOut = static_cast<float>(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * pixelsPerSecond_);
             g.setColour(colour.withAlpha(0.75f));
+            const auto waveTop = static_cast<float>(bounds.getY() + 21);
             if (fadeIn > 0) g.drawLine(static_cast<float>(bounds.getX()), static_cast<float>(bounds.getBottom()),
-                static_cast<float>(bounds.getX()) + fadeIn, static_cast<float>(bounds.getY()), 1.5f);
-            if (fadeOut > 0) g.drawLine(static_cast<float>(bounds.getRight()) - fadeOut, static_cast<float>(bounds.getY()),
+                static_cast<float>(bounds.getX()) + fadeIn, waveTop, 1.5f);
+            if (fadeOut > 0) g.drawLine(static_cast<float>(bounds.getRight()) - fadeOut, waveTop,
                 static_cast<float>(bounds.getRight()), static_cast<float>(bounds.getBottom()), 1.5f);
             if (selected_.contains(id)) {
                 g.fillRect(bounds.getX() + 3, bounds.getCentreY() - 10, 2, 20);
                 g.fillRect(bounds.getRight() - 5, bounds.getCentreY() - 10, 2, 20);
                 if (!comp && bounds.getWidth() >= 32) {
+                    g.setColour(background);
                     g.fillEllipse(static_cast<float>(bounds.getX() + 9), static_cast<float>(bounds.getY() + 5), 6.0f, 6.0f);
                     g.fillEllipse(static_cast<float>(bounds.getRight() - 15), static_cast<float>(bounds.getY() + 5), 6.0f, 6.0f);
                 }
@@ -577,7 +763,7 @@ void Timeline::paint(juce::Graphics& g)
         g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
     }
     const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * pixelsPerSecond_);
-    g.setColour(juce::Colour(0xfff2c66d)); g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
+    g.setColour(accent); g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
     g.fillEllipse(static_cast<float>(playhead - 4), 8, 8, 8);
 }
 

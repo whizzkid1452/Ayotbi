@@ -79,7 +79,7 @@ RoutingAudibility routingAudibility(const Project& project)
 {
     RoutingAudibility result;
     std::set<Id> upstream, downstream;
-    for (const auto& [id, track] : project.tracks) if (track.solo) { upstream.insert(id); downstream.insert(id); }
+    for (const auto& [id, track] : project.tracks) if (track.enabled && track.solo) { upstream.insert(id); downstream.insert(id); }
     if (upstream.empty()) {
         for (const auto& [id, track] : project.tracks) { (void)track; result.tracks.insert(id); }
         for (const auto& [id, route] : project.routes) { (void)route; result.routes.insert(id); }
@@ -103,7 +103,8 @@ RoutingAudibility routingAudibility(const Project& project)
             }
         result.tracks = std::move(upstream); result.tracks.insert(downstream.begin(), downstream.end());
     }
-    for (const auto& [id, track] : project.tracks) if (track.muted) result.tracks.erase(id);
+    for (const auto& [id, track] : project.tracks)
+        if (!track.enabled || track.muted) result.tracks.erase(id);
     for (auto it = result.routes.begin(); it != result.routes.end();)
         if (!result.tracks.contains(project.routes.at(*it).sourceTrackId)) it = result.routes.erase(it); else ++it;
     return result;

@@ -27,12 +27,14 @@ public:
     void selectClip(project::Id);
     void selectTrack(project::Id);
     void showAutomationLane(project::Id lane);
+    void setInputTracks(project::Id armed, std::optional<project::Id> monitored);
     [[nodiscard]] std::optional<DesktopController::ImportPlacement> importPlacement(juce::Point<int>) const;
     [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
     [[nodiscard]] const project::Id& selectedTrack() const { return selectedTrack_; }
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;
     std::function<void(project::Id)> onMidiEdit;
+    std::function<void(const project::Id&, bool monitor)> onTrackInput;
     [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
 
 private:
@@ -44,10 +46,11 @@ private:
     void duplicateSelected();
     void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&);
     void showEditMenu(juce::Point<int> screenPosition);
-    void refreshTrackMenus(const project::Project&);
+    class TrackHeader;
+    void refreshTrackHeaders(const project::ProjectSnapshot&);
     void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
     void showRenameTrack(const project::Id&, const project::ProjectSnapshot&);
-    std::map<project::Id, std::unique_ptr<juce::TextButton>> trackMenus_;
+    std::map<project::Id, std::unique_ptr<TrackHeader>> trackHeaders_;
     juce::AudioThumbnail& thumbnail(const std::string& hash);
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::Id& trackId,
         double startSeconds, double lengthSeconds) const;
@@ -92,6 +95,8 @@ private:
     std::shared_ptr<const project::Project> compSource_;
     project::CompClips comp_;
     project::Id primary_, selectedTrack_;
+    project::Id armedTrack_;
+    std::optional<project::Id> monitoredTrack_;
     std::set<project::Id> selected_;
     std::optional<project::ClipClipboard> clipboard_;
     juce::File clipboardFolder_;

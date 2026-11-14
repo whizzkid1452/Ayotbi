@@ -65,6 +65,15 @@ void run()
     require(audible.routes.contains("a-fx") && audible.routes.contains("a-out") && !audible.routes.contains("bus-out"), "Bus mute incorrectly cut source's other destination");
     solo.tracks.at("a").muted = true; audible = routingAudibility(solo); require(!audible.routes.contains("a-out") && !audible.routes.contains("a-fx"), "Track mute left pre-fader send audible");
 
+    auto disabledSolo = original.tracks.at("a");
+    disabledSolo.enabled = false;
+    disabledSolo.solo = true;
+    execute(Apply { { Put<Track> { "a", disabledSolo, PutMode::replace } } });
+    audible = routingAudibility(*editor.snapshot().project);
+    require(!audible.routes.contains("a-out") && !audible.routes.contains("a-fx") && audible.routes.contains("b-out"),
+        "Disabled solo track left sends audible or silenced other tracks");
+    undo();
+
     auto owned = original; const std::string hash(64, 'a'); owned.assets.emplace(hash, AudioAsset { 48000, 2, { 100 } });
     owned.audioClips.emplace("clip", AudioClip { "a", hash, {}, {}, { 100 } });
     owned.tracks.at("a").pluginChain = { "plugin" }; owned.plugins.emplace("plugin", Plugin { PluginFormat::vst3, "gain", {}, { { "gain", 0.5 } } });

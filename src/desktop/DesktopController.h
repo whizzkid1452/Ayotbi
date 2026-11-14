@@ -179,6 +179,7 @@ public:
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;
+    [[nodiscard]] const std::optional<project::Id>& monitoringTrack() const { return monitoringTrack_; }
     [[nodiscard]] bool recording() const;
     void addAudioTrack();
     bool renameTrack(const project::Id&, juce::String name, const project::ProjectSnapshot& expected);
@@ -306,6 +307,7 @@ private:
     std::optional<storage::SavedProjectSnapshot> saved_;
     std::optional<std::string> documentHash_;
     std::optional<project::ProjectSnapshot> recordingSource_;
+    std::optional<project::Id> monitoringTrack_;
     juce::File recordingFolder_;
     juce::File catalogueFile_;
     juce::String keyboardId_;

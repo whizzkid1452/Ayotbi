@@ -79,6 +79,17 @@ public:
     [[nodiscard]] bool hasPulledProject() const { return pulledFolder_.isDirectory(); }
     void refreshVersions();
     void initialiseVersions();
+    // Commit author from Git settings. Loaded in the background; empty until loaded or when Git has none.
+    void loadVersionAuthor();
+    void setVersionAuthor(version::Author, std::function<void(bool)> completion = {});
+    [[nodiscard]] const std::optional<version::Author>& versionAuthor() const { return versionAuthor_; }
+    [[nodiscard]] bool versionAuthorLoaded() const { return versionAuthorLoaded_; }
+    // Music changes between HEAD and the current editing state, computed off the message thread without
+    // blocking other work. Call refreshWorkingChanges() whenever the project or HEAD may have changed.
+    void refreshWorkingChanges();
+    [[nodiscard]] const std::vector<project::MusicChange>& workingChanges() const { return workingChanges_; }
+    [[nodiscard]] bool workingChangesCurrent() const;
+    [[nodiscard]] std::uint64_t workingChangesRevision() const { return workingChangesRevision_; }
     void commitVersion(version::Author, std::string message);
     [[nodiscard]] const std::optional<version::RepositoryStatus>& versionRepository() const { return versionRepository_; }
     [[nodiscard]] const std::vector<version::HistoryEntry>& versionHistory() const { return versionHistory_; }
@@ -331,6 +342,8 @@ private:
     std::shared_ptr<Completion> completion_;
     std::shared_ptr<std::atomic_bool> cancelled_ = std::make_shared<std::atomic_bool>(false);
     juce::ThreadPool io_ { 1 };
+    // Read-only source control queries run here so they never wait behind saves, renders or transfers.
+    juce::ThreadPool scm_ { 1 };
     bool rendering_ = false, renderListening_ = false;
     std::optional<project::Project> renderedPlayback_;
     std::shared_ptr<std::atomic_bool> renderCancelled_ = std::make_shared<std::atomic_bool>(false);
@@ -356,6 +369,18 @@ private:
     juce::String versionReviewStatus_;
     std::uint64_t versionReviewRevision_ = 0;
     std::unique_ptr<BranchTransition> branchTransition_;
+    std::optional<version::Author> versionAuthor_;
+    bool versionAuthorLoaded_ = false, versionAuthorLoading_ = false;
+    struct WorkingKey {
+        project::Id generation;
+        project::Revision revision = 0;
+        std::string head;
+        bool operator==(const WorkingKey&) const = default;
+    };
+    [[nodiscard]] std::optional<WorkingKey> workingKey() const;
+    std::vector<project::MusicChange> workingChanges_;
+    std::optional<WorkingKey> workingKey_, workingPending_;
+    std::uint64_t workingChangesRevision_ = 0;
 };
 
 }

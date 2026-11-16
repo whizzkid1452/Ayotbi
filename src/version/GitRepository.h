@@ -126,6 +126,10 @@ public:
     [[nodiscard]] storage::StoreResult<VersionComparison> compareVersions(const std::string& before, const std::string& after,
         const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<MergePreview> previewMerge(const MergeRequest&, const std::function<bool()>& cancelled = {}) const;
+    // The commit author Git would use: repository settings first, then the user's own global Git settings.
+    [[nodiscard]] storage::StoreResult<std::optional<Author>> configuredAuthor() const;
+    // Stores the author in this repository's settings so later commits do not ask again.
+    [[nodiscard]] storage::StoreResult<std::monostate> setAuthor(const Author&) const;
     [[nodiscard]] storage::StoreResult<std::shared_ptr<const MergeCandidate>> prepareMerge(const MergeRequest&, const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<CommitResult> publishMerge(const MergeCandidate&, const std::string& resultBranch,
         const Author&, const std::string& message, const std::function<bool()>& cancelled = {}, const std::function<void(CommitStage)>& observer = {}) const;

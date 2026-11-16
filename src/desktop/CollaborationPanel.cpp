@@ -214,6 +214,11 @@ public:
 
 }
 
+std::unique_ptr<juce::Component> createCollaborationPanel()
+{
+    return std::make_unique<CollaborationPanel>();
+}
+
 std::unique_ptr<juce::DialogWindow> createCollaborationWindow()
 {
     return std::make_unique<CollaborationWindow>();

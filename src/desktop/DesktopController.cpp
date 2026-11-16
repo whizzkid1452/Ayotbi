@@ -128,6 +128,7 @@ DesktopController::~DesktopController()
     cancelled_->store(true);
     completion_->owner = nullptr;
     io_.removeAllJobs(true, -1);
+    scm_.removeAllJobs(true, -1);
     midiRecorder_.reset();
     recorder_.reset();
     session_.reset();

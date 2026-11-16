@@ -13,6 +13,7 @@
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
 #include "ClipDetail.h"
+#include "VersionReviewPanel.h"
 #include "ReviewListPanel.h"
 #include "GitHubReviews.h"
 
@@ -54,7 +55,13 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addChildComponent(*browser_);
     addChildComponent(sourceControl_);
     addChildComponent(reviews_);
-    sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel) { showTool(std::move(panel), nullptr, tr("소스 제어")); };
+    sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel, juce::String title) { showTool(std::move(panel), nullptr, title); };
+    sourceControl_.onReveal = [this](const project::MusicObject& object) { revealObject(object); };
+    sourceControl_.onCompare = [this](const project::MusicObject&) {
+        if (controller_.busy() || controller_.inputActive()) return;
+        controller_.compareWorkingVersion();
+        showTool(createVersionReviewPanel(controller_, controller_.versionAuthor().value_or(version::Author {})), nullptr, tr("변경 비교"));
+    };
     reviews_.onProductReviews = [this] { showTool(createReviewListPanel(controller_), nullptr, tr("제품 PR")); };
     reviews_.onGitHubReviews = [this] { showTool(createGitHubReviewsPanel(controller_), nullptr, tr("GitHub PR")); };
     addAndMakeVisible(activity_);
@@ -358,6 +365,9 @@ void Workspace::refresh()
     const auto empty = source.project->tracks.empty();
     demo_.setEnabled(empty && available);
     showStatus(controller_.status());
+    controller_.refreshWorkingChanges();
+    if (const auto& repository = controller_.versionRepository(); repository && repository->initialised && !controller_.versionAuthorLoaded())
+        controller_.loadVersionAuthor();
     projectTitle_.setText(juce::String::fromUTF8(source.project->name.c_str())
         + (controller_.dirty() && !empty ? tr("  •") : ""), juce::dontSendNotification);
     projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다. ⌘S로 저장합니다.") : controller_.folder().getFullPathName());
@@ -380,6 +390,49 @@ void Workspace::timerCallback()
         if (folder.getChildFile(".git").exists()) controller_.refreshVersions();
     }
     statusBar_.setRight(controller_.audioDeviceSummary());
+    sourceControl_.refreshRows();
+    const auto changes = sourceControl_.changeCount();
+    activity_.setBadge(SidebarView::sourceControl, changes, changes == 0 && controller_.dirty() && controller_.versionRepository().has_value());
+}
+
+void Workspace::revealObject(const project::MusicObject& object)
+{
+    using Kind = project::MusicObjectKind;
+    const auto source = controller_.snapshot();
+    const auto& project = *source.project;
+    const auto trackOfPlugin = [&](const project::Id& plugin) -> project::Id {
+        for (const auto& [id, track] : project.tracks)
+            if (std::find(track.pluginChain.begin(), track.pluginChain.end(), plugin) != track.pluginChain.end()) return id;
+        return {};
+    };
+    switch (object.kind) {
+        case Kind::track:
+            if (project.tracks.contains(object.id)) { timeline_.selectTrack(object.id); return; }
+            break;
+        case Kind::audioClip:
+        case Kind::midiClip:
+            if (project.audioClips.contains(object.id) || project.midiClips.contains(object.id)) { timeline_.selectClip(object.id); return; }
+            break;
+        case Kind::pattern:
+            for (const auto& [id, clip] : project.midiClips)
+                if (clip.patternId == object.id) { timeline_.selectClip(id); return; }
+            break;
+        case Kind::plugin:
+            if (const auto track = trackOfPlugin(object.id); !track.empty()) {
+                timeline_.selectTrack(track);
+                openDetail(DetailTab::device);
+                return;
+            }
+            break;
+        case Kind::automationLane:
+        case Kind::automationPoint:
+            openDetail(DetailTab::automation);
+            return;
+        case Kind::project: case Kind::audioAsset: case Kind::note: case Kind::route: case Kind::tempoPoint:
+        case Kind::timeSignature: case Kind::midiControl: case Kind::timelineMarker: case Kind::takeGroup:
+            break;
+    }
+    showStatus(tr("이 변경은 현재 편곡에 표시할 대상이 없습니다. 변경 비교에서 확인하세요."));
 }
 
 void Workspace::refreshSourceControlStatus()

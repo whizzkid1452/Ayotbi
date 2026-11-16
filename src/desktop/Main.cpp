@@ -18,6 +18,7 @@
 #include "BranchWorkflow.h"
 #include "VersionMergeWorkflow.h"
 #include "UiSnapshot.h"
+#include "SourceControlWorkflow.h"
 #include <iostream>
 #endif
 
@@ -80,6 +81,11 @@ public:
             const auto arguments = juce::StringArray::fromTokens(commandLine, true);
             if (arguments.size() != 2) { setApplicationReturnValue(2); quit(); return; }
             workflow_ = desktop::testing::startUiSnapshot(juce::File(arguments[1].unquoted()), [this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            }); return;
+        }
+        if (commandLine.trim() == "--source-control-workflow-test") {
+            workflow_ = desktop::testing::startSourceControlWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
             }); return;
         }

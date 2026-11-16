@@ -47,6 +47,7 @@ private:
     void storeLayoutPreferences();
     void refreshSourceControlStatus();
     void showStatus(const juce::String&);
+    void revealObject(const project::MusicObject&);
 
     [[nodiscard]] bool isDetailTab(const juce::TextButton*) const;
     void showDetail(juce::TextButton&);

@@ -122,7 +122,6 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     toolViewport_.setScrollBarsShown(true, true);
     addChildComponent(closeTool_);
     closeTool_.onClick = [this] { closeTool(); timeline_.grabKeyboardFocus(); };
-    for (auto* button : { &play_, &stop_, &record_, &click_ }) button->setRepaintsOnMouseActivity(true);
     clipTab_.onClick = [this] {
         if (tool_) closeTool();
         if (!timeline_.selectedClips().empty()) return;
@@ -131,23 +130,11 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         refreshDockVisibility();
         if (choosingClip_ && clipSelector_.isShowing()) clipSelector_.grabKeyboardFocus();
     };
-    for (auto* button : { &play_, &stop_, &record_, &click_ }) addAndMakeVisible(button);
-    play_.setTitle(tr("재생"));
-    stop_.setTitle(tr("정지"));
-    record_.setTitle(tr("녹음"));
-    click_.setTitle(tr("메트로놈"));
-    play_.setTooltip(tr("재생 / 일시 정지 · Space"));
-    stop_.setTooltip(tr("정지"));
-    record_.setTooltip(tr("준비한 트랙 녹음"));
-    click_.setTooltip(tr("메트로놈"));
+    addAndMakeVisible(controlBar_);
+    controlBar_.onRecord = [this] { toggleRecord(); };
+    controlBar_.onStatus = [this](const juce::String& message) { showStatus(message); };
     import_.onClick = [this] { browser_->chooseAudio(); };
     save_.onClick = [this] { controller_.save(); };
-    play_.onClick = [this] { controller_.playPause(); };
-    stop_.onClick = [this] { controller_.stop(); };
-    record_.onClick = [this] { toggleRecord(); };
-    click_.onClick = [this] {
-        controller_.setMetronome(controller_.metronome() == MetronomeMode::off ? enabledClickMode_ : MetronomeMode::off);
-    };
     undo_.onClick = [this] { controller_.execute(project::Undo {}); };
     redo_.onClick = [this] { controller_.execute(project::Redo {}); };
     demo_.onClick = [this] { controller_.createDemo(); };
@@ -381,12 +368,7 @@ void Workspace::refresh()
     undo_.setEnabled(controller_.canUndo() && !editingLocked);
     redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
-    grid_.refresh();
-    click_.setEnabled(!editingLocked);
-    const auto mode = controller_.metronome();
-    if (mode != MetronomeMode::off) enabledClickMode_ = mode;
-    click_.setToggleState(mode != MetronomeMode::off, juce::dontSendNotification);
-    click_.setTooltip(mode == MetronomeMode::recordingOnly ? tr("메트로놈 · 녹음 중") : tr("메트로놈"));
+    controlBar_.refresh();
     const auto source = controller_.snapshot();
     if (inputGeneration_ != source.generation) {
         inputGeneration_ = source.generation;
@@ -410,11 +392,7 @@ void Workspace::refresh()
 
 void Workspace::timerCallback()
 {
-    const bool playing = controller_.playing();
-    play_.setToggleState(playing, juce::dontSendNotification);
-    play_.setTitle(playing ? tr("일시 정지") : tr("재생"));
-    record_.setToggleState(controller_.recording(), juce::dontSendNotification);
-    record_.setEnabled(controller_.recording() || !controller_.busy());
+    controlBar_.tick();
     timeline_.repaint();
     recovery_.setTooltip(controller_.recoveryStatus());
 
@@ -497,11 +475,7 @@ void Workspace::layoutMenuBar(juce::Rectangle<int> area)
 
 void Workspace::layoutTransport(juce::Rectangle<int> area)
 {
-    auto row = area.reduced(12, 6);
-    for (auto* button : std::initializer_list<juce::Component*> { &play_, &stop_, &record_, &click_ }) {
-        button->setBounds(row.removeFromLeft(36));
-        row.removeFromLeft(4);
-    }
+    controlBar_.setBounds(area.withTrimmedBottom(1));
 }
 
 void Workspace::layoutDock(juce::Rectangle<int>& area)
@@ -726,7 +700,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("펀치 녹음"), [](Workspace& w) { w.controller_.togglePunchRecording(); }, available,
                 controller_.punchRange().has_value());
             menu.addSeparator();
-            add(tr("템포…"), [](Workspace& w) { w.timeline_.showTempoEditor({}); }, available);
+            add(tr("템포 입력"), [](Workspace& w) { w.controlBar_.beginTempoEdit(); }, available);
             juce::PopupMenu meter;
             for (const auto& [beats, unit] : { std::pair { 3, 4 }, std::pair { 4, 4 }, std::pair { 6, 8 } }) {
                 const auto& current = source.project->timeSignatures.front();
@@ -739,9 +713,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             }
             menu.addSubMenu(tr("박자"), meter);
             juce::PopupMenu snap;
-            for (int i = 0; i < grid_.getNumItems(); ++i) {
-                const auto division = static_cast<project::GridDivision>(grid_.getItemId(i));
-                snap.addItem(grid_.getItemText(i), available && project::gridStep(*source.project, division).has_value(),
+            auto& grid = controlBar_.grid();
+            for (int i = 0; i < grid.getNumItems(); ++i) {
+                const auto division = static_cast<project::GridDivision>(grid.getItemId(i));
+                snap.addItem(grid.getItemText(i), available && project::gridStep(*source.project, division).has_value(),
                     controller_.gridDivision() == division,
                     [safe, division] { if (safe && !safe->controller_.inputActive()) safe->controller_.setGridDivision(division); });
             }

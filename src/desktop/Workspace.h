@@ -1,11 +1,10 @@
 #pragma once
 
 #include "BrowserPanel.h"
-#include "GridSelector.h"
+#include "ControlBar.h"
 #include "ShellParts.h"
 #include "Timeline.h"
 #include "SourceControlPanel.h"
-#include "TransportButton.h"
 
 namespace ayotbi::desktop {
 
@@ -83,14 +82,11 @@ private:
     bool recentProjectRegistered_ = false;
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, save_ { juce::String::fromUTF8("저장") },
         undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
-    TransportButton play_ { TransportButton::Icon::play }, stop_ { TransportButton::Icon::stop },
-        record_ { TransportButton::Icon::record }, click_ { TransportButton::Icon::metronome };
-    MetronomeMode enabledClickMode_ = MetronomeMode::playbackAndRecording;
+    ControlBar controlBar_ { controller_ };
     project::Id armedTrack_;
     project::Id inputGeneration_;
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
-    GridSelector grid_ { controller_ };
     juce::Label projectTitle_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_, clipGainLabel_;
     juce::ComboBox clipSelector_;

@@ -10,6 +10,21 @@ public:
 
     explicit TransportButton(Icon icon) : Button(juce::String {}), icon_(icon) {}
 
+    // Called for right clicks instead of toggling the button.
+    std::function<void()> onPopupMenu;
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        if (event.mods.isPopupMenu() && onPopupMenu) { onPopupMenu(); return; }
+        Button::mouseDown(event);
+    }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (event.mods.isPopupMenu() && onPopupMenu) return;
+        Button::mouseUp(event);
+    }
+
     void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
         using namespace workspaceColours;

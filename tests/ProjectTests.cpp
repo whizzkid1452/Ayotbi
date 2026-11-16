@@ -85,6 +85,13 @@ void testRoundTrip()
     disabled.tracks.at("vocal").enabled = false;
     require(std::get<Project>(readProjectJson(serialise(disabled))) == disabled,
         "A disabled track did not survive saving and reopening");
+    require(!loaded.tracks.at("vocal").colour && encoded.find("\"colour\"") == std::string::npos,
+        "Existing projects keep position-based track colours without changing canonical output");
+    auto coloured = original;
+    coloured.tracks.at("vocal").colour = 7;
+    require(std::get<Project>(readProjectJson(serialise(coloured))) == coloured, "A track colour did not survive saving and reopening");
+    coloured.tracks.at("vocal").colour = trackColourCount;
+    require(!validateProject(coloured).empty(), "A track colour outside the palette was accepted");
     require(encoded.back() == '\n' && encoded.find('\r') == std::string::npos, "Canonical text uses LF with a final newline");
     require(encoded.find("보컬과 신스") != std::string::npos, "Korean text remains UTF-8");
     require(encoded.find("\"assets\"") < encoded.find("\"audioClips\""), "Root object keys are sorted");

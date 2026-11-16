@@ -23,7 +23,7 @@
 | 음악 시간 | Ticks와 JSON의 positionTicks·lengthTicks 등으로 표현. signed int64. 기본 분해능은 4분음표당 960 tick |
 | 원본 오디오 시간 | Samples와 sourceOffsetSamples·sourceLengthSamples 등으로 표현. 원본 파일 샘플레이트 기준 signed int64 |
 | 템포·박자 | tick 0에서 시작하는 시간순 목록. 위치 중복·역순 금지. v1 템포 변경은 구간별 고정값으로 해석 |
-| 트랙 | audio·midi·bus. gainDb는 dB, pan은 -1부터 1, muted·solo는 bool. 선택 필드 enabled는 기본 true이며 꺼진 트랙의 출력과 센드를 차단한다. 순서는 trackOrder에 명시 |
+| 트랙 | audio·midi·bus. gainDb는 dB, pan은 -1부터 1, muted·solo는 bool. 선택 필드 enabled는 기본 true이며 꺼진 트랙의 출력과 센드를 차단한다. 선택 필드 colour는 0~15의 트랙 색 팔레트 번호이며, 없으면 trackOrder의 위치로 색을 정한다. 순서는 trackOrder에 명시 |
 | 오디오 | SHA-256 자산 참조, 원본 범위, 시작 tick, 샘플 단위 페이드, 클립 gainDb. 원본 길이 변경이나 워핑 데이터는 없음 |
 | MIDI | 패턴과 노트에 안정적인 ID. 노트 위치는 패턴 내부 tick. MIDI 클립은 패턴의 범위를 참조 |
 | 플러그인 | VST3·AU 식별자, 선택적인 전체 상태 해시, 0-1 정규화 파라미터 캐시. 인스턴스는 정확히 한 트랙의 체인에 속함 |

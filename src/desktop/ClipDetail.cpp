@@ -1,5 +1,6 @@
 #include "ClipDetail.h"
 #include "PianoRollPanel.h"
+#include "TrackColour.h"
 
 #include <cmath>
 
@@ -141,9 +142,7 @@ void ClipDetail::refresh()
 
     const auto& clip = project.audioClips.at(primary);
     const auto& asset = project.assets.at(clip.assetHash);
-    const auto& order = project.trackOrder;
-    const auto index = static_cast<std::size_t>(std::distance(order.begin(), std::find(order.begin(), order.end(), clip.trackId)));
-    colour_ = trackColour(index);
+    colour_ = trackColourOf(project, clip.trackId);
     heading_.setText(juce::String::fromUTF8(project.tracks.at(clip.trackId).name.c_str()), juce::dontSendNotification);
     info_.setText(tr("시작 ") + juce::String(project::secondsAtTicks(project, clip.position), 3) + tr("초 · 길이 ")
         + juce::String(static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz, 3) + tr("초 · ")

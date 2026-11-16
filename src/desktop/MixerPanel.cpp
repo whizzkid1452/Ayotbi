@@ -4,6 +4,7 @@
 #include "PluginLatencyPanel.h"
 #include <cmath>
 #include "WorkspaceColours.h"
+#include "TrackColour.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -39,6 +40,8 @@ public:
         const auto found = source.project->tracks.find(track_);
         if (!track_.empty() && found == source.project->tracks.end()) { setEnabled(false); return; }
         name_ = track_.empty() ? juce::String::fromUTF8("마스터") : juce::String(found->second.name);
+        const auto colour = track_.empty() ? workspaceColours::secondary : trackColourOf(*source.project, track_);
+        if (colour != colour_) { colour_ = colour; repaint(); }
         heading_.setButtonText(name_);
         heading_.setToggleState(selection_.track() == track_, juce::dontSendNotification);
         const auto title = name_ + juce::String::fromUTF8(" 볼륨 데시벨"); gain_.setTitle(title);
@@ -62,19 +65,20 @@ public:
     void resetPeak() { overloaded_ = false; }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(track_.empty() ? 0xff29313a : 0xff1d2731));
+        g.fillAll(track_.empty() ? workspaceColours::raised : workspaceColours::surface.brighter(0.04f));
         g.setColour(workspaceColours::separator); g.drawRect(getLocalBounds());
-        g.setColour(juce::Colour(track_.empty() ? 0xfff1c979 : 0xffdce7f3)); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+        g.setColour(colour_); g.fillRect(getLocalBounds().removeFromTop(3));
+        g.setColour(track_.empty() ? workspaceColours::warningColour : workspaceColours::text); g.setFont(workspaceColours::strongFont(workspaceColours::labelSize));
         if (!heading_.isVisible()) g.drawFittedText(name_, 12, 10, 150, 36, juce::Justification::centred, 2);
         for (int channel = 0; channel < 2; ++channel) {
             const int x = 126 + channel * 16;
             const juce::Rectangle<float> area { static_cast<float>(x), 100, 10, 254 };
             g.setColour(workspaceColours::background); g.fillRect(area);
             const float amount = juce::jlimit(0.0f, 1.0f, (display_[static_cast<std::size_t>(channel)] + 60) / 66);
-            g.setColour(juce::Colour(display_[static_cast<std::size_t>(channel)] >= 0 ? 0xffe45f69 : 0xff5dd6a2));
+            g.setColour(display_[static_cast<std::size_t>(channel)] >= 0 ? workspaceColours::recordColour : workspaceColours::gitAdded);
             g.fillRect(area.withTrimmedTop(area.getHeight() * (1 - amount)));
         }
-        g.setColour(juce::Colour(overloaded_ ? 0xffed6675 : 0xff8295a8)); g.setFont(juce::FontOptions(11.0f));
+        g.setColour(overloaded_ ? workspaceColours::recordColour : workspaceColours::secondary); g.setFont(workspaceColours::captionFont());
         g.drawText(overloaded_ ? juce::String::fromUTF8("0 dBFS 도달") : "L / R", 108, 70, 58, 24, juce::Justification::centred);
         g.setColour(workspaceColours::secondary);
         const float peak = std::max(display_[0], display_[1]);
@@ -116,6 +120,7 @@ private:
     DesktopController& controller_;
     project::Id track_;
     juce::String name_;
+    juce::Colour colour_;
     TrackSelection selection_;
     juce::TextButton heading_;
     juce::Slider gain_, pan_;

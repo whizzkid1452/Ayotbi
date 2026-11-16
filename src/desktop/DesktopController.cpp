@@ -637,9 +637,18 @@ bool DesktopController::moveTrack(const model::Id& id, std::size_t destination, 
         return false;
     }
 
+    // Tracks without a stored colour take it from their position. Pin those colours so moving does not repaint them.
+    std::vector<model::Command> commands;
+    for (std::size_t index = 0; index < order.size(); ++index) {
+        auto track = current.project->tracks.at(order[index]);
+        if (track.colour) continue;
+        track.colour = static_cast<int>(index % static_cast<std::size_t>(model::trackColourCount));
+        commands.push_back(model::Put<model::Track> { order[index], std::move(track), model::PutMode::replace });
+    }
     order.erase(found);
     order.insert(order.begin() + static_cast<std::ptrdiff_t>(destination), id);
-    return execute(model::Apply { { model::SetTrackOrder { std::move(order) } } });
+    commands.push_back(model::SetTrackOrder { std::move(order) });
+    return execute(model::Apply { std::move(commands) });
 }
 
 void DesktopController::addAudioTrack()

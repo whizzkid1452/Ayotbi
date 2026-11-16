@@ -28,6 +28,8 @@ enum class PluginFormat { vst3, audioUnit };
 enum class RouteKind { output, send };
 enum class AutomationTarget { trackGain, trackPan, pluginParameter };
 
+inline constexpr int trackColourCount = 16;
+
 struct Track {
     std::string name;
     TrackKind kind = TrackKind::audio;
@@ -37,6 +39,8 @@ struct Track {
     bool solo = false;
     std::vector<Id> pluginChain;
     bool enabled = true;
+    // Index into the desktop track palette. Empty means the colour follows the track position.
+    std::optional<int> colour;
     bool operator==(const Track&) const = default;
 };
 

@@ -12,6 +12,8 @@
 #include "TakePanel.h"
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
+#include "ReviewListPanel.h"
+#include "GitHubReviews.h"
 
 #include <cmath>
 
@@ -21,6 +23,9 @@ namespace {
 using namespace workspaceColours;
 
 juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
+
+constexpr int menuBarHeight = 28;
+constexpr int transportHeight = 40;
 
 void placeControls(juce::Rectangle<int> area, std::initializer_list<std::pair<juce::Component*, int>> controls)
 {
@@ -55,53 +60,37 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     preferences.osxLibrarySubFolder = "Application Support";
     preferences_.setStorageParameters(preferences);
     auto* settings = preferences_.getUserSettings();
-    favourites_.addLines(settings->getValue("favouriteSounds"));
     recentProjects_.addLines(settings->getValue("recentProjects"));
-    addAndMakeVisible(sourceControl_);
-    sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel) { showTool(std::move(panel)); };
-    sourceControl_.onToggle = [this] {
-        if (sourceControl_.desiredWidth() > 44) showLibrary(false);
-        resized();
-    };
+    sidebarWidth_ = juce::jlimit(220, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
+    detailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
+    const auto storedView = settings->getIntValue("sidebarView", static_cast<int>(SidebarView::browser));
+    sidebarView_ = storedView >= 0 && storedView <= static_cast<int>(SidebarView::reviews)
+        ? static_cast<SidebarView>(storedView) : SidebarView::browser;
+    if (sidebarView_ != SidebarView::none) lastSidebarView_ = sidebarView_;
 
-    addAndMakeVisible(libraryPane_);
-    libraryPane_.addAndMakeVisible(libraryTitle_);
-    libraryPane_.addAndMakeVisible(import_);
-    libraryPane_.addAndMakeVisible(soundFolder_);
-    libraryPane_.addAndMakeVisible(soundSearch_);
-    libraryPane_.addAndMakeVisible(chooseSoundFolder_);
-    libraryPane_.addAndMakeVisible(soundList_);
-    libraryPane_.addAndMakeVisible(audition_);
-    libraryPane_.addAndMakeVisible(favourite_);
-    libraryPane_.addAndMakeVisible(favouritesOnly_);
-    libraryPane_.addAndMakeVisible(soundEmpty_);
-    soundEmpty_.setColour(juce::Label::textColourId, secondary);
-    soundEmpty_.setFont(juce::FontOptions(12.0f));
-    soundEmpty_.setJustificationType(juce::Justification::centredTop);
-    soundEmpty_.setInterceptsMouseClicks(false, false);
-    audition_.onClick = [this] { previewSound(); };
-    favourite_.onClick = [this] {
-        const auto row = soundList_.getSelectedRow();
-        if (row < 0 || row >= getNumRows()) return;
-
-        const auto path = soundResults_[static_cast<std::size_t>(row)].getFullPathName();
-        if (favourites_.contains(path)) favourites_.removeString(path);
-        else favourites_.add(path);
-        preferences_.getUserSettings()->setValue("favouriteSounds", favourites_.joinIntoString("\n"));
-        refreshSounds();
-    };
-    favouritesOnly_.setClickingTogglesState(true);
-    favouritesOnly_.onClick = [this] { refreshSounds(); };
-    soundList_.setRowHeight(28);
-    soundSearch_.setTitle(juce::String::fromUTF8("소리 이름 검색"));
-    soundSearch_.setTextToShowWhenEmpty(juce::String::fromUTF8("파일 이름 검색"), workspaceColours::secondary);
-    soundSearch_.onTextChange = [this] { refreshSounds(); };
-    chooseSoundFolder_.onClick = [this] { chooseSoundFolder(); };
-    soundFolder_.setText(juce::String::fromUTF8("오디오 폴더 선택"), juce::dontSendNotification);
-    soundFiles_.addChangeListener(this);
-    soundScan_.startThread();
-    libraryTitle_.setText(juce::String::fromUTF8("소리 탐색"), juce::dontSendNotification);
-    libraryTitle_.setFont(juce::FontOptions(15.0f, juce::Font::bold));
+    browser_ = std::make_unique<BrowserPanel>(controller_, *settings);
+    browser_->targetTrack = [this] { return timeline_.selectedTrack(); };
+    addChildComponent(*browser_);
+    addChildComponent(sourceControl_);
+    addChildComponent(reviews_);
+    sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel) { showTool(std::move(panel), nullptr, tr("소스 제어")); };
+    reviews_.onProductReviews = [this] { showTool(createReviewListPanel(controller_), nullptr, tr("제품 PR")); };
+    reviews_.onGitHubReviews = [this] { showTool(createGitHubReviewsPanel(controller_), nullptr, tr("GitHub PR")); };
+    addAndMakeVisible(activity_);
+    activity_.onSelect = [this](SidebarView view) { showSidebar(sidebarView_ == view ? SidebarView::none : view); };
+    addAndMakeVisible(statusBar_);
+    statusBar_.onBranch = [this] { showSidebar(SidebarView::sourceControl); };
+    addAndMakeVisible(sidebarHandle_);
+    sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
+    sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(220, 480, dragOrigin_ + delta); resized(); };
+    sidebarHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
+    addChildComponent(detailHandle_);
+    detailHandle_.onDragStart = [this] { dragOrigin_ = detailHeight_; };
+    detailHandle_.onDrag = [this](int delta) { detailHeight_ = juce::jmax(140, dragOrigin_ - delta); resized(); };
+    detailHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
+    addChildComponent(detailTitle_);
+    detailTitle_.setFont(strongFont(captionSize));
+    detailTitle_.setColour(juce::Label::textColourId, secondary);
 
     const auto bindTool = [this](juce::TextButton& button, auto create) {
         button.onClick = [this, &button, create] {
@@ -133,6 +122,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     toolViewport_.setScrollBarsShown(true, true);
     addChildComponent(closeTool_);
     closeTool_.onClick = [this] { closeTool(); timeline_.grabKeyboardFocus(); };
+    for (auto* button : { &play_, &stop_, &record_, &click_ }) button->setRepaintsOnMouseActivity(true);
     clipTab_.onClick = [this] {
         if (tool_) closeTool();
         if (!timeline_.selectedClips().empty()) return;
@@ -150,7 +140,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     stop_.setTooltip(tr("정지"));
     record_.setTooltip(tr("준비한 트랙 녹음"));
     click_.setTooltip(tr("메트로놈"));
-    import_.onClick = [this] { chooseAudio(); };
+    import_.onClick = [this] { browser_->chooseAudio(); };
     save_.onClick = [this] { controller_.save(); };
     play_.onClick = [this] { controller_.playPause(); };
     stop_.onClick = [this] { controller_.stop(); };
@@ -201,17 +191,17 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
     timeline_.onSelection = [this] { refreshClipInspector(); };
-    addAndMakeVisible(status_);
-    status_.setColour(juce::Label::textColourId, secondary);
-    status_.setFont(juce::FontOptions(12.0f));
     addAndMakeVisible(projectTitle_);
-    projectTitle_.setFont(juce::FontOptions(19.0f, juce::Font::bold));
+    projectTitle_.setFont(strongFont(labelSize));
+    projectTitle_.setJustificationType(juce::Justification::centredRight);
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
-    showLibrary(true);
+    activity_.setActive(sidebarView_);
+    browser_->setVisible(sidebarView_ == SidebarView::browser);
+    sourceControl_.setVisible(sidebarView_ == SidebarView::sourceControl);
+    reviews_.setVisible(sidebarView_ == SidebarView::reviews);
     setSize(defaultWidth, defaultHeight);
-    refreshSoundLibraryState();
     refresh();
     startTimerHz(30);
     if (controller_.folder().getChildFile("project.json").existsAsFile()) controller_.open(controller_.folder());
@@ -221,26 +211,43 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 Workspace::~Workspace()
 {
     stopTimer();
-    soundFiles_.removeChangeListener(this);
-    soundFiles_.clear();
-    soundScan_.stopThread(1000);
-    soundList_.setModel(nullptr);
     controller_.onChange = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
 }
 
-void Workspace::showLibrary(bool visible)
+void Workspace::showSidebar(SidebarView view)
 {
-    libraryVisible_ = visible;
-    if (!visible) controller_.stopPreview();
-    if (visible) sourceControl_.setExpanded(false);
-    libraryPane_.setVisible(visible);
+    if (view == sidebarView_) return;
+
+    sidebarView_ = view;
+    if (view != SidebarView::none) lastSidebarView_ = view;
+    activity_.setActive(view);
+    browser_->setVisible(view == SidebarView::browser);
+    sourceControl_.setVisible(view == SidebarView::sourceControl);
+    reviews_.setVisible(view == SidebarView::reviews);
+    if (view == SidebarView::sourceControl && controller_.folder().getChildFile(".git").exists()
+        && !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked())
+        controller_.refreshVersions();
+    storeLayoutPreferences();
     resized();
     repaint();
 }
 
-void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextButton* tab)
+void Workspace::storeLayoutPreferences()
+{
+    auto* settings = preferences_.getUserSettings();
+    settings->setValue("sidebarWidth", sidebarWidth_);
+    settings->setValue("detailHeight", detailHeight_);
+    settings->setValue("sidebarView", static_cast<int>(sidebarView_));
+}
+
+void Workspace::showStatus(const juce::String& message)
+{
+    statusBar_.setStatus(message);
+}
+
+void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextButton* tab, juce::String title)
 {
     if (activeTab_ == &automation_ && tab != &automation_) {
         timeline_.showAutomationLane({});
@@ -256,6 +263,9 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
     toolViewport_.setViewPosition(0, 0);
     toolViewport_.setVisible(true);
     closeTool_.setVisible(true);
+    detailHandle_.setVisible(true);
+    detailTitle_.setVisible(true);
+    detailTitle_.setText((tab != nullptr ? tab->getButtonText() : title).toUpperCase(), juce::dontSendNotification);
     refreshDockVisibility();
     resized();
     repaint();
@@ -274,6 +284,8 @@ void Workspace::closeTool()
     activeTab_ = nullptr;
     toolViewport_.setVisible(false);
     closeTool_.setVisible(false);
+    detailHandle_.setVisible(false);
+    detailTitle_.setVisible(false);
     refreshDockVisibility();
     resized();
     repaint();
@@ -386,9 +398,11 @@ void Workspace::refresh()
 
     const auto empty = source.project->tracks.empty();
     demo_.setEnabled(empty && available);
-    status_.setText(controller_.status(), juce::dontSendNotification);
+    showStatus(controller_.status());
     projectTitle_.setText(juce::String::fromUTF8(source.project->name.c_str())
-        + (controller_.dirty() && !empty ? tr("  •  미저장") : ""), juce::dontSendNotification);
+        + (controller_.dirty() && !empty ? tr("  •") : ""), juce::dontSendNotification);
+    projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다. ⌘S로 저장합니다.") : controller_.folder().getFullPathName());
+    refreshSourceControlStatus();
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
     refreshClipInspector();
     repaint();
@@ -403,55 +417,76 @@ void Workspace::timerCallback()
     record_.setEnabled(controller_.recording() || !controller_.busy());
     timeline_.repaint();
     recovery_.setTooltip(controller_.recoveryStatus());
-    audition_.setButtonText(controller_.previewing() ? juce::String::fromUTF8("듣기 정지") : juce::String::fromUTF8("미리 듣기"));
-    const bool soundSelected = soundList_.getSelectedRow() >= 0;
-    audition_.setEnabled(soundSelected || controller_.previewing());
-    favourite_.setEnabled(soundSelected);
+
+    const auto folder = controller_.folder();
+    if (loadedVersionFolder_ != folder && !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked()
+        && folder.getChildFile("project.json").existsAsFile()) {
+        loadedVersionFolder_ = folder;
+        if (folder.getChildFile(".git").exists()) controller_.refreshVersions();
+    }
+    statusBar_.setRight(controller_.audioDeviceSummary());
+}
+
+void Workspace::refreshSourceControlStatus()
+{
+    const auto& repository = controller_.versionRepository();
+    if (!repository || !repository->initialised) {
+        statusBar_.setBranch({}, {});
+        return;
+    }
+
+    const bool unrecorded = controller_.dirty() || controller_.storedDocumentHash() != repository->committedSourceHash;
+    const auto branch = juce::String::fromUTF8(repository->branch.c_str());
+    statusBar_.setBranch(branch + (unrecorded ? "*" : ""), branch + tr(unrecorded ? " · 기록하지 않은 변경 있음" : " · 변경 없음")
+        + tr(" · 클릭하면 소스 제어를 엽니다"));
 }
 
 void Workspace::paint(juce::Graphics& g)
 {
     g.fillAll(background);
     g.setColour(surface);
-    g.fillRect(getLocalBounds().withHeight(36));
-    g.fillRect(getLocalBounds().withTrimmedLeft(viewport_.getX()).withTrimmedTop(36)
-        .withBottom(viewport_.getY()));
-    if (libraryVisible_) g.fillRect(libraryPane_.getBounds());
-    g.fillRect(getLocalBounds().withTrimmedLeft(viewport_.getX()).withTrimmedTop(viewport_.getBottom()));
-
+    g.fillRect(getLocalBounds().withHeight(menuBarHeight + transportHeight));
     g.setColour(separator);
-    g.drawHorizontalLine(35, 0, static_cast<float>(getWidth()));
-    g.drawHorizontalLine(viewport_.getY() - 1, static_cast<float>(viewport_.getX()), static_cast<float>(getWidth()));
-    g.drawHorizontalLine(viewport_.getBottom(), static_cast<float>(viewport_.getX()), static_cast<float>(getWidth()));
-    if (libraryVisible_)
-        g.drawVerticalLine(libraryPane_.getRight() - 1, static_cast<float>(libraryPane_.getY()), static_cast<float>(getHeight()));
+    g.fillRect(0, menuBarHeight + transportHeight - 1, getWidth(), 1);
+    if (sidebarView_ != SidebarView::none) {
+        const auto x = ActivityBar::width + sidebarWidth_;
+        g.fillRect(x - 1, menuBarHeight + transportHeight, 1, getHeight() - menuBarHeight - transportHeight - StatusBar::height);
+    }
+    if (tool_) {
+        const auto area = toolViewport_.getBounds().withTop(detailTitle_.getY());
+        g.setColour(surface);
+        g.fillRect(area);
+        g.setColour(separator);
+        g.fillRect(area.getX(), area.getY(), area.getWidth(), 1);
+    } else if (clipSelector_.isVisible()) {
+        const auto area = getLocalBounds().withTrimmedLeft(viewport_.getX()).withTop(viewport_.getBottom()).withTrimmedBottom(StatusBar::height);
+        g.setColour(surface);
+        g.fillRect(area);
+        g.setColour(separator);
+        g.fillRect(area.getX(), area.getY(), area.getWidth(), 1);
+    }
 }
 
 void Workspace::resized()
 {
     auto bounds = getLocalBounds();
-    layoutMenuBar(bounds.removeFromTop(36));
-    sourceControl_.setBounds(bounds.removeFromLeft(sourceControl_.desiredWidth()));
-    const auto libraryArea = bounds.removeFromLeft(libraryVisible_ ? 216 : 0);
-    libraryPane_.setBounds(libraryArea);
-    libraryTitle_.setBounds(14, 12, 188, 26);
-    soundSearch_.setBounds(14, 47, 188, 30);
-    chooseSoundFolder_.setBounds(14, 86, 94, 27);
-    favouritesOnly_.setBounds(114, 86, 88, 27);
-    soundFolder_.setBounds(14, 118, 188, 22);
+    layoutMenuBar(bounds.removeFromTop(menuBarHeight));
+    layoutTransport(bounds.removeFromTop(transportHeight));
+    statusBar_.setBounds(bounds.removeFromBottom(StatusBar::height));
+    activity_.setBounds(bounds.removeFromLeft(ActivityBar::width));
 
-    auto library = libraryPane_.getLocalBounds().reduced(14, 12).withTrimmedTop(133);
-    import_.setBounds(library.removeFromBottom(32));
-    library.removeFromBottom(8);
-    placeControls(library.removeFromBottom(28), { { &audition_, 100 }, { &favourite_, 94 } });
-    library.removeFromBottom(8);
-    soundList_.setBounds(library);
-    soundEmpty_.setBounds(library.reduced(6, 22));
+    const bool sidebarOpen = sidebarView_ != SidebarView::none;
+    const auto maximumSidebar = juce::jmax(220, bounds.getWidth() - 480);
+    const auto sidebarArea = bounds.removeFromLeft(sidebarOpen ? juce::jmin(sidebarWidth_, maximumSidebar) : 0);
+    for (auto* view : std::initializer_list<juce::Component*> { browser_.get(), &sourceControl_, &reviews_ })
+        if (view->isVisible()) view->setBounds(sidebarArea.withTrimmedRight(1));
+    sidebarHandle_.setVisible(sidebarOpen);
+    sidebarHandle_.setBounds(sidebarArea.getRight() - 3, sidebarArea.getY(), 6, sidebarArea.getHeight());
 
-    layoutTransport(bounds);
     layoutDock(bounds);
     viewport_.setBounds(bounds);
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    sidebarHandle_.toFront(false);
 }
 
 void Workspace::layoutMenuBar(juce::Rectangle<int> area)
@@ -460,21 +495,26 @@ void Workspace::layoutMenuBar(juce::Rectangle<int> area)
     menuBar_.setBounds(area);
 }
 
-void Workspace::layoutTransport(juce::Rectangle<int>& area)
+void Workspace::layoutTransport(juce::Rectangle<int> area)
 {
-    auto row = area.removeFromTop(46).reduced(12, 7);
-    placeControls(row, { { &play_, 44 }, { &stop_, 44 }, { &record_, 44 }, { &click_, 44 } });
+    auto row = area.reduced(12, 6);
+    for (auto* button : std::initializer_list<juce::Component*> { &play_, &stop_, &record_, &click_ }) {
+        button->setBounds(row.removeFromLeft(36));
+        row.removeFromLeft(4);
+    }
 }
 
 void Workspace::layoutDock(juce::Rectangle<int>& area)
 {
-    auto footer = area.removeFromBottom(28).reduced(12, 0);
-    if (closeTool_.isVisible()) closeTool_.setBounds(footer.removeFromRight(96).reduced(0, 2));
-    status_.setBounds(footer);
-
     if (tool_) {
-        const auto height = std::min(tool_->getHeight() + 16, area.getHeight() * 51 / 100);
-        toolViewport_.setBounds(area.removeFromBottom(height));
+        const auto height = juce::jlimit(140, juce::jmax(140, area.getHeight() - 120), detailHeight_);
+        auto detail = area.removeFromBottom(height);
+        detailHandle_.setBounds(detail.getX(), detail.getY() - 3, detail.getWidth(), 6);
+        auto header = detail.removeFromTop(28).reduced(12, 0);
+        closeTool_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
+        detailTitle_.setBounds(header);
+        toolViewport_.setBounds(detail);
+        detailHandle_.toFront(false);
     } else if (clipSelector_.isVisible()) {
         if (clipGain_.isVisible()) {
             placeControls(area.removeFromBottom(34).reduced(12, 3), { { &clipGainLabel_, 63 }, { &clipGain_, 66 },
@@ -594,7 +634,7 @@ void Workspace::applyClipGain()
     const auto digits = input.startsWithChar('-') ? input.substring(1) : input;
     if (digits.removeCharacters(".").isEmpty() || !digits.containsOnly("0123456789.")
         || digits.indexOfChar('.') != digits.lastIndexOfChar('.')) {
-        status_.setText(juce::String::fromUTF8("클립 게인은 -60~+6 dB로 입력해주세요."), juce::dontSendNotification);
+        showStatus(tr("클립 게인은 -60~+6 dB로 입력해주세요."));
         return;
     }
 
@@ -627,141 +667,6 @@ void Workspace::applyFades()
     controller_.editClip(project::FadeAudioClip { found->first,
         { static_cast<std::int64_t>(std::llround(fadeIn_.getText().getDoubleValue() / 1000 * rate)) },
         { static_cast<std::int64_t>(std::llround(fadeOut_.getText().getDoubleValue() / 1000 * rate)) } }, snapshot);
-}
-
-void Workspace::chooseSoundFolder()
-{
-    chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("소리 탐색 폴더"), soundFiles_.getDirectory());
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
-            const auto directory = chooser.getResult();
-            if (!safe || !directory.isDirectory()) return;
-
-            safe->soundFolder_.setText(directory.getFileName(), juce::dontSendNotification);
-            safe->soundFolder_.setTooltip(directory.getFullPathName());
-            safe->soundFiles_.setDirectory(directory, false, true);
-            safe->refreshSounds();
-        });
-}
-
-void Workspace::refreshSounds()
-{
-    const auto search = soundSearch_.getText().trim();
-    std::vector<juce::File> matches;
-    if (favouritesOnly_.getToggleState()) {
-        for (const auto& path : favourites_) {
-            if (!juce::File::isAbsolutePath(path)) continue;
-
-            const auto file = juce::File(path);
-            if (file.getFileName().containsIgnoreCase(search)) matches.push_back(file);
-        }
-    } else {
-        const auto count = soundFiles_.getNumFiles();
-        for (int index = 0; index < count; ++index) {
-            const auto file = soundFiles_.getFile(index);
-            if (file != juce::File {} && file.getFileName().containsIgnoreCase(search))
-                matches.push_back(file);
-        }
-    }
-
-    if (matches == soundResults_) {
-        refreshSoundLibraryState();
-        soundList_.repaint();
-        return;
-    }
-
-    soundResults_ = std::move(matches);
-    soundList_.deselectAllRows();
-    soundList_.updateContent();
-    soundList_.repaint();
-    refreshSoundLibraryState();
-}
-
-void Workspace::refreshSoundLibraryState()
-{
-    soundEmpty_.setVisible(soundResults_.empty());
-    if (!soundResults_.empty()) return;
-
-    auto message = tr("폴더를 열어 소리를 찾아보세요.");
-    if (favouritesOnly_.getToggleState()) message = tr("표시할 즐겨찾기가 없습니다.");
-    else if (soundFiles_.isStillLoading()) message = tr("오디오 파일을 찾는 중…");
-    else if (soundFiles_.getDirectory().isDirectory()) message = tr("표시할 오디오 파일이 없습니다.");
-    soundEmpty_.setText(message, juce::dontSendNotification);
-}
-
-void Workspace::changeListenerCallback(juce::ChangeBroadcaster*)
-{
-    refreshSounds();
-}
-
-int Workspace::getNumRows()
-{
-    return static_cast<int>(soundResults_.size());
-}
-
-juce::String Workspace::getNameForRow(int row)
-{
-    if (row < 0 || row >= getNumRows()) return {};
-
-    const auto& file = soundResults_[static_cast<std::size_t>(row)];
-    return (favourites_.contains(file.getFullPathName()) ? juce::String::fromUTF8("★ ") : juce::String()) + file.getFileName();
-}
-
-void Workspace::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
-{
-    if (selected) g.fillAll(selectionFill);
-
-    g.setColour(text);
-    g.setFont(labelFont());
-    g.drawFittedText(getNameForRow(row), 6, 0, std::max(0, width - 12), height, juce::Justification::centredLeft, 1);
-}
-
-void Workspace::listBoxItemDoubleClicked(int row, const juce::MouseEvent&)
-{
-    insertSound(row);
-}
-
-void Workspace::returnKeyPressed(int row)
-{
-    insertSound(row);
-}
-
-void Workspace::insertSound(int row)
-{
-    if (row < 0 || row >= getNumRows()) return;
-
-    const auto source = controller_.snapshot();
-    const auto position = project::ticksAtSeconds(*source.project, std::max(0.0, controller_.positionSeconds()));
-    if (!position) return;
-
-    auto target = timeline_.selectedTrack();
-    const auto track = source.project->tracks.find(target);
-    if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio) target.clear();
-
-    controller_.importFile(soundResults_[static_cast<std::size_t>(row)],
-        DesktopController::ImportPlacement { target, project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()) });
-}
-
-void Workspace::chooseAudio()
-{
-    chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("오디오 파일 가져오기"), juce::File {}, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
-            if (safe && chooser.getResult().existsAsFile()) safe->controller_.importFile(chooser.getResult());
-        });
-}
-
-void Workspace::previewSound()
-{
-    if (controller_.previewing()) {
-        controller_.stopPreview();
-        return;
-    }
-
-    const auto row = soundList_.getSelectedRow();
-    if (row < 0 || row >= getNumRows()) return;
-
-    controller_.previewAudio(soundResults_[static_cast<std::size_t>(row)]);
 }
 
 juce::StringArray Workspace::getMenuBarNames()
@@ -858,8 +763,14 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 3:
-            add(tr("소리 탐색"), [](Workspace& w) { w.showLibrary(!w.libraryVisible_); }, true, libraryVisible_);
-            add(tr("소스 제어"), [](Workspace& w) { w.sourceControl_.toggle(); }, true, sourceControl_.desiredWidth() > 44);
+            add(tr("소리 탐색\t⌥⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); },
+                true, sidebarView_ == SidebarView::browser);
+            add(tr("소스 제어\t⌃⇧G"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); },
+                true, sidebarView_ == SidebarView::sourceControl);
+            add(tr("리뷰"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::reviews ? SidebarView::none : SidebarView::reviews); },
+                true, sidebarView_ == SidebarView::reviews);
+            add(tr("사이드바 표시\t⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::none ? w.lastSidebarView_ : SidebarView::none); },
+                true, sidebarView_ != SidebarView::none);
             add(tr("패널 닫기"), [](Workspace& w) { w.closeTool(); }, tool_ != nullptr);
             menu.addSeparator();
             add(tr("확대"), [](Workspace& w) { w.timeline_.setZoom(w.timeline_.zoom() * 1.25); w.refresh(); });
@@ -900,7 +811,7 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
     if (!monitor && armedTrack_ == id) {
         armedTrack_.clear();
         timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
-        status_.setText(tr("녹음 준비 해제"), juce::dontSendNotification);
+        showStatus(tr("녹음 준비 해제"));
         return;
     }
 
@@ -911,13 +822,13 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
 
     if (monitor) {
         if (panel->canStartInput()) panel->beginInput(false);
-        else status_.setText(tr("입력 장치와 트랙을 설정한 뒤 I를 다시 누르세요."), juce::dontSendNotification);
+        else showStatus(tr("입력 장치와 트랙을 설정한 뒤 I를 다시 누르세요."));
         return;
     }
 
     armedTrack_ = id;
     timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
-    status_.setText(juce::String::fromUTF8(track->second.name.c_str()) + tr(" · 녹음 준비"), juce::dontSendNotification);
+    showStatus(juce::String::fromUTF8(track->second.name.c_str()) + tr(" · 녹음 준비"));
 }
 
 void Workspace::toggleRecord()
@@ -931,7 +842,7 @@ void Workspace::toggleRecord()
     const auto source = controller_.snapshot();
     const auto track = source.project->tracks.find(armedTrack_);
     if (track == source.project->tracks.end()) {
-        status_.setText(tr("트랙의 R을 눌러 녹음 대상을 준비하세요."), juce::dontSendNotification);
+        showStatus(tr("트랙의 R을 눌러 녹음 대상을 준비하세요."));
         return;
     }
 
@@ -943,7 +854,7 @@ void Workspace::toggleRecord()
         return;
     }
 
-    status_.setText(tr("녹음 패널에서 입력 장치를 선택하세요."), juce::dontSendNotification);
+    showStatus(tr("녹음 패널에서 입력 장치를 선택하세요."));
 }
 
 void Workspace::openProject(const juce::File& folder)
@@ -968,9 +879,18 @@ void Workspace::chooseOpenProject()
 
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
-    if (key.getModifiers().isCtrlDown() && key.getModifiers().isShiftDown() &&
-        juce::CharacterFunctions::toLowerCase(key.getTextCharacter()) == 'g') {
-        sourceControl_.toggle();
+    const auto modifiers = key.getModifiers();
+    const auto letter = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
+    if (modifiers.isCtrlDown() && modifiers.isShiftDown() && !modifiers.isCommandDown() && letter == 'g') {
+        showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl);
+        return true;
+    }
+    if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'b') {
+        showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser);
+        return true;
+    }
+    if (modifiers.isCommandDown() && !modifiers.isAltDown() && !modifiers.isShiftDown() && letter == 'b') {
+        showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none);
         return true;
     }
 

@@ -109,6 +109,7 @@ public:
     [[nodiscard]] bool canCloseWithoutSaving() const { return pluginParameterEdits_.empty() && (!dirty() || pristine_); }
     [[nodiscard]] bool playing() const;
     [[nodiscard]] bool audioDeviceOpen() const;
+    [[nodiscard]] juce::String audioDeviceSummary() const;
     [[nodiscard]] double positionSeconds() const;
     [[nodiscard]] const juce::String& status() const { return status_; }
     [[nodiscard]] bool canUndo() const;

@@ -148,6 +148,15 @@ juce::File DesktopController::audioFile(const std::string& hash) const { return 
 bool DesktopController::dirty() const { return !pluginParameterEdits_.empty() || automationRecording() || !saved_ || !saved_->matches(snapshot()); }
 bool DesktopController::playing() const { return runtime().edit().getTransport().isPlaying(); }
 bool DesktopController::audioDeviceOpen() const { return engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() != nullptr; }
+
+juce::String DesktopController::audioDeviceSummary() const
+{
+    auto* device = engine_->getDeviceManager().deviceManager.getCurrentAudioDevice();
+    if (device == nullptr) return juce::String::fromUTF8("오디오 출력 꺼짐");
+
+    return juce::String(device->getCurrentSampleRate() / 1000.0, 1) + " kHz · " + juce::String(device->getCurrentBufferSizeSamples())
+        + juce::String::fromUTF8(" 샘플");
+}
 double DesktopController::positionSeconds() const { return runtime().edit().getTransport().getPosition().inSeconds(); }
 bool DesktopController::canUndo() const { return session_->editor().canUndo(); }
 bool DesktopController::canRedo() const { return session_->editor().canRedo(); }

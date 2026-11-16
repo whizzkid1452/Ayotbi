@@ -1,14 +1,18 @@
 #pragma once
 
+#include "BrowserPanel.h"
 #include "GridSelector.h"
+#include "ShellParts.h"
 #include "Timeline.h"
 #include "SourceControlPanel.h"
 #include "TransportButton.h"
 
 namespace ayotbi::desktop {
 
+// The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
+// the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, public juce::MenuBarModel,
-    private juce::Timer, private juce::ListBoxModel, private juce::ChangeListener {
+    private juce::Timer {
 public:
     static constexpr int defaultWidth = 1460;
     static constexpr int defaultHeight = 760;
@@ -23,6 +27,8 @@ public:
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
     void save() { controller_.save(); }
     [[nodiscard]] DesktopController& controller() { return controller_; }
+    void showSidebar(SidebarView);
+    [[nodiscard]] SidebarView sidebarView() const { return sidebarView_; }
     juce::StringArray getMenuBarNames() override;
     juce::PopupMenu getMenuForIndex(int, const juce::String&) override;
     void menuItemSelected(int, int) override {}
@@ -32,27 +38,17 @@ private:
     void refresh();
     void refreshProjectPreferences();
     void storeProjectPreferences();
-    void chooseAudio();
+    void storeLayoutPreferences();
+    void refreshSourceControlStatus();
+    void showStatus(const juce::String&);
 
     void refreshClipInspector();
     void refreshDockVisibility();
-    void refreshSoundLibraryState();
     void layoutMenuBar(juce::Rectangle<int>);
-    void layoutTransport(juce::Rectangle<int>&);
+    void layoutTransport(juce::Rectangle<int>);
     void layoutDock(juce::Rectangle<int>&);
-    void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr);
+    void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
-    void showLibrary(bool visible);
-    void chooseSoundFolder();
-    void refreshSounds();
-    void changeListenerCallback(juce::ChangeBroadcaster*) override;
-    int getNumRows() override;
-    void paintListBoxItem(int row, juce::Graphics&, int width, int height, bool selected) override;
-    juce::String getNameForRow(int row) override;
-    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
-    void returnKeyPressed(int row) override;
-    void insertSound(int row);
-    void previewSound();
     void chooseOpenProject();
     void selectInputTrack(const project::Id&, bool monitor);
     void toggleRecord();
@@ -64,27 +60,24 @@ private:
     DesktopController controller_;
     Timeline timeline_;
     SourceControlPanel sourceControl_;
+    juce::ApplicationProperties preferences_;
+    std::unique_ptr<BrowserPanel> browser_;
+    ReviewsView reviews_;
+    ActivityBar activity_;
+    StatusBar statusBar_;
+    ResizeHandle sidebarHandle_ { true }, detailHandle_ { false };
+    juce::TooltipWindow tooltips_ { this, 800 };
+    SidebarView sidebarView_ = SidebarView::browser, lastSidebarView_ = SidebarView::browser;
+    int sidebarWidth_ = 280, detailHeight_ = 300, dragOrigin_ = 0;
+    juce::File loadedVersionFolder_;
     juce::Viewport viewport_, toolViewport_;
     std::unique_ptr<juce::Component> tool_;
     juce::TextButton* activeTab_ = nullptr;
+    juce::Label detailTitle_;
+    IconButton closeTool_ { Icon::close, juce::String::fromUTF8("패널 닫기 (Esc)") };
     bool choosingClip_ = false;
-    juce::TextButton closeTool_ { juce::String::fromUTF8("패널 닫기") };
     juce::TextButton clipTab_ { juce::String::fromUTF8("클립") };
-    juce::Component libraryPane_;
-    juce::Label libraryTitle_, soundFolder_, soundEmpty_;
-    juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };
-    juce::TextButton favourite_ { juce::String::fromUTF8("즐겨찾기") };
-    juce::TextButton favouritesOnly_ { juce::String::fromUTF8("즐겨찾기만") };
-    juce::ApplicationProperties preferences_;
-    juce::StringArray favourites_, recentProjects_;
-    juce::TextEditor soundSearch_;
-    juce::TextButton chooseSoundFolder_ { juce::String::fromUTF8("폴더 열기") };
-    juce::TimeSliceThread soundScan_ { "Sound library" };
-    juce::WildcardFileFilter soundFilter_ { "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", "*", "Audio" };
-    juce::DirectoryContentsList soundFiles_ { &soundFilter_, soundScan_ };
-    juce::ListBox soundList_ { juce::String::fromUTF8("오디오 파일"), this };
-    std::vector<juce::File> soundResults_;
-    bool libraryVisible_ = true;
+    juce::StringArray recentProjects_;
     project::Id toolGeneration_;
     juce::String projectPreferencesKey_;
     bool recentProjectRegistered_ = false;
@@ -98,7 +91,7 @@ private:
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
     GridSelector grid_ { controller_ };
-    juce::Label status_, projectTitle_;
+    juce::Label projectTitle_;
     juce::Label clipInfo_, fadeInLabel_, fadeOutLabel_, clipGainLabel_;
     juce::ComboBox clipSelector_;
     std::vector<project::Id> clipOptions_;

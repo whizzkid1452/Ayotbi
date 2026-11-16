@@ -34,10 +34,6 @@ juce::String refLabel(const std::string& refs)
 
 SourceControlPanel::SourceControlPanel(DesktopController& controller) : controller_(controller), graph_(tr("Git 커밋 그래프"), this)
 {
-    rail_.setTitle(tr("소스 제어 사이드바"));
-    rail_.setTooltip(tr("소스 제어 접기·펼치기"));
-    rail_.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
-    rail_.onClick = [this] { toggle(); };
     refresh_.setButtonText(tr("새로고침"));
     branch_.setButtonText(tr("브랜치"));
     commit_.setButtonText(tr("커밋…"));
@@ -73,7 +69,7 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     graph_.setRowHeight(31);
     graph_.setColour(juce::ListBox::backgroundColourId, workspaceColours::sidebar);
     graph_.setTitle(tr("Git 커밋 그래프"));
-    for (auto* component : std::array<juce::Component*, 12>{ &rail_, &refresh_, &branch_, &commit_, &sync_, &review_,
+    for (auto* component : std::array<juce::Component*, 11>{ &refresh_, &branch_, &commit_, &sync_, &review_,
         &changes_, &graphHeader_, &title_, &changeRow_, &status_, &graph_ })
         addAndMakeVisible(component);
     for (auto* button : { &refresh_, &branch_, &sync_, &review_, &changes_, &graphHeader_ })
@@ -113,61 +109,21 @@ SourceControlPanel::~SourceControlPanel()
     graph_.setModel(nullptr);
 }
 
-void SourceControlPanel::toggle()
-{
-    setExpanded(!expanded_);
-}
-
-void SourceControlPanel::setExpanded(bool expanded)
-{
-    if (expanded_ == expanded) return;
-    expanded_ = expanded;
-    if (onToggle) onToggle();
-    resized();
-    repaint();
-}
-
 void SourceControlPanel::paint(juce::Graphics& g)
 {
     g.fillAll(workspaceColours::sidebar);
-    g.setColour(workspaceColours::background);
-    g.fillRect(0, 0, 44, getHeight());
-    g.setColour(workspaceColours::separator);
-    g.fillRect(43, 0, 1, getHeight());
-    g.fillRect(getWidth() - 1, 0, 1, getHeight());
-
-    if (expanded_) {
-        g.setColour(workspaceColours::accent);
-        g.fillRect(0, 12, 2, 38);
-    }
-
-    g.setColour((expanded_ ? workspaceColours::text : workspaceColours::secondary));
-    juce::Path lines;
-    lines.startNewSubPath(16.0f, 23.0f);
-    lines.lineTo(16.0f, 36.0f);
-    lines.startNewSubPath(28.0f, 24.0f);
-    lines.cubicTo(28.0f, 34.0f, 18.0f, 31.0f, 16.0f, 34.0f);
-    g.strokePath(lines, juce::PathStrokeType(1.55f));
-    for (const auto& [x, y] : std::array{ std::pair{16.0f, 22.0f}, std::pair{28.0f, 22.0f}, std::pair{16.0f, 39.0f} })
-        g.drawEllipse(x - 3.0f, y - 3.0f, 6.0f, 6.0f, 1.55f);
 }
 
 void SourceControlPanel::resized()
 {
-    rail_.setBounds(0, 10, 43, 42);
-    for (auto* component : std::array<juce::Component*, 9>{ &refresh_, &branch_, &commit_, &sync_, &review_,
-        &changes_, &graphHeader_, &title_, &status_ })
-        component->setVisible(expanded_);
-    graph_.setVisible(expanded_ && showGraph_);
-    graphReference_.setVisible(expanded_ && showGraph_);
-    graphSearch_.setVisible(expanded_ && showGraph_);
-    moreCommits_.setVisible(expanded_ && showGraph_ && controller_.versionGraph().hasMore);
-    changeRow_.setVisible(expanded_ && showChanges_);
-    compareChanges_.setVisible(expanded_ && showChanges_);
-    github_.setVisible(expanded_);
-    if (!expanded_) return;
+    graph_.setVisible(showGraph_);
+    graphReference_.setVisible(showGraph_);
+    graphSearch_.setVisible(showGraph_);
+    moreCommits_.setVisible(showGraph_ && controller_.versionGraph().hasMore);
+    changeRow_.setVisible(showChanges_);
+    compareChanges_.setVisible(showChanges_);
 
-    auto pane = getLocalBounds().withTrimmedLeft(44).reduced(10, 9);
+    auto pane = getLocalBounds().reduced(10, 9);
     auto heading = pane.removeFromTop(32);
     refresh_.setBounds(heading.removeFromRight(73).reduced(1, 3));
     title_.setBounds(heading);
@@ -197,14 +153,9 @@ void SourceControlPanel::resized()
 
 void SourceControlPanel::timerCallback()
 {
-    if (!expanded_ || !isShowing()) return;
+    if (!isShowing()) return;
 
     const bool ready = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
-    const auto folder = controller_.folder();
-    if (ready && loadedFolder_ != folder && folder.getChildFile("project.json").existsAsFile()) {
-        loadedFolder_ = folder;
-        if (!controller_.versionRepository() && folder.getChildFile(".git").exists()) controller_.refreshVersions();
-    }
 
     const auto& repository = controller_.versionRepository();
     const bool initialised = repository && repository->initialised;

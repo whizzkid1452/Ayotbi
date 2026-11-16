@@ -32,7 +32,6 @@ public:
     {
         addMouseListener(this, true);
         number_.setJustificationType(juce::Justification::centred);
-        name_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         name_.setMinimumHorizontalScale(0.8f);
         for (auto* label : { &number_, &name_ }) {
             addAndMakeVisible(label);
@@ -58,7 +57,19 @@ public:
         configureSlider(pan_, juce::Slider::RotaryHorizontalVerticalDrag, -1, 1);
         gain_.setTextValueSuffix(" dB");
         gain_.setColour(juce::Slider::backgroundColourId, separator);
-        gain_.setColour(juce::Slider::trackColourId, separator);
+        gain_.setColour(juce::Slider::trackColourId, secondary.withAlpha(0.7f));
+        gain_.setColour(juce::Slider::thumbColourId, workspaceColours::text);
+        number_.setFont(juce::FontOptions(captionSize, juce::Font::bold));
+        number_.setColour(juce::Label::textColourId, secondary);
+        name_.setFont(juce::FontOptions(bodySize, juce::Font::bold));
+        enabled_.setTooltip(juce::String::fromUTF8("트랙 켜기·끄기"));
+        mute_.setTooltip(juce::String::fromUTF8("음소거"));
+        solo_.setTooltip(juce::String::fromUTF8("솔로"));
+        arm_.setTooltip(juce::String::fromUTF8("녹음 준비"));
+        monitor_.setTooltip(juce::String::fromUTF8("입력 듣기"));
+        mute_.setColour(juce::TextButton::buttonOnColourId, muteColour);
+        solo_.setColour(juce::TextButton::buttonOnColourId, soloColour);
+        arm_.setColour(juce::TextButton::buttonOnColourId, recordColour);
         pan_.setColour(juce::Slider::rotarySliderOutlineColourId, secondary);
         pan_.setColour(juce::Slider::rotarySliderFillColourId, accent);
         gain_.onValueChange = [this] { editMix(true); };
@@ -106,13 +117,47 @@ public:
 
     void resized() override
     {
-        number_.setBounds(5, 18, 31, 54);
-        name_.setBounds(40, 18, getWidth() - 48, 24);
-        auto controls = juce::Rectangle<int> { 39, 47, getWidth() - 46, 28 };
-        for (auto* button : { &enabled_, &mute_, &solo_, &arm_, &monitor_ })
-            button->setBounds(controls.removeFromLeft(22).reduced(1, 2));
-        pan_.setBounds(controls.removeFromRight(28));
-        gain_.setBounds(controls.reduced(2, 0));
+        number_.setBounds(8, 6, 22, 20);
+        name_.setBounds(32, 6, getWidth() - 40, 20);
+        auto buttons = juce::Rectangle<int> { 32, 30, getWidth() - 40, 20 };
+        for (auto* button : { &enabled_, &mute_, &solo_, &arm_, &monitor_ }) {
+            button->setBounds(buttons.removeFromLeft(22));
+            buttons.removeFromLeft(3);
+        }
+        const bool mixVisible = getHeight() >= 76;
+        gain_.setVisible(mixVisible);
+        pan_.setVisible(mixVisible);
+        if (!mixVisible) return;
+        auto mix = juce::Rectangle<int> { 32, 54, getWidth() - 40, 20 };
+        pan_.setBounds(mix.removeFromRight(24).withSizeKeepingCentre(22, 22));
+        mix.removeFromRight(6);
+        gain_.setBounds(mix);
+    }
+
+    void mouseMove(const juce::MouseEvent& event) override
+    {
+        setMouseCursor(event.eventComponent == this && event.y >= getHeight() - resizeZone
+            ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseDrag(const juce::MouseEvent& event) override
+    {
+        if (!resizing_) return;
+        owner_.resizeTrack(id_, resizeOrigin_ + event.getDistanceFromDragStartY());
+    }
+
+    void mouseUp(const juce::MouseEvent&) override
+    {
+        if (!resizing_) return;
+        resizing_ = false;
+        if (owner_.onTrackHeightsChanged) owner_.onTrackHeightsChanged();
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent& event) override
+    {
+        if (event.eventComponent != this || event.y < getHeight() - resizeZone) return;
+        owner_.resizeTrack(id_, Timeline::defaultTrackHeight);
+        if (owner_.onTrackHeightsChanged) owner_.onTrackHeightsChanged();
     }
 
     bool keyPressed(const juce::KeyPress& key) override
@@ -141,6 +186,9 @@ private:
         if (event.mods.isPopupMenu()) {
             const auto at = event.getScreenPosition();
             owner_.showTrackMenu(id_, { at.x, at.y, 1, 1 });
+        } else if (event.eventComponent == this && event.y >= getHeight() - resizeZone) {
+            resizing_ = true;
+            resizeOrigin_ = getHeight();
         } else if (event.eventComponent == this) {
             owner_.selectTrack(id_);
             owner_.grabKeyboardFocus();
@@ -186,8 +234,11 @@ private:
         }, source, mixGroup_)) mixSource_ = owner_.controller_.snapshot();
     }
 
+    static constexpr int resizeZone = 5;
     Timeline& owner_;
     project::Id id_;
+    bool resizing_ = false;
+    int resizeOrigin_ = 0;
     project::ProjectSnapshot mixSource_;
     std::optional<project::Id> mixGroup_;
     HeaderLook headerLook_;
@@ -213,6 +264,8 @@ Timeline::~Timeline()
 
 void Timeline::refresh(int minimumWidth, int minimumHeight)
 {
+    lastMinimumWidth_ = minimumWidth;
+    lastMinimumHeight_ = minimumHeight;
     const auto snapshot = controller_.snapshot();
     if (gesture_ && (gesture_->source.generation != snapshot.generation || gesture_->source.revision != snapshot.revision)) gesture_.reset();
     if (loopGesture_ && (loopGesture_->source.generation != snapshot.generation || loopGesture_->source.revision != snapshot.revision))
@@ -249,6 +302,11 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         }
     }
 
+    rowHeights_.clear();
+    for (const auto& id : project.trackOrder) {
+        const auto stored = trackHeights_.find(id);
+        rowHeights_.push_back(stored == trackHeights_.end() ? defaultTrackHeight : stored->second);
+    }
     refreshTrackHeaders(snapshot);
     if (compSource_ != snapshot.project) {
         comp_ = project::compileCompClips(project);
@@ -295,7 +353,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     if (automationTrack_) {
         automationCurve_.setLane(automationLane_);
         automationCurve_.setTimelineScale(pixelsPerSecond_);
-        automationCurve_.setBounds(headerWidth, rowTop(*automationTrack_) + trackHeight, getWidth() - headerWidth, automationHeight);
+        automationCurve_.setBounds(headerWidth, rowTop(*automationTrack_) + rowHeight(*automationTrack_), getWidth() - headerWidth, automationHeight);
     }
     repaint();
 }
@@ -306,10 +364,55 @@ void Timeline::showAutomationLane(project::Id lane)
     if (!automationCurve_.getParentComponent()) addChildComponent(automationCurve_);
 }
 
+int Timeline::rowHeight(std::size_t index) const
+{
+    return index < rowHeights_.size() ? rowHeights_[index] : defaultTrackHeight;
+}
+
 int Timeline::rowTop(std::size_t index) const
 {
     const auto addedHeight = automationTrack_ && index > *automationTrack_ ? automationHeight : 0;
-    return rulerHeight + static_cast<int>(index) * trackHeight + addedHeight;
+    int top = rulerHeight + addedHeight;
+    for (std::size_t row = 0; row < index; ++row) top += rowHeight(row);
+    return top;
+}
+
+void Timeline::setTrackHeights(std::map<project::Id, int> heights)
+{
+    for (auto& [id, height] : heights) {
+        (void)id;
+        height = juce::jlimit(minimumTrackHeight, maximumTrackHeight, height);
+    }
+    trackHeights_ = std::move(heights);
+}
+
+void Timeline::resizeTrack(const project::Id& id, int height)
+{
+    height = juce::jlimit(minimumTrackHeight, maximumTrackHeight, height);
+    if (height == defaultTrackHeight) trackHeights_.erase(id);
+    else trackHeights_[id] = height;
+    refresh(lastMinimumWidth_, lastMinimumHeight_);
+}
+
+void Timeline::zoomBy(double factor)
+{
+    setZoom(pixelsPerSecond_ * factor);
+    refresh(lastMinimumWidth_, lastMinimumHeight_);
+    if (onZoomChanged) onZoomChanged();
+}
+
+void Timeline::mouseMagnify(const juce::MouseEvent&, float scaleFactor)
+{
+    zoomBy(static_cast<double>(scaleFactor));
+}
+
+void Timeline::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
+{
+    if (event.mods.isCommandDown()) {
+        zoomBy(std::pow(1.15, static_cast<double>(wheel.deltaY) * 4.0));
+        return;
+    }
+    Component::mouseWheelMove(event, wheel);
 }
 
 std::optional<std::size_t> Timeline::trackRowAt(int y, std::size_t trackCount) const
@@ -317,13 +420,17 @@ std::optional<std::size_t> Timeline::trackRowAt(int y, std::size_t trackCount) c
     if (y < rulerHeight) return {};
 
     if (automationTrack_) {
-        const auto automationTop = rowTop(*automationTrack_) + trackHeight;
+        const auto automationTop = rowTop(*automationTrack_) + rowHeight(*automationTrack_);
         if (y >= automationTop && y < automationTop + automationHeight) return automationTrack_;
         if (y >= automationTop + automationHeight) y -= automationHeight;
     }
 
-    const auto row = static_cast<std::size_t>((y - rulerHeight) / trackHeight);
-    return row < trackCount ? std::optional(row) : std::nullopt;
+    int top = rulerHeight;
+    for (std::size_t row = 0; row < trackCount; ++row) {
+        top += rowHeight(row);
+        if (y < top) return row;
+    }
+    return std::nullopt;
 }
 
 void Timeline::setInputTracks(project::Id armed, std::optional<project::Id> monitored)
@@ -347,7 +454,7 @@ void Timeline::refreshTrackHeaders(const project::ProjectSnapshot& source)
             addAndMakeVisible(*header);
         }
 
-        header->setBounds(0, rowTop(index), headerWidth, trackHeight);
+        header->setBounds(0, rowTop(index), headerWidth, rowHeight(index));
         header->sync(source, index);
     }
 }
@@ -417,8 +524,8 @@ juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const
 
     const auto row = static_cast<int>(std::distance(project.trackOrder.begin(), track));
     return { headerWidth + static_cast<int>(startSeconds * pixelsPerSecond_),
-        rowTop(static_cast<std::size_t>(row)) + 12,
-        std::max(2, static_cast<int>(lengthSeconds * pixelsPerSecond_)), trackHeight - 24 };
+        rowTop(static_cast<std::size_t>(row)) + 4,
+        std::max(2, static_cast<int>(lengthSeconds * pixelsPerSecond_)), rowHeight(static_cast<std::size_t>(row)) - 8 };
 }
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::AudioClip& clip) const
@@ -723,6 +830,7 @@ void Timeline::paint(juce::Graphics& g)
 
     for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
         const int y = rowTop(index);
+        const int trackHeight = rowHeight(index);
         if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;
         const auto& trackId = project.trackOrder[index];
         const auto& track = project.tracks.at(trackId);
@@ -750,7 +858,7 @@ void Timeline::paint(juce::Graphics& g)
                 if (begin >= finish) continue;
                 const auto left = project::secondsAtTicks(project, { clip.position.value + begin - clip.sourceOffset.value });
                 const auto right = project::secondsAtTicks(project, { clip.position.value + finish - clip.sourceOffset.value });
-                g.fillRect(headerWidth + static_cast<int>(left * pixelsPerSecond_), bounds.getBottom() - 8 - note.pitch * 34 / 127,
+                g.fillRect(headerWidth + static_cast<int>(left * pixelsPerSecond_), bounds.getBottom() - 6 - note.pitch * std::max(4, bounds.getHeight() - 30) / 127,
                     std::max(2, static_cast<int>((right - left) * pixelsPerSecond_)), 3);
             }
         };
@@ -800,7 +908,7 @@ void Timeline::paint(juce::Graphics& g)
         for (const auto& [id, clip] : comp_.audio) paintAudio(id, clip, true);
     }
     if (automationTrack_) {
-        const auto y = rowTop(*automationTrack_) + trackHeight;
+        const auto y = rowTop(*automationTrack_) + rowHeight(*automationTrack_);
         g.setColour(workspaceColours::secondary);
         g.setFont(juce::FontOptions(12.0f));
         g.drawText(juce::String::fromUTF8("자동화 레인"), 25, y, headerWidth - 35, automationHeight, juce::Justification::centredLeft);
@@ -887,6 +995,21 @@ void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::Projec
             if (safe) safe->controller_.removeTimePoint(project::TimeMapKind::meter, meterPosition, source);
         });
     }
+
+    menu.addSeparator();
+    menu.addItem(juce::String::fromUTF8("여기에 마커 추가"), available, false, [safe, tempoPosition] {
+        if (!safe) return;
+        const auto current = safe->controller_.snapshot();
+        const auto name = juce::String::fromUTF8("마커 ") + juce::String(static_cast<int>(current.project->markers.size()) + 1);
+        safe->controller_.execute(project::Apply { { project::Put<project::TimelineMarker> {
+            juce::Uuid().toString().toStdString(), { name.toStdString(), tempoPosition } } } });
+    });
+    menu.addItem(juce::String::fromUTF8("여기로 재생 위치 이동"), !controller_.inputActive(), false, [safe, tempoPosition] {
+        if (safe) safe->controller_.seek(project::secondsAtTicks(*safe->controller_.snapshot().project, tempoPosition));
+    });
+    menu.addItem(juce::String::fromUTF8("루프 켜기·끄기"), available, false, [safe] {
+        if (safe) safe->controller_.togglePlaybackLoop();
+    });
 
     const auto screen = event.getScreenPosition();
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screen.x, screen.y, 1, 1 }));

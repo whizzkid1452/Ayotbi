@@ -135,6 +135,8 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         showDetail(clipTab_);
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
+    timeline_.onTrackHeightsChanged = [this] { storeProjectPreferences(); };
+    timeline_.onZoomChanged = [this] { storeProjectPreferences(); };
     timeline_.onSelection = [this] {
         if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : isDetailTab(activeTab_)))
             showDetail(clipTab_);
@@ -261,6 +263,9 @@ void Workspace::storeProjectPreferences()
         data->setProperty("loopEnabled", transport.loop->enabled);
         data->setProperty("punch", transport.punch);
     }
+    juce::DynamicObject::Ptr heights = new juce::DynamicObject;
+    for (const auto& [id, height] : timeline_.trackHeights()) heights->setProperty(juce::Identifier(juce::String(id)), height);
+    data->setProperty("trackHeights", juce::var(heights.get()));
 
     preferences_.getUserSettings()->setValue(projectPreferencesKey_, juce::JSON::toString(juce::var(data.get()), true));
 }
@@ -297,6 +302,11 @@ void Workspace::refreshProjectPreferences()
             transport.punch = static_cast<bool>(saved.getProperty("punch", false));
             zoom = static_cast<double>(saved.getProperty("zoom", zoom));
         }
+        std::map<project::Id, int> heights;
+        if (auto* stored = saved.getProperty("trackHeights", {}).getDynamicObject())
+            for (const auto& property : stored->getProperties())
+                if (property.value.isInt() || property.value.isDouble()) heights[property.name.toString().toStdString()] = static_cast<int>(property.value);
+        timeline_.setTrackHeights(std::move(heights));
 
         controller_.restoreTransportSettings(transport);
         timeline_.setZoom(std::isfinite(zoom) ? zoom : 90.0);
@@ -613,9 +623,11 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             addButton(automation_, activeTab_ == &automation_);
             add(tr("디테일 뷰 표시\t⌥⌘L"), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
             menu.addSeparator();
-            add(tr("확대"), [](Workspace& w) { w.timeline_.setZoom(w.timeline_.zoom() * 1.25); w.refresh(); });
-            add(tr("축소"), [](Workspace& w) { w.timeline_.setZoom(w.timeline_.zoom() / 1.25); w.refresh(); });
-            add(tr("기본 배율"), [](Workspace& w) { w.timeline_.setZoom(90); w.refresh(); });
+            add(tr("확대\t⌘="), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
+            add(tr("축소\t⌘-"), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
+            add(tr("기본 배율\t⌘0"), [](Workspace& w) { w.timeline_.zoomBy(90.0 / w.timeline_.zoom()); });
+            add(tr("모든 트랙 높이 초기화"), [](Workspace& w) { w.timeline_.setTrackHeights({}); w.refresh(); w.storeProjectPreferences(); },
+                !timeline_.trackHeights().empty());
             break;
         case 4:
             add(tr("오디오 트랙 추가"), [](Workspace& w) { w.controller_.addAudioTrack(); }, available);
@@ -745,6 +757,9 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
     if (key == juce::KeyPress::spaceKey) { controller_.playPause(); return true; }
     if (key.getModifiers().isCommandDown()) {
         if (key.getKeyCode() == 'S') { controller_.save(); return true; }
+        if (key.getTextCharacter() == '=' || key.getTextCharacter() == '+' || key.getKeyCode() == '=') { timeline_.zoomBy(1.25); return true; }
+        if (key.getTextCharacter() == '-' || key.getKeyCode() == '-') { timeline_.zoomBy(1.0 / 1.25); return true; }
+        if (key.getKeyCode() == '0') { timeline_.zoomBy(90.0 / timeline_.zoom()); return true; }
         if (key.getKeyCode() == 'Z') {
             if (key.getModifiers().isShiftDown()) controller_.execute(project::Redo {}); else controller_.execute(project::Undo {});
             return true;

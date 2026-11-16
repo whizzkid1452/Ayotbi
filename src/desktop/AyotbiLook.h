@@ -29,4 +29,11 @@ public:
     juce::Rectangle<int> getTooltipBounds(const juce::String& text, juce::Point<int> screenPosition, juce::Rectangle<int> parentArea) override;
 };
 
+// Flat text tabs with an accent underline for the active one.
+class TabLook final : public AyotbiLook {
+public:
+    void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
+    void drawButtonText(juce::Graphics&, juce::TextButton&, bool highlighted, bool down) override;
+};
+
 }

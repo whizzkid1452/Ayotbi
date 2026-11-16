@@ -130,7 +130,9 @@ public:
     explicit MixerPanel(DesktopController& controller, TrackSelection selection)
         : controller_(controller), selection_(std::move(selection))
     {
-        setSize(1000, 622); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(false, true);
+        setSize(1000, 540); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(true, true);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 200);
         for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_, &automation_, &plugins_ }) addAndMakeVisible(button);
         routing_.onClick = [this] { routingWindow_ = createRoutingWindow(controller_); };
         automation_.onClick = [this] { automationWindow_ = createAutomationWindow(controller_); };
@@ -139,21 +141,24 @@ public:
         redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
         play_.onClick = [this] { controller_.playPause(); }; reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        // Routing, automation and plugins are detail tabs; undo, playback and status live in the control bar and status bar.
+        for (auto* duplicate : std::initializer_list<juce::Component*> { &routing_, &automation_, &plugins_, &undo_, &redo_, &play_, &status_ })
+            duplicate->setVisible(false);
+        reset_.setTooltip(juce::String::fromUTF8("0 dBFS 도달 표시를 지웁니다. M: 음소거 · S: 솔로 · 슬라이더 더블클릭: 0으로 복원"));
         refreshChannels(); timerCallback(); startTimerHz(30);
     }
     ~MixerPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
-        g.drawText(juce::String::fromUTF8("믹서"), 24, 12, 220, 36, juce::Justification::centredLeft);
-        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
-        g.drawText(juce::String::fromUTF8("M: 음소거 · S: 솔로 · 슬라이더 두 번 클릭: 0으로 복원 · 드래그 한 번은 Undo 한 번"), 24, 56, 750, 24, juce::Justification::centredLeft);
+        g.fillAll(workspaceColours::surface);
     }
     void resized() override
     {
-        automation_.setBounds(104, 16, 136, 30); routing_.setBounds(252, 16, 160, 30); reset_.setBounds(428, 16, 144, 30); undo_.setBounds(584, 16, 112, 30); redo_.setBounds(708, 16, 112, 30); play_.setBounds(832, 16, 144, 30);
-        plugins_.setBounds(788, 56, 188, 28);
-        viewport_.setBounds(16, 96, 968, 498); status_.setBounds(20, 594, 956, 24);
+        auto area = getLocalBounds().reduced(12, 6);
+        reset_.setBounds(area.removeFromTop(workspaceColours::controlHeight).removeFromRight(130));
+        area.removeFromTop(6);
+        viewport_.setBounds(area);
+        strips_.setSize(std::max(viewport_.getMaximumVisibleWidth(), static_cast<int>(ids_.size()) * 182), 480);
     }
 private:
     void refreshChannels()
@@ -166,7 +171,7 @@ private:
             strips_.addAndMakeVisible(*strip);
             strip->setBounds(static_cast<int>(index) * 182, 0, 174, 480); channels_.push_back(std::move(strip));
         }
-        strips_.setSize(std::max(968, static_cast<int>(ids_.size()) * 182), 480);
+        strips_.setSize(std::max(viewport_.getMaximumVisibleWidth(), static_cast<int>(ids_.size()) * 182), 480);
     }
     void timerCallback() override
     {

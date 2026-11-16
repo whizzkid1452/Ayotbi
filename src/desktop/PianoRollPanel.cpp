@@ -150,12 +150,14 @@ class PianoRollPanel final : public juce::Component, private juce::Timer {
 public:
     PianoRollPanel(DesktopController& controller, project::Id clip) : controller_(controller), roll_(controller)
     {
-        setSize(1000, 732);
+        setSize(1000, 520);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 260);
         addAndMakeVisible(controls_);
         roll_.setClip(std::move(clip));
         addAndMakeVisible(viewport_); viewport_.setViewedComponent(&roll_, false); viewport_.setScrollBarsShown(true, true);
         viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
-        viewport_.onScroll = [this] { repaint(0, 146, 1000, 28); };
+        viewport_.onScroll = [this] { repaint(ruler_); };
         for (auto* combo : { &target_, &clips_ }) addAndMakeVisible(combo);
         addAndMakeVisible(grid_);
         target_.setTitle(juce::String::fromUTF8("새 클립의 MIDI 트랙")); clips_.setTitle(juce::String::fromUTF8("편집할 MIDI 클립"));
@@ -180,13 +182,20 @@ public:
         play_.onClick = [this] { controller_.playPause(); };
         const juce::String names[] { juce::String::fromUTF8("패턴 시작 박"), juce::String::fromUTF8("노트 길이 (박)"), juce::String::fromUTF8("음높이 0~127"), juce::String::fromUTF8("벨로시티 1~127") };
         for (int index = 0; index < 4; ++index) {
-            addAndMakeVisible(fields_[index]); fields_[index].setTitle(names[index]); fields_[index].setInputRestrictions(24, index < 2 ? "0123456789." : "0123456789");
+            addAndMakeVisible(fields_[index]); fields_[index].setTooltip(names[index]); fields_[index].setTitle(names[index]); fields_[index].setInputRestrictions(24, index < 2 ? "0123456789." : "0123456789");
             fields_[index].onReturnKey = [this] { submitNote(false); };
             addAndMakeVisible(labels_[index]); labels_[index].setText(names[index], juce::dontSendNotification);
             labels_[index].setColour(juce::Label::textColourId, workspaceColours::secondary);
         }
         fields_[0].setText("1"); fields_[1].setText("1"); fields_[2].setText("60"); fields_[3].setText("100");
         for (auto* label : { &shared_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); }
+        for (auto& label : labels_) label.setFont(workspaceColours::captionFont());
+        shared_.setFont(workspaceColours::bodyFont());
+        // Undo, redo, playback and status live in the control bar, menu and status bar.
+        for (auto* duplicate : std::initializer_list<juce::Component*> { &undo_, &redo_, &play_, &status_ }) duplicate->setVisible(false);
+        all_.setTooltip(juce::String::fromUTF8("클립의 모든 노트를 선택합니다."));
+        quantize_.setTooltip(juce::String::fromUTF8("선택한 노트를 스냅 격자에 맞춥니다."));
+        newClip_.setTooltip(juce::String::fromUTF8("재생 위치에 4마디 MIDI 클립을 만듭니다."));
         roll_.onSelection = [this] { refreshInspector(); };
         refreshLists(false); timerCallback(); startTimerHz(10);
         viewport_.setViewPosition(0, (127 - 72) * PianoRoll::rowHeight);
@@ -194,28 +203,44 @@ public:
     ~PianoRollPanel() override { stopTimer(); roll_.onSelection = {}; viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
-        g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("피아노롤 · 노트 편집"), 24, 12, 420, 36, juce::Justification::centredLeft);
-        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
-        g.drawText(juce::String::fromUTF8("빈 곳 두 번 클릭: 생성 · 본문: 이동 · 오른쪽 끝: 길이 · Shift: 여러 노트 선택"), 24, 112, 900, 25, juce::Justification::centredLeft);
-        roll_.paintRuler(g, { 0, 146, 1000, 28 }, viewport_.getViewPositionX());
+        g.fillAll(workspaceColours::surface);
+        roll_.paintRuler(g, ruler_, viewport_.getViewPositionX());
     }
     void resized() override
     {
-        importMidi_.setBounds(246, 16, 126, 30);
-        exportMidi0_.setBounds(380, 16, 100, 30);
-        exportMidi1_.setBounds(488, 16, 100, 30);
-        undo_.setBounds(600, 16, 112, 30); redo_.setBounds(724, 16, 112, 30); play_.setBounds(848, 16, 128, 30);
-        target_.setBounds(24, 64, 210, 30); track_.setBounds(246, 64, 96, 30); newClip_.setBounds(354, 64, 150, 30);
-        clips_.setBounds(516, 64, 460, 30);
-        viewport_.setBounds(0, 174, 1000, 324);
-        const int xs[] { 24, 168, 312, 432 }, widths[] { 130, 130, 106, 106 };
-        for (int index = 0; index < 4; ++index) { labels_[index].setBounds(xs[index], 508, widths[index], 22); fields_[index].setBounds(xs[index], 534, widths[index], 30); }
-        add_.setBounds(558, 534, 126, 30); apply_.setBounds(696, 534, 126, 30);
-        grid_.setBounds(24, 582, 130, 28); all_.setBounds(168, 582, 112, 28); quantize_.setBounds(294, 582, 142, 28); erase_.setBounds(450, 582, 112, 28);
-        shared_.setBounds(578, 576, 398, 40);
-        controls_.setBounds(24, 620, 952, 76);
-        status_.setBounds(20, 700, 956, 24);
+        const auto row = [](juce::Rectangle<int>& area, std::initializer_list<std::pair<juce::Component*, int>> items) {
+            for (const auto& [component, width] : items) {
+                component->setBounds(area.removeFromLeft(juce::jmin(width, area.getWidth())));
+                area.removeFromLeft(6);
+            }
+        };
+        auto area = getLocalBounds().reduced(12, 6);
+        auto top = area.removeFromTop(workspaceColours::controlHeight);
+        row(top, { { &clips_, 220 }, { &target_, 150 }, { &track_, 80 }, { &newClip_, 128 }, { &importMidi_, 106 },
+            { &exportMidi0_, 90 }, { &exportMidi1_, 90 } });
+        shared_.setBounds(top);
+        area.removeFromTop(6);
+
+        const bool roomForControls = area.getHeight() >= 420;
+        controls_.setVisible(roomForControls);
+        if (roomForControls) {
+            controls_.setBounds(area.removeFromBottom(76));
+            area.removeFromBottom(6);
+        }
+        auto edit = area.removeFromBottom(workspaceColours::controlHeight);
+        area.removeFromBottom(4);
+        auto names = area.removeFromBottom(16);
+        for (int index = 0; index < 4; ++index) {
+            labels_[index].setBounds(names.removeFromLeft(96));
+            names.removeFromLeft(6);
+            fields_[index].setBounds(edit.removeFromLeft(96));
+            edit.removeFromLeft(6);
+        }
+        row(edit, { { &add_, 84 }, { &apply_, 112 }, { &grid_, 120 }, { &all_, 84 }, { &quantize_, 112 }, { &erase_, 84 } });
+        area.removeFromBottom(6);
+
+        ruler_ = area.removeFromTop(24).withX(0).withWidth(getWidth());
+        viewport_.setBounds(area.withX(0).withWidth(getWidth()));
     }
 private:
     void chooseMidiFile(std::optional<int> format)
@@ -336,6 +361,7 @@ private:
     }
     DesktopController& controller_;
     PianoRoll roll_;
+    juce::Rectangle<int> ruler_;
     MidiControlEditor controls_ { controller_ };
     NoteViewport viewport_;
     juce::ComboBox target_, clips_;

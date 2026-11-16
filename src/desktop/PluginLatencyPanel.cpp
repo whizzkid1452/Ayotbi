@@ -142,8 +142,10 @@ public:
     explicit PluginPanel(DesktopController& controller, TrackSelection selection = {})
         : controller_(controller), selection_(std::move(selection))
     {
-        setSize(1000, 650); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&rows_, false);
-        for (auto* label : { &maximum_, &driver_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); }
+        setSize(1000, 520); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&rows_, false);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 240);
+        for (auto* label : { &maximum_, &driver_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); label->setFont(workspaceColours::bodyFont()); }
         for (auto* button : { &scan_, &connect_, &undo_, &redo_, &play_, &save_ }) addAndMakeVisible(button);
         for (auto* combo : { &tracks_, &effects_ }) addAndMakeVisible(combo);
         tracks_.setTitle(text("오디오 효과를 넣을 트랙")); effects_.setTitle(text("검사된 오디오 효과"));
@@ -162,23 +164,30 @@ public:
         };
         undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); }; redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
         play_.onClick = [this] { controller_.playPause(); timerCallback(); }; save_.onClick = [this] { controller_.save(); timerCallback(); };
+        for (auto* duplicate : std::initializer_list<juce::Component*> { &undo_, &redo_, &play_, &save_, &status_ }) duplicate->setVisible(false);
+        tracks_.setTooltip(text("장치 체인을 볼 트랙입니다. 편곡에서 트랙을 선택해도 바뀝니다."));
+        scan_.setTooltip(text("VST3 오디오 효과를 검사해 목록에 추가합니다."));
         timerCallback(); startTimerHz(5);
     }
     ~PluginPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
-        g.drawText(text("플러그인 체인"), 24, 12, 600, 36, juce::Justification::centredLeft);
-        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
-        g.drawText(text("우회해도 실시간 경로 지연 유지 · 입력 중 지연 변경 시 중단 · 직접 듣기는 앱 모니터링 끄기"), 24, 120, 952, 24, juce::Justification::centredLeft);
-        g.drawText(text("위에서 아래로 처리합니다. 삭제·교체 시 해당 플러그인의 오토메이션도 제거하며 Undo로 함께 복원합니다."), 24, 592, 952, 24, juce::Justification::centredLeft);
+        g.fillAll(workspaceColours::surface);
     }
     void resized() override
     {
-        play_.setBounds(586, 20, 118, 30); undo_.setBounds(720, 20, 118, 30); redo_.setBounds(850, 20, 126, 30);
-        maximum_.setBounds(20, 58, 956, 26); driver_.setBounds(20, 88, 956, 24);
-        tracks_.setBounds(24, 158, 258, 30); effects_.setBounds(296, 158, 396, 30); scan_.setBounds(706, 158, 126, 30); connect_.setBounds(846, 158, 130, 30);
-        viewport_.setBounds(24, 210, 952, 366); status_.setBounds(20, 620, 794, 24); save_.setBounds(846, 618, 130, 28);
+        auto area = getLocalBounds().reduced(12, 6);
+        auto top = area.removeFromTop(workspaceColours::controlHeight);
+        tracks_.setBounds(top.removeFromLeft(200)); top.removeFromLeft(6);
+        effects_.setBounds(top.removeFromLeft(juce::jmin(300, top.getWidth() / 2))); top.removeFromLeft(6);
+        scan_.setBounds(top.removeFromLeft(110)); top.removeFromLeft(6);
+        connect_.setBounds(top.removeFromLeft(110)); top.removeFromLeft(10);
+        maximum_.setBounds(top);
+        area.removeFromTop(4);
+        driver_.setBounds(area.removeFromTop(18));
+        area.removeFromTop(4);
+        viewport_.setBounds(area);
+        rows_.setSize(std::max(940, viewport_.getMaximumVisibleWidth()), rows_.getHeight());
     }
 private:
     project::Id selectedTrack() const { const int index = tracks_.getSelectedId() - 1; return index >= 0 && index < static_cast<int>(trackIds_.size()) ? trackIds_[static_cast<std::size_t>(index)] : project::Id {}; }
@@ -219,7 +228,7 @@ private:
             for (std::size_t index = 0; index < pluginIds_.size(); ++index) {
                 auto row = std::make_unique<PluginRow>(controller_, pluginIds_[index]); rows_.addAndMakeVisible(*row); row->setBounds(0, static_cast<int>(index) * 72, 940, 64); pluginRows_.push_back(std::move(row));
             }
-            rows_.setSize(940, std::max(366, static_cast<int>(pluginRows_.size()) * 72));
+            rows_.setSize(std::max(940, viewport_.getMaximumVisibleWidth()), std::max(72, static_cast<int>(pluginRows_.size()) * 72));
         }
         for (std::size_t index = 0; index < pluginRows_.size(); ++index) pluginRows_[index]->sync(source, report.plugins[index]);
         auto maximum = text("최대 플러그인 경로 추정: ") + juce::String(report.paths.masterSamples) + text(" 샘플");

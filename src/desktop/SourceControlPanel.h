@@ -63,6 +63,7 @@ private:
     IconButton graphPush_ { Icon::push, juce::String::fromUTF8("밀어넣기 (push)") };
     IconButton graphRefresh_ { Icon::refresh, juce::String::fromUTF8("그래프 새로고침") };
     IconButton graphCurrent_ { Icon::target, juce::String::fromUTF8("현재 커밋으로 이동") };
+    IconButton discardAll_ { Icon::discard, juce::String::fromUTF8("모든 변경 취소") };
     std::unique_ptr<MessageEditor> message_;
     juce::TextButton primary_, dropdown_;
     std::unique_ptr<Section> changesHeader_, graphHeader_, mergeHeader_;

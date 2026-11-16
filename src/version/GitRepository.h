@@ -127,6 +127,8 @@ public:
     [[nodiscard]] storage::StoreResult<VersionComparison> compareVersions(const std::string& before, const std::string& after,
         const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<MergePreview> previewMerge(const MergeRequest&, const std::function<bool()>& cancelled = {}) const;
+    // The project document recorded in a commit.
+    [[nodiscard]] storage::StoreResult<project::Project> committedModel(const std::string& commit) const;
     // The commit author Git would use: repository settings first, then the user's own global Git settings.
     [[nodiscard]] storage::StoreResult<std::optional<Author>> configuredAuthor() const;
     // Stores the author in this repository's settings so later commits do not ask again.

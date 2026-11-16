@@ -182,8 +182,9 @@ private:
     public:
         explicit Row(ChangeList& owner) : owner_(owner)
         {
-            for (auto* button : { &compare_, &reveal_ }) addChildComponent(button);
+            for (auto* button : { &compare_, &discard_, &reveal_ }) addChildComponent(button);
             compare_.onClick = [this] { if (owner_.owner_.onCompare) owner_.owner_.onCompare(row().object); };
+            discard_.onClick = [this] { owner_.owner_.controller_.discardWorkingChange(row().object); };
             reveal_.onClick = [this] { if (owner_.owner_.onReveal) owner_.owner_.onReveal(row().object); };
             setRepaintsOnMouseActivity(true);
         }
@@ -210,7 +211,7 @@ private:
             g.setColour(colour);
             g.setFont(strongFont(bodySize));
             g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>(change.letter)), area.removeFromRight(18), juce::Justification::centred);
-            if (hover) area.removeFromRight(48);
+            if (hover) area.removeFromRight(70);
             const auto labelColour = change.letter == 'D' ? gitDeleted : change.letter == 'A' ? gitAdded : gitModified;
             g.setColour(labelColour);
             g.setFont(bodyFont());
@@ -225,6 +226,7 @@ private:
         {
             auto area = getLocalBounds().withTrimmedRight(20);
             reveal_.setBounds(area.removeFromRight(22).reduced(0, 1));
+            discard_.setBounds(area.removeFromRight(22).reduced(0, 1));
             compare_.setBounds(area.removeFromRight(22).reduced(0, 1));
         }
 
@@ -238,6 +240,8 @@ private:
                 juce::PopupMenu menu;
                 menu.addItem(tr("변경 비교"), [this] { if (owner_.owner_.onCompare) owner_.owner_.onCompare(row().object); });
                 menu.addItem(tr("편곡에서 보기"), [this] { if (owner_.owner_.onReveal) owner_.owner_.onReveal(row().object); });
+                menu.addSeparator();
+                menu.addItem(tr("변경 취소"), owner_.owner_.ready(), false, [this] { owner_.owner_.controller_.discardWorkingChange(row().object); });
                 menu.showMenuAsync({});
                 return;
             }
@@ -249,12 +253,15 @@ private:
         void showActions(bool visible)
         {
             compare_.setVisible(visible);
+            discard_.setVisible(visible);
+            discard_.setEnabled(owner_.owner_.ready());
             reveal_.setVisible(visible);
             repaint();
         }
 
         ChangeList& owner_;
         IconButton compare_ { Icon::openFile, juce::String::fromUTF8("변경 비교") };
+        IconButton discard_ { Icon::discard, juce::String::fromUTF8("변경 취소 · HEAD로 되돌립니다 (실행 취소 가능)") };
         IconButton reveal_ { Icon::target, juce::String::fromUTF8("편곡에서 보기") };
         int index_ = -1;
         bool selected_ = false;
@@ -645,6 +652,13 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller)
     graphHeader_->onToggle = [this] { resized(); };
     for (auto* action : { &graphFilter_, &graphFetch_, &graphPull_, &graphPush_, &graphRefresh_, &graphCurrent_ })
         graphHeader_->addAction(*action);
+    changesHeader_->addAction(discardAll_);
+    discardAll_.onClick = [this] {
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions {}.withIconType(juce::MessageBoxIconType::QuestionIcon)
+            .withTitle(tr("모든 변경 취소")).withMessage(tr("변경 ") + juce::String(changeCount()) + tr("개를 HEAD 상태로 되돌립니다. 실행 취소로 다시 적용할 수 있습니다."))
+            .withButton(tr("모두 되돌리기")).withButton(tr("취소")).withAssociatedComponent(this),
+            [safe = juce::Component::SafePointer(this)](int result) { if (safe && result == 1) safe->controller_.discardWorkingChange(std::nullopt); });
+    };
     graphFilter_.onClick = [this] { showGraphFilter(); };
     graphFetch_.onClick = [this] { if (onFetch) onFetch(); };
     graphPull_.onClick = [this] { if (onPull) onPull(); };
@@ -810,6 +824,8 @@ void SourceControlPanel::refreshState()
     graphPush_.setVisible(onPush != nullptr);
     for (auto* action : { &graphFetch_, &graphPull_, &graphPush_ }) action->setEnabled(available && linked);
     graphRefresh_.setEnabled(available);
+    discardAll_.setEnabled(available && !rows_.empty());
+    discardAll_.setVisible(!rows_.empty());
     graphFilter_.setToggleState(!controller_.versionGraphReference().empty(), juce::dontSendNotification);
 
     if (localStatus_.isNotEmpty() && controller_.versionStatus() != localStatusBase_) localStatus_.clear();
@@ -1002,6 +1018,7 @@ void SourceControlPanel::showMoreMenu()
     menu.addSubMenu(tr("원격"), remote, initialised);
 
     juce::PopupMenu changes;
+    changes.addItem(tr("모든 변경 취소…"), available && hasHead && !rows_.empty(), false, [this] { discardAll_.triggerClick(); });
     changes.addItem(tr("전체 변경 비교"), available && hasHead, false, [this] {
         controller_.compareWorkingVersion();
         if (onShowComparison) onShowComparison();

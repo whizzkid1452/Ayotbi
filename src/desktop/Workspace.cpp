@@ -14,6 +14,8 @@
 #include "RenderPanel.h"
 #include "ClipDetail.h"
 #include "VersionReviewPanel.h"
+#include "QuickPick.h"
+#include "BranchPanel.h"
 #include "ReviewListPanel.h"
 #include "GitHubReviews.h"
 
@@ -67,7 +69,9 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(activity_);
     activity_.onSelect = [this](SidebarView view) { showSidebar(sidebarView_ == view ? SidebarView::none : view); };
     addAndMakeVisible(statusBar_);
-    statusBar_.onBranch = [this] { showSidebar(SidebarView::sourceControl); };
+    statusBar_.onBranch = [this] { requestBranchPicker(); };
+    sourceControl_.onBranchPicker = [this] { requestBranchPicker(); };
+    sourceControl_.onCommandPalette = [this] { openCommandPalette(); };
     addAndMakeVisible(sidebarHandle_);
     sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
     sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(220, 480, dragOrigin_ + delta); resized(); };
@@ -390,9 +394,105 @@ void Workspace::timerCallback()
         if (folder.getChildFile(".git").exists()) controller_.refreshVersions();
     }
     statusBar_.setRight(controller_.audioDeviceSummary());
+    if (branchPickerStage_ == 1 && !controller_.busy()) {
+        branchPickerStage_ = 2;
+        controller_.refreshBranches();
+    } else if (branchPickerStage_ == 2 && !controller_.busy()) {
+        branchPickerStage_ = 0;
+        openBranchPicker();
+    }
     sourceControl_.refreshRows();
     const auto changes = sourceControl_.changeCount();
     activity_.setBadge(SidebarView::sourceControl, changes, changes == 0 && controller_.dirty() && controller_.versionRepository().has_value());
+}
+
+void Workspace::requestBranchPicker()
+{
+    const auto& repository = controller_.versionRepository();
+    if (!repository || !repository->initialised) {
+        showSidebar(SidebarView::sourceControl);
+        return;
+    }
+    if (controller_.inputActive() || controller_.editingLocked()) {
+        showStatus(tr("녹음·입력이나 진행 중인 작업을 마친 뒤 브랜치를 바꿔주세요."));
+        return;
+    }
+    branchPickerStage_ = 1;
+}
+
+void Workspace::openBranchPicker()
+{
+    const auto& repository = controller_.versionRepository();
+    if (!repository || !repository->initialised) return;
+
+    const auto validate = [](const juce::String& name) -> juce::String {
+        const auto branch = name.trim();
+        if (branch.isEmpty()) return tr("브랜치 이름을 입력하세요.");
+        if (branch.startsWithChar('-') || branch == "HEAD" || branch.getNumBytesAsUTF8() > 200)
+            return tr("브랜치 이름은 1~200바이트이며 대시로 시작하거나 HEAD일 수 없습니다.");
+        if (branch.containsAnyOf(" ~^:?*[\\") || branch.contains("..") || branch.endsWith("/") || branch.endsWith(".lock") || branch.contains("@{"))
+            return tr("공백과 ~ ^ : ? * [ \\ 문자, ‘..’는 브랜치 이름에 쓸 수 없습니다.");
+        return {};
+    };
+    const auto createFrom = [this, validate](std::optional<std::string> commit, juce::String origin) {
+        QuickPick::ask(*this, tr("새 브랜치 이름"), origin.isEmpty() ? tr("현재 커밋에서 브랜치를 만들고 엽니다. Enter로 확인합니다.")
+                : origin + tr("에서 브랜치를 만들고 엽니다. Enter로 확인합니다."),
+            [this, commit](const juce::String& name) { controller_.createAndSwitchBranch(name.trim().toStdString(), commit); }, validate);
+    };
+
+    std::vector<QuickPickItem> items;
+    items.push_back({ tr("+ 새 브랜치 만들기…"), {}, {}, [createFrom] { createFrom({}, {}); } });
+    items.push_back({ tr("+ 다음에서 새 브랜치 만들기…"), {}, {}, [this, createFrom] {
+        std::vector<QuickPickItem> sources;
+        for (const auto& branch : controller_.branchList()) {
+            const auto name = juce::String::fromUTF8(branch.name.c_str());
+            sources.push_back({ name, juce::String(branch.head.substr(0, 8)), {}, [createFrom, branch, name] { createFrom(branch.head, name); } });
+        }
+        for (const auto& entry : controller_.versionGraph().entries)
+            sources.push_back({ juce::String(entry.commit.substr(0, 8)), juce::String::fromUTF8(entry.subject.c_str()), {},
+                [createFrom, commit = entry.commit] { createFrom(commit, juce::String(commit.substr(0, 8))); } });
+        QuickPick::show(*this, tr("새 브랜치를 시작할 브랜치나 커밋 선택"), std::move(sources));
+    } });
+    items.push_back({ tr("브랜치"), {}, {}, {}, true });
+    for (const auto& branch : controller_.branchList()) {
+        const auto name = juce::String::fromUTF8(branch.name.c_str());
+        const bool current = branch.name == repository->branch;
+        auto description = juce::String(branch.head.substr(0, 8));
+        if (current) description = tr("현재 · ") + description;
+        else if (branch.workspace && branch.managedWorkspace) description += tr(" · 작업 공간 보존됨");
+        items.push_back({ name, description, {}, [this, name = branch.name] { controller_.switchBranch(name); }, false, !current });
+    }
+    QuickPick::show(*this, tr("전환할 브랜치 선택"), std::move(items));
+}
+
+void Workspace::openCommandPalette()
+{
+    std::vector<QuickPickItem> items;
+    const auto names = getMenuBarNames();
+    for (int index = 0; index < names.size(); ++index) {
+        const auto menu = getMenuForIndex(index, names[index]);
+        std::function<void(const juce::PopupMenu&, const juce::String&)> collect = [&](const juce::PopupMenu& source, const juce::String& prefix) {
+            for (juce::PopupMenu::MenuItemIterator iterator(source); iterator.next();) {
+                const auto& item = iterator.getItem();
+                if (item.isSeparator || item.isSectionHeader) continue;
+                const auto label = item.text.upToFirstOccurrenceOf("\t", false, false);
+                if (item.subMenu != nullptr) { collect(*item.subMenu, prefix + label + ": "); continue; }
+                if (!item.action) continue;
+                items.push_back({ prefix + label, item.text.fromFirstOccurrenceOf("\t", false, false), {}, item.action, false, item.isEnabled });
+            }
+        };
+        collect(menu, names[index] + ": ");
+    }
+    const auto& repository = controller_.versionRepository();
+    const bool initialised = repository && repository->initialised;
+    items.push_back({ tr("Git: 커밋"), tr("⌘Enter"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.commit(); }, false, initialised });
+    items.push_back({ tr("Git: 브랜치 전환…"), {}, {}, [this] { requestBranchPicker(); }, false, initialised });
+    items.push_back({ tr("Git: 새로고침"), {}, {}, [this] { controller_.refreshVersions(); }, false, initialised });
+    items.push_back({ tr("Git: 소스 제어 보기"), tr("⌃⇧G"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.focusMessage(); } });
+    if (sourceControl_.onSync) items.push_back({ tr("Git: 동기화"), {}, {}, sourceControl_.onSync, false, initialised });
+    if (sourceControl_.onShowOutput) items.push_back({ tr("Git: 출력 보기"), {}, {}, sourceControl_.onShowOutput });
+    std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.label.startsWith("Git:") && !b.label.startsWith("Git:"); });
+    QuickPick::show(*this, tr("명령 입력"), std::move(items));
 }
 
 void Workspace::revealObject(const project::MusicObject& object)
@@ -446,7 +546,7 @@ void Workspace::refreshSourceControlStatus()
     const bool unrecorded = controller_.dirty() || controller_.storedDocumentHash() != repository->committedSourceHash;
     const auto branch = juce::String::fromUTF8(repository->branch.c_str());
     statusBar_.setBranch(branch + (unrecorded ? "*" : ""), branch + tr(unrecorded ? " · 기록하지 않은 변경 있음" : " · 변경 없음")
-        + tr(" · 클릭하면 소스 제어를 엽니다"));
+        + tr(" · 클릭해 브랜치를 전환하거나 만듭니다"));
 }
 
 void Workspace::paint(juce::Graphics& g)
@@ -788,6 +888,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
     const auto letter = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
     if (modifiers.isCtrlDown() && modifiers.isShiftDown() && !modifiers.isCommandDown() && letter == 'g') {
         showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl);
+        return true;
+    }
+    if (modifiers.isCommandDown() && modifiers.isShiftDown() && letter == 'p') {
+        openCommandPalette();
         return true;
     }
     if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'b') {

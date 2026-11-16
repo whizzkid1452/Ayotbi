@@ -103,6 +103,8 @@ public:
     void createBranch(std::string name);
     void branchFromVersion(std::string name, std::string commit);
     void switchBranch(std::string name);
+    // Creates a branch from HEAD (or the given commit) and opens it, like VS Code's “Create new branch”.
+    void createAndSwitchBranch(std::string name, std::optional<std::string> startCommit = {});
     [[nodiscard]] const std::vector<version::BranchInfo>& branchList() const { return branches_; }
     [[nodiscard]] const juce::String& branchStatus() const { return branchStatus_; }
     void compareWorkingVersion();
@@ -370,6 +372,7 @@ private:
     std::uint64_t versionReviewRevision_ = 0;
     std::unique_ptr<BranchTransition> branchTransition_;
     std::optional<version::Author> versionAuthor_;
+    std::optional<std::string> switchAfterCreate_;
     bool versionAuthorLoaded_ = false, versionAuthorLoading_ = false;
     struct WorkingKey {
         project::Id generation;

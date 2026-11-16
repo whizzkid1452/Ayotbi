@@ -107,8 +107,20 @@ private:
                 require(controller_->workingChanges().empty(), "Changes remained after committing");
                 panel_->refreshRows();
                 require(panel_->changeCount() == 0, "Source control view kept committed changes");
+                controller_->createAndSwitchBranch("variation-b");
+                ++stage_;
+                break;
+            case 8:
+                if (controller_->versionRepository()->branch != "variation-b") {
+                    require(controller_->busy() || controller_->branchList().size() >= 2, "Branch creation did not start: "
+                        + controller_->branchStatus().toStdString());
+                    return;
+                }
+                require(controller_->versionRepository()->head && *controller_->versionRepository()->head != first_,
+                    "New branch did not start at HEAD");
                 stopTimer();
-                completion_(true, "Source control view passed: Git author settings, change list, empty message rejection and commit from the message box");
+                completion_(true, "Source control view passed: Git author settings, change list, empty message rejection, "
+                    "commit from the message box, and create-and-switch branch");
                 break;
             default:
                 throw std::runtime_error("Invalid stage");

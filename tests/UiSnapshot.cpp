@@ -94,6 +94,8 @@ private:
                     } },
                     { "detail-mixer", [](Workspace& w) { w.openDetail(Workspace::DetailTab::mixer); } },
                     { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
+                    { "branch-picker", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showBranchPicker(); } },
+                    { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
                 };
                 phase_ = Phase::capturing;
                 return;

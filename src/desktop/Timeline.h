@@ -10,7 +10,7 @@
 
 namespace ayotbi::desktop {
 
-class Timeline final : public juce::Component, private juce::ChangeListener {
+class Timeline final : public juce::Component, public juce::DragAndDropTarget, private juce::ChangeListener {
 public:
     explicit Timeline(DesktopController&);
     ~Timeline() override;
@@ -45,6 +45,13 @@ public:
     void zoomBy(double factor);
     std::function<void()> onTrackHeightsChanged, onZoomChanged;
     void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;
+    bool isInterestedInDragSource(const SourceDetails&) override;
+    void itemDragEnter(const SourceDetails&) override;
+    void itemDragMove(const SourceDetails&) override;
+    void itemDragExit(const SourceDetails&) override;
+    void itemDropped(const SourceDetails&) override;
+    // Called with the file a browser drag placed into the project.
+    std::function<void(const juce::File&)> onSoundDropped;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     static constexpr int defaultTrackHeight = 84;
@@ -110,6 +117,7 @@ private:
     int rowTop(std::size_t index) const;
     int rowHeight(std::size_t index) const;
     std::map<project::Id, int> trackHeights_;
+    std::optional<juce::Point<int>> dropPoint_;
     std::vector<int> rowHeights_;
     int lastMinimumWidth_ = 0, lastMinimumHeight_ = 0;
     [[nodiscard]] std::optional<std::size_t> trackRowAt(int y, std::size_t trackCount) const;

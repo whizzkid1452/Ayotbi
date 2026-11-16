@@ -12,10 +12,13 @@ namespace ayotbi::desktop {
 // The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
 // the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, public juce::MenuBarModel,
+    public juce::DragAndDropContainer,
     private juce::Timer {
 public:
     static constexpr int defaultWidth = 1460;
     static constexpr int defaultHeight = 760;
+    // Application Support folder for user preferences. Visual tests point this elsewhere to keep user settings intact.
+    static inline juce::String settingsFolder { "Ayotbi" };
 
     explicit Workspace(juce::File folder, bool demo = false);
     ~Workspace() override;

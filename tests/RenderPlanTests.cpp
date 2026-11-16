@@ -41,7 +41,17 @@ void run()
         value = settings; value.sampleRateHz = rate; value.bitDepth = depth; value.channels = channels;
         require(std::holds_alternative<RenderPlan>(planRender(model, value)), "Supported WAV format rejected");
     }
-    model.tempoMap.push_back({ "tempo2", { 960 }, 90 }); require(std::holds_alternative<ValidationIssues>(planRender(model, settings)), "Unsupported tempo render accepted");
+    model.tempoMap.push_back({ "tempo2", { 960 }, 90 });
+    require(std::holds_alternative<ValidationIssues>(planRender(model, settings)), "Unsupported tempo render accepted");
+
+    auto meter = original;
+    meter.timeSignatures.push_back({ "meter2", { 3840 }, 3, 4 });
+    require(std::holds_alternative<ValidationIssues>(planRender(meter, settings)), "Mid-song meter render accepted");
+    meter = original;
+    meter.timeSignatures.front().numerator = 7;
+    meter.timeSignatures.front().denominator = 8;
+    require(std::holds_alternative<ValidationIssues>(planRender(meter, settings)), "Unsupported meter render accepted");
+
     model = original; const std::string hash(64, 'a'); model.assets.emplace(hash, AudioAsset { 44100, 2, { 441000 } });
     model.audioClips.emplace("audio", AudioClip { "a", hash, { 1920 }, {}, { 441000 } });
     require(projectEndSeconds(model) == 11, "Audio source rate/tick position lost");

@@ -27,6 +27,8 @@ public:
     std::function<void(std::unique_ptr<juce::Component>, juce::String title)> onOpenPanel;
     std::function<void(const project::MusicObject&)> onReveal;
     std::function<void(const project::MusicObject&)> onCompare;
+    // Shows the controller's current comparison (for example two commits) in the compare editor.
+    std::function<void()> onShowComparison;
     std::function<void()> onBranchPicker, onSync, onPush, onPull, onFetch, onPublish, onShowOutput, onCommandPalette;
     std::function<void(const std::string& commit, const juce::String& label)> onBranchFrom;
 
@@ -35,6 +37,7 @@ private:
     class Section;
     class ChangeList;
     class Graph;
+    class MergeList;
     enum class Primary { initialise, commit, sync, publish };
 
     void timerCallback() override;
@@ -62,7 +65,8 @@ private:
     IconButton graphCurrent_ { Icon::target, juce::String::fromUTF8("현재 커밋으로 이동") };
     std::unique_ptr<MessageEditor> message_;
     juce::TextButton primary_, dropdown_;
-    std::unique_ptr<Section> changesHeader_, graphHeader_;
+    std::unique_ptr<Section> changesHeader_, graphHeader_, mergeHeader_;
+    std::unique_ptr<MergeList> merge_;
     std::unique_ptr<ChangeList> changes_;
     std::unique_ptr<Graph> graph_;
     Primary primaryAction_ = Primary::commit;
@@ -71,6 +75,7 @@ private:
     bool committing_ = false, pushAfterCommit_ = false, syncAfterCommit_ = false;
     std::unique_ptr<juce::AlertWindow> authorDialog_;
     juce::String localStatus_, localStatusBase_;
+    int shownConflicts_ = 0;
     void showLocalStatus(const juce::String&);
 };
 

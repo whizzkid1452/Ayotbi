@@ -2,6 +2,7 @@
 
 #include "AyotbiLook.h"
 #include "BrowserPanel.h"
+#include "CompareEditor.h"
 #include "ControlBar.h"
 #include "ShellParts.h"
 #include "Timeline.h"
@@ -36,6 +37,7 @@ public:
     // Opens the branch picker the status bar branch item shows.
     void showBranchPicker() { requestBranchPicker(); }
     void showCommandPalette() { openCommandPalette(); }
+    void showComparison() { openCompare(std::nullopt, true); }
     [[nodiscard]] Timeline& timeline() { return timeline_; }
     [[nodiscard]] SidebarView sidebarView() const { return sidebarView_; }
     juce::StringArray getMenuBarNames() override;
@@ -51,6 +53,9 @@ private:
     void refreshSourceControlStatus();
     void showStatus(const juce::String&);
     void revealObject(const project::MusicObject&);
+    void openCompare(std::optional<project::MusicObject>, bool startComparison);
+    void showEditor(bool compare);
+    void closeCompare();
     void requestBranchPicker();
     void openBranchPicker();
     void askBranchName(std::optional<std::string> commit, juce::String origin);
@@ -88,6 +93,10 @@ private:
     std::string remoteCountsKey_;
     int branchPickerStage_ = 0;
     juce::Viewport viewport_, toolViewport_;
+    std::unique_ptr<CompareEditor> compare_;
+    bool showingCompare_ = false;
+    juce::TextButton arrangementTab_ { juce::String::fromUTF8("편곡") }, compareTab_;
+    IconButton closeCompare_ { Icon::close, juce::String::fromUTF8("비교 닫기") };
     std::unique_ptr<juce::Component> tool_;
     juce::TextButton* activeTab_ = nullptr;
     juce::Label detailTitle_;

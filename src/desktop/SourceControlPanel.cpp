@@ -518,10 +518,11 @@ private:
         if (commit.parents.empty()) return;
 
         const auto compareParent = [safe = juce::Component::SafePointer(&owner_), head = commit.commit](const std::string& parent) {
-            if (!safe || !safe->onOpenPanel || safe->controller_.busy()) return;
+            if (!safe || safe->controller_.busy()) return;
 
             safe->controller_.compareVersions(parent, head);
-            safe->onOpenPanel(createVersionReviewPanel(safe->controller_, {}), tr("커밋 비교"));
+            if (safe->onShowComparison) safe->onShowComparison();
+            else if (safe->onOpenPanel) safe->onOpenPanel(createVersionReviewPanel(safe->controller_, {}), tr("커밋 비교"));
         };
 
         if (commit.parents.size() == 1) {
@@ -547,11 +548,68 @@ private:
     std::string head_;
 };
 
+// Conflicts of a merge in progress, shown like VS Code's "Merge Changes" section.
+class SourceControlPanel::MergeList final : public juce::Component, private juce::ListBoxModel {
+public:
+    explicit MergeList(SourceControlPanel& owner) : owner_(owner)
+    {
+        list_.setModel(this);
+        list_.setRowHeight(rowHeight);
+        list_.setColour(juce::ListBox::backgroundColourId, sidebar);
+        list_.setTitle(tr("병합 변경 사항"));
+        addAndMakeVisible(list_);
+    }
+
+    ~MergeList() override { list_.setModel(nullptr); }
+    void resized() override { list_.setBounds(getLocalBounds()); }
+    void update() { list_.updateContent(); list_.repaint(); }
+    [[nodiscard]] int count() const
+    {
+        const auto& preview = owner_.controller_.mergePreview();
+        return preview ? static_cast<int>(preview->result.conflicts.size()) : 0;
+    }
+
+private:
+    int getNumRows() override { return count(); }
+
+    void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override
+    {
+        const auto& conflicts = owner_.controller_.mergePreview()->result.conflicts;
+        if (row < 0 || row >= static_cast<int>(conflicts.size())) return;
+        const auto& conflict = conflicts[static_cast<std::size_t>(row)];
+        if (selected) g.fillAll(selectionFill);
+        auto area = juce::Rectangle<int>(width, height).withTrimmedLeft(20).withTrimmedRight(20);
+        g.setColour(gitConflict);
+        g.setFont(strongFont(bodySize));
+        g.drawText("!", area.removeFromRight(18), juce::Justification::centred);
+        g.setFont(bodyFont());
+        const auto label = conflict.path.empty() ? tr("문서 전체") : juce::String::fromUTF8(conflict.path.c_str());
+        g.drawText(label, area, juce::Justification::centredLeft, true);
+    }
+
+    juce::String getTooltipForRow(int row) override
+    {
+        const auto& conflicts = owner_.controller_.mergePreview()->result.conflicts;
+        if (row < 0 || row >= static_cast<int>(conflicts.size())) return {};
+        return juce::String::fromUTF8(conflicts[static_cast<std::size_t>(row)].reason.c_str()) + tr(" · 클릭해 해결할 쪽을 고릅니다.");
+    }
+
+    void listBoxItemClicked(int, const juce::MouseEvent&) override
+    {
+        if (owner_.onOpenPanel)
+            owner_.onOpenPanel(createVersionReviewPanel(owner_.controller_, owner_.controller_.versionAuthor().value_or(version::Author {})), tr("병합"));
+    }
+
+    SourceControlPanel& owner_;
+    juce::ListBox list_;
+};
+
 SourceControlPanel::SourceControlPanel(DesktopController& controller)
     : controller_(controller), message_(std::make_unique<MessageEditor>()),
       changesHeader_(std::make_unique<Section>(juce::String::fromUTF8("변경 사항"))),
       graphHeader_(std::make_unique<Section>(juce::String::fromUTF8("그래프"))),
-      changes_(std::make_unique<ChangeList>(*this)), graph_(std::make_unique<Graph>(*this))
+      mergeHeader_(std::make_unique<Section>(juce::String::fromUTF8("병합 변경 사항"))),
+      merge_(std::make_unique<MergeList>(*this)), changes_(std::make_unique<ChangeList>(*this)), graph_(std::make_unique<Graph>(*this))
 {
     setTitle(tr("소스 제어"));
     title_.setText(tr("소스 제어"), juce::dontSendNotification);
@@ -566,6 +624,9 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller)
              &dropdown_, changesHeader_.get(), graphHeader_.get(), changes_.get(), graph_.get(), &status_ })
         addAndMakeVisible(component);
     addChildComponent(notice_);
+    addChildComponent(*mergeHeader_);
+    addChildComponent(*merge_);
+    mergeHeader_->onToggle = [this] { resized(); };
 
     primary_.setColour(juce::TextButton::buttonColourId, accent);
     primary_.setColour(juce::TextButton::textColourOffId, accentText);
@@ -663,6 +724,14 @@ void SourceControlPanel::resized()
     area.removeFromTop(8);
 
     status_.setBounds(area.removeFromBottom(status_.getText().isEmpty() ? 0 : 40).reduced(4, 2));
+    const bool merging = merge_->count() > 0;
+    mergeHeader_->setVisible(merging);
+    merge_->setVisible(merging && mergeHeader_->expanded());
+    if (merging) {
+        mergeHeader_->setBounds(area.removeFromTop(22));
+        if (mergeHeader_->expanded()) merge_->setBounds(area.removeFromTop(juce::jmin(merge_->count(), 6) * rowHeight));
+        area.removeFromTop(4);
+    }
     changesHeader_->setBounds(area.removeFromTop(22));
     if (changesHeader_->expanded()) {
         const auto wanted = juce::jmax(rowHeight, changes_->contentHeight());
@@ -753,6 +822,13 @@ void SourceControlPanel::refreshState()
 
     changesHeader_->setCount(static_cast<int>(rows_.size()));
     refreshRows();
+    const auto conflicts = merge_->count();
+    if (conflicts != shownConflicts_) {
+        shownConflicts_ = conflicts;
+        mergeHeader_->setCount(conflicts);
+        merge_->update();
+        resized();
+    }
     if (isShowing()) graph_->update();
 }
 
@@ -928,7 +1004,8 @@ void SourceControlPanel::showMoreMenu()
     juce::PopupMenu changes;
     changes.addItem(tr("전체 변경 비교"), available && hasHead, false, [this] {
         controller_.compareWorkingVersion();
-        if (onOpenPanel) onOpenPanel(createVersionReviewPanel(controller_, {}), tr("변경 비교"));
+        if (onShowComparison) onShowComparison();
+        else if (onOpenPanel) onOpenPanel(createVersionReviewPanel(controller_, {}), tr("변경 비교"));
     });
     menu.addSubMenu(tr("변경 사항"), changes, hasHead);
     menu.addSeparator();

@@ -54,6 +54,7 @@ struct HistoryEntry {
 struct GraphEntry {
     std::string commit, subject, author, references;
     std::vector<std::string> parents;
+    std::string email, timestamp, body;
     bool operator==(const GraphEntry&) const = default;
 };
 struct GraphReference {

@@ -99,6 +99,9 @@ void run()
     const auto firstPage = success(repository.graphHistory(1));
     require(firstPage.hasMore && firstPage.entries.size() == 1 && firstPage.entries.front().commit == second.commit,
         "First graph page did not start at the latest commit");
+    require(firstPage.entries.front().email == request.author.email && !firstPage.entries.front().timestamp.empty()
+        && firstPage.entries.front().subject + (firstPage.entries.front().body.empty() ? "" : "\n\n" + firstPage.entries.front().body) == request.message,
+        "Graph entry lost the author email, time or message body");
     const auto olderPage = success(repository.graphHistory(1, 1, {}, firstPage.references));
     require(!olderPage.hasMore && olderPage.entries.size() == 1 && olderPage.entries.front().commit == first.commit,
         "Second graph page duplicated or skipped history");

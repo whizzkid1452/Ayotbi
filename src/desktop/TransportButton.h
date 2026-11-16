@@ -15,7 +15,6 @@ public:
         using namespace workspaceColours;
 
         const bool active = getToggleState();
-        const auto recordColour = juce::Colour(0xffe66f75);
         const auto fill = active ? (icon_ == Icon::record ? recordColour : accent) : raised;
         const auto area = getLocalBounds().toFloat().reduced(1);
         g.setColour(fill.brighter(down ? 0.18f : highlighted ? 0.07f : 0.0f));

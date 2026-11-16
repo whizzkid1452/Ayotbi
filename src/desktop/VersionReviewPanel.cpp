@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -93,7 +94,7 @@ public:
         setSize(920, 690);
         for (auto* label : { &title_, &intro_, &branch_, &status_ }) {
             addAndMakeVisible(label);
-            label->setColour(juce::Label::textColourId, juce::Colour(0xffdce4ec));
+            label->setColour(juce::Label::textColourId, workspaceColours::text);
         }
         title_.setText(tr("커밋 비교와 음악 병합"), juce::dontSendNotification);
         intro_.setText(tr("두 저장 버전을 비교하거나 현재 브랜치와 상대 브랜치를 병합합니다.\n결과는 새 브랜치에 기록합니다. 원래 브랜치와 미커밋 편집은 유지됩니다."), juce::dontSendNotification);
@@ -147,7 +148,7 @@ public:
         timerCallback();
     }
 
-    void paint(juce::Graphics& graphics) override { graphics.fillAll(juce::Colour(0xff1c232c)); }
+    void paint(juce::Graphics& graphics) override { graphics.fillAll(workspaceColours::surface); }
 
     void resized() override
     {
@@ -170,7 +171,7 @@ private:
     {
         addAndMakeVisible(editor);
         editor.setTitle(tr(label));
-        editor.setTextToShowWhenEmpty(tr(label), juce::Colours::grey);
+        editor.setTextToShowWhenEmpty(tr(label), workspaceColours::disabled);
         editor.setInputRestrictions(maxLength);
     }
 
@@ -253,7 +254,7 @@ private:
 class VersionReviewWindow final : public juce::DialogWindow {
 public:
     VersionReviewWindow(DesktopController& controller, version::Author author)
-        : DialogWindow(tr("커밋 비교·병합"), juce::Colour(0xff1c232c), true)
+        : DialogWindow(tr("커밋 비교·병합"), workspaceColours::surface, true)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new VersionReviewPanel(controller, std::move(author)), true);

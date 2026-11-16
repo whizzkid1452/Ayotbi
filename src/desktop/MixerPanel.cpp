@@ -3,6 +3,7 @@
 #include "AutomationPanel.h"
 #include "PluginLatencyPanel.h"
 #include <cmath>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -62,20 +63,20 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(track_.empty() ? 0xff29313a : 0xff1d2731));
-        g.setColour(juce::Colour(0xff344352)); g.drawRect(getLocalBounds());
+        g.setColour(workspaceColours::separator); g.drawRect(getLocalBounds());
         g.setColour(juce::Colour(track_.empty() ? 0xfff1c979 : 0xffdce7f3)); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         if (!heading_.isVisible()) g.drawFittedText(name_, 12, 10, 150, 36, juce::Justification::centred, 2);
         for (int channel = 0; channel < 2; ++channel) {
             const int x = 126 + channel * 16;
             const juce::Rectangle<float> area { static_cast<float>(x), 100, 10, 254 };
-            g.setColour(juce::Colour(0xff10171e)); g.fillRect(area);
+            g.setColour(workspaceColours::background); g.fillRect(area);
             const float amount = juce::jlimit(0.0f, 1.0f, (display_[static_cast<std::size_t>(channel)] + 60) / 66);
             g.setColour(juce::Colour(display_[static_cast<std::size_t>(channel)] >= 0 ? 0xffe45f69 : 0xff5dd6a2));
             g.fillRect(area.withTrimmedTop(area.getHeight() * (1 - amount)));
         }
         g.setColour(juce::Colour(overloaded_ ? 0xffed6675 : 0xff8295a8)); g.setFont(juce::FontOptions(11.0f));
         g.drawText(overloaded_ ? juce::String::fromUTF8("0 dBFS 도달") : "L / R", 108, 70, 58, 24, juce::Justification::centred);
-        g.setColour(juce::Colour(0xffa1b2c4));
+        g.setColour(workspaceColours::secondary);
         const float peak = std::max(display_[0], display_[1]);
         g.drawText(peak <= -99 ? juce::String::fromUTF8("무음") : juce::String(peak, 1) + " dBFS", 104, 364, 66, 24, juce::Justification::centred);
         if (!track_.empty()) g.drawText(juce::String::fromUTF8("팬  L / R"), 12, 402, 150, 20, juce::Justification::centred);
@@ -137,15 +138,15 @@ public:
         undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); };
         redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
         play_.onClick = [this] { controller_.playPause(); }; reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
-        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffa9b8c9));
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         refreshChannels(); timerCallback(); startTimerHz(30);
     }
     ~MixerPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff141b23)); g.setColour(juce::Colour(0xffe2eaf3)); g.setFont(juce::FontOptions(22.0f));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(juce::String::fromUTF8("믹서"), 24, 12, 220, 36, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xff98a9ba)); g.setFont(juce::FontOptions(12.0f));
+        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
         g.drawText(juce::String::fromUTF8("M: 음소거 · S: 솔로 · 슬라이더 두 번 클릭: 0으로 복원 · 드래그 한 번은 Undo 한 번"), 24, 56, 750, 24, juce::Justification::centredLeft);
     }
     void resized() override

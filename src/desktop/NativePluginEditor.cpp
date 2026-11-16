@@ -1,5 +1,6 @@
 #include "NativePluginEditor.h"
 #include "DesktopController.h"
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -9,7 +10,7 @@ class NativePluginEditor final : public juce::DocumentWindow, private juce::Audi
 public:
     NativePluginEditor(DesktopController& controller, te::Plugin::WindowState& state,
         juce::AudioPluginInstance& instance, std::unique_ptr<te::Plugin::EditorComponent> editor)
-        : DocumentWindow(state.plugin.getName(), juce::Colour(0xff17212b), closeButton, true),
+        : DocumentWindow(state.plugin.getName(), workspaceColours::surface, closeButton, true),
           controller_(controller), state_(state), instance_(instance),
           pluginId_(state.plugin.state.getProperty("ayotbiId").toString().toStdString())
     {

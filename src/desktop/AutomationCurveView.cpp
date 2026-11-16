@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -94,26 +95,26 @@ void AutomationCurveView::paint(juce::Graphics& g)
 {
     const bool followsTimeline = timelineScale_ > 0.0;
     const float startX = followsTimeline ? 0.0f : left;
-    if (!followsTimeline) g.fillAll(juce::Colour(0xff111820));
+    if (!followsTimeline) g.fillAll(workspaceColours::background);
     const auto [minimum, maximum] = range();
     g.setFont(juce::FontOptions(11.0f));
     for (int row = 0; row <= 4; ++row) {
         const float y = top + (getHeight() - top - bottom) * static_cast<float>(row) / 4;
-        g.setColour(juce::Colour(0xff2b3846));
+        g.setColour(workspaceColours::separator);
         g.drawHorizontalLine(static_cast<int>(y), startX, endX());
         if (!followsTimeline) {
-            g.setColour(juce::Colour(0xff9eb1c4));
+            g.setColour(workspaceColours::secondary);
             g.drawText(juce::String(maximum - (maximum - minimum) * row / 4, 2),
                 0, static_cast<int>(y) - 8, 54, 16, juce::Justification::centredRight);
         }
     }
     for (int column = 0; !followsTimeline && column <= 8; ++column) {
         const float x = left + (getWidth() - left - right) * static_cast<float>(column) / 8;
-        g.setColour(juce::Colour(0xff26313d)); g.drawVerticalLine(static_cast<int>(x), top, static_cast<float>(getHeight()) - bottom);
-        g.setColour(juce::Colour(0xff9eb1c4)); g.drawText(juce::String(static_cast<double>(duration() * column / 8 / source_.project->ticksPerQuarter + 1), 1), static_cast<int>(x) - 22, 3, 44, 18, juce::Justification::centred);
+        g.setColour(workspaceColours::separator); g.drawVerticalLine(static_cast<int>(x), top, static_cast<float>(getHeight()) - bottom);
+        g.setColour(workspaceColours::secondary); g.drawText(juce::String(static_cast<double>(duration() * column / 8 / source_.project->ticksPerQuarter + 1), 1), static_cast<int>(x) - 22, 3, 44, 18, juce::Justification::centred);
     }
     if (!lane() || lane()->points.empty()) {
-        g.setColour(juce::Colour(0xff9eb1c4));
+        g.setColour(workspaceColours::secondary);
         g.drawText(juce::String::fromUTF8("빈 곳을 두 번 클릭해 포인트를 추가하세요."), g.getClipBounds(), juce::Justification::centred);
         return;
     }
@@ -135,7 +136,7 @@ void AutomationCurveView::paint(juce::Graphics& g)
         }
     }
     curve.lineTo(endX(), position(ordered.back()).y);
-    g.setColour(juce::Colour(0xff58c7bd)); g.strokePath(curve, juce::PathStrokeType(2));
+    g.setColour(workspaceColours::noteFill); g.strokePath(curve, juce::PathStrokeType(2));
     for (const auto& [id, point] : points) { (void)point; g.setColour(juce::Colour(id == selected_ ? 0xfff1c979 : 0xff7ce0d4)); g.fillEllipse(pointBounds(id)); }
 }
 void AutomationCurveView::select(project::Id id) { selected_ = std::move(id); repaint(); if (onSelection) onSelection(); }

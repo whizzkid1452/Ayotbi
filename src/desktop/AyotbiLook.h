@@ -1,0 +1,32 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace ayotbi::desktop {
+
+// The single look for the desktop app. Components rely on it instead of setting colours one by one.
+class AyotbiLook : public juce::LookAndFeel_V4 {
+public:
+    AyotbiLook();
+
+    juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
+        bool highlighted, bool down) override;
+    void drawComboBox(juce::Graphics&, int width, int height, bool down, int buttonX, int buttonY, int buttonW, int buttonH,
+        juce::ComboBox&) override;
+    juce::Font getComboBoxFont(juce::ComboBox&) override;
+    juce::Font getPopupMenuFont() override;
+    juce::Font getLabelFont(juce::Label&) override;
+    juce::Font getMenuBarFont(juce::MenuBarComponent&, int itemIndex, const juce::String& itemText) override;
+    void drawMenuBarBackground(juce::Graphics&, int width, int height, bool isMouseOverBar, juce::MenuBarComponent&) override;
+    void drawPopupMenuBackground(juce::Graphics&, int width, int height) override;
+    int getDefaultScrollbarWidth() override { return 10; }
+    void drawScrollbar(juce::Graphics&, juce::ScrollBar&, int x, int y, int width, int height, bool vertical,
+        int thumbStart, int thumbSize, bool mouseOver, bool down) override;
+    void fillTextEditorBackground(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    void drawTextEditorOutline(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    void drawTooltip(juce::Graphics&, const juce::String& text, int width, int height) override;
+    juce::Rectangle<int> getTooltipBounds(const juce::String& text, juce::Point<int> screenPosition, juce::Rectangle<int> parentArea) override;
+};
+
+}

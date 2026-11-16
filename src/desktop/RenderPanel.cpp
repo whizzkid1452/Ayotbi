@@ -1,5 +1,6 @@
 #include "RenderPanel.h"
 #include <cmath>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -11,7 +12,7 @@ public:
     {
         setSize(820, 610);
         for (auto* label : { &title_, &rangeLabel_, &formatLabel_, &stemLabel_, &parentLabel_, &packageLabel_, &notice_, &status_ }) {
-            addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffdce4ec));
+            addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::text);
         }
         title_.setText(tr("저장한 프로젝트 → WAV · 트랙별 렌더 · 읽기 전용 청취"), juce::dontSendNotification);
         rangeLabel_.setText(tr("시작 / 끝 (초)"), juce::dontSendNotification);
@@ -51,7 +52,7 @@ public:
         chooseParent_.onClick = [this] { choose(false); }; choosePackage_.onClick = [this] { choose(true); };
         startTimerHz(5); timerCallback();
     }
-    void paint(juce::Graphics& graphics) override { graphics.fillAll(juce::Colour(0xff1c232c)); }
+    void paint(juce::Graphics& graphics) override { graphics.fillAll(workspaceColours::surface); }
     void resized() override
     {
         title_.setBounds(20, 14, 780, 36); rangeLabel_.setBounds(20, 62, 150, 28);

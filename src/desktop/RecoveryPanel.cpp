@@ -1,5 +1,6 @@
 #include "RecoveryPanel.h"
 #include <algorithm>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -17,7 +18,7 @@ public:
     {
         setSize(1000, 650); addAndMakeVisible(list_); list_.setModel(this); list_.setRowHeight(64);
         for (auto* button : { &save_, &refresh_, &restore_, &cache_, &projectSave_, &play_, &exportMidi_ }) addAndMakeVisible(button);
-        for (auto* label : { &status_, &detail_, &projectStatus_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffc8d7e6)); }
+        for (auto* label : { &status_, &detail_, &projectStatus_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); }
         detail_.setJustificationType(juce::Justification::topLeft);
         save_.onClick = [this] { controller_.saveRecovery(); };
         refresh_.onClick = [this] { controller_.refreshRecoveries(); };
@@ -37,9 +38,9 @@ public:
     ~RecoveryPanel() override { stopTimer(); list_.setModel(nullptr); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff17212b)); g.setColour(juce::Colour(0xffdeebf6)); g.setFont(juce::FontOptions(22.0f));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(text("자동 저장 · 복구"), 24, 14, 430, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(12.0f)); g.setColour(juce::Colour(0xff9fb6c9));
+        g.setFont(juce::FontOptions(12.0f)); g.setColour(workspaceColours::secondary);
         g.drawText(text("10초 주기 · 재생·입력 중에는 편집 초안 보존 · 정지 상태에서 플러그인 전체 상태 수집"), 24, 62, 952, 24, juce::Justification::centredLeft);
         g.drawText(text("복구는 기존 파일을 유지한 채 후보를 엽니다. 현재 편집을 먼저 저장하고 선택한 항목을 확인하세요."), 24, 94, 952, 24, juce::Justification::centredLeft);
         g.drawText(text("최근 16개와 마지막 전체 상태 보존 · 중단된 WAV는 입력·녹음 창에서 복구 · 원본 자산·녹음은 캐시 정리 대상 제외"), 24, 582, 952, 24, juce::Justification::centredLeft);
@@ -56,10 +57,10 @@ private:
     {
         const auto& records = controller_.recoveries().records; if (index < 0 || index >= static_cast<int>(records.size())) return;
         const auto& record = records[static_cast<std::size_t>(index)];
-        g.fillAll(juce::Colour(selected ? 0xff2c5364 : 0xff222e3a)); g.setColour(juce::Colour(0xffd9e6f0)); g.setFont(juce::FontOptions(14.0f));
+        g.fillAll((selected ? workspaceColours::selectionFill : workspaceColours::raised)); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
         const auto stamp = juce::Time(record.createdMs).formatted("%Y-%m-%d %H:%M:%S");
         g.drawText(stamp + text(" · ") + juce::String(record.source.project->name), 12, 4, width - 24, 26, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xffaac3d4)); g.setFont(juce::FontOptions(12.0f));
+        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
         g.drawText(kindLabel(record.kind) + text(" · 편집 ") + juce::String(record.source.revision) + (record.contentIssue ? text(" · 연결 파일 누락") : juce::String {}), 12, 32, width - 24, height - 34, juce::Justification::centredLeft);
     }
     void selectedRowsChanged(int row) override

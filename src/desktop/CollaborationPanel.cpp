@@ -1,6 +1,7 @@
 #include "CollaborationPanel.h"
 
 #include "../collaboration/NativeAccount.h"
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -45,7 +46,7 @@ public:
             addAndMakeVisible(button);
 
         origin_.setTitle(tr("협업 서버 주소"));
-        origin_.setTextToShowWhenEmpty("https://collaboration.example", juce::Colours::grey);
+        origin_.setTextToShowWhenEmpty("https://collaboration.example", workspaceColours::disabled);
         origin_.setInputRestrictions(253);
         origin_.setText(juce::SystemStats::getEnvironmentVariable("AYOTBI_COLLABORATION_ORIGIN", {}), false);
         invite_.setTitle(tr("초대 코드"));
@@ -86,7 +87,7 @@ public:
             cancelled_->store(true);
     }
 
-    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(0xff1c232c)); }
+    void paint(juce::Graphics& g) override { g.fillAll(workspaceColours::surface); }
 
     void resized() override
     {
@@ -196,7 +197,7 @@ private:
 
 class CollaborationWindow final : public juce::DialogWindow {
 public:
-    CollaborationWindow() : DialogWindow(tr("협업 계정"), juce::Colour(0xff1c232c), true)
+    CollaborationWindow() : DialogWindow(tr("협업 계정"), workspaceColours::surface, true)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new CollaborationPanel(), true);

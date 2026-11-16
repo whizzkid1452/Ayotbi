@@ -4,6 +4,7 @@
 #include "storage/FileIO.h"
 
 #include <nlohmann/json.hpp>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -97,7 +98,7 @@ public:
             &open_, &more_, &status_, &title_, &create_ }) addAndMakeVisible(*component);
 
         repo_.setTitle(tr("GitHub 저장소"));
-        repo_.setTextToShowWhenEmpty("owner/repository", juce::Colours::grey);
+        repo_.setTextToShowWhenEmpty("owner/repository", workspaceColours::disabled);
         if (const auto& link = controller_.remoteLink(); link && !link->githubRepository.empty())
             repo_.setText(juce::String(link->githubRepository), false);
 
@@ -123,7 +124,7 @@ public:
         details_.setReadOnly(true);
         details_.setMultiLine(true);
         title_.setTitle(tr("Draft PR 제목"));
-        title_.setTextToShowWhenEmpty(tr("Draft PR 제목"), juce::Colours::grey);
+        title_.setTextToShowWhenEmpty(tr("Draft PR 제목"), workspaceColours::disabled);
         title_.setInputRestrictions(200);
         create_.onClick = [this] { createDraft(); };
         open_.setEnabled(false);

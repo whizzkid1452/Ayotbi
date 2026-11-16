@@ -1,4 +1,5 @@
 #include "Timeline.h"
+#include "AyotbiLook.h"
 #include "WorkspaceColours.h"
 
 #include <algorithm>
@@ -10,8 +11,7 @@ namespace {
 
 using namespace workspaceColours;
 
-const juce::Colour grid { 0xff30363a };
-const juce::Colour colours[] { juce::Colour(0xff74d6c1), juce::Colour(0xffb9a1f1), juce::Colour(0xffefb573), juce::Colour(0xff8fb6ee) };
+const juce::Colour grid = separator;
 
 void paintClipSurface(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour, bool selected)
 {
@@ -52,7 +52,7 @@ public:
         solo_.onClick = [this] { editSwitch(&project::Track::solo); };
         arm_.onClick = [this] { if (owner_.onTrackInput) owner_.onTrackInput(id_, false); };
         monitor_.onClick = [this] { if (owner_.onTrackInput) owner_.onTrackInput(id_, true); };
-        arm_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffd75d60));
+        arm_.setColour(juce::TextButton::buttonOnColourId, workspaceColours::recordColour);
         arm_.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
         configureSlider(gain_, juce::Slider::LinearHorizontal, -60, 6);
         configureSlider(pan_, juce::Slider::RotaryHorizontalVerticalDrag, -1, 1);
@@ -124,7 +124,7 @@ public:
     }
 
 private:
-    class HeaderLook final : public juce::LookAndFeel_V4 {
+    class HeaderLook final : public AyotbiLook {
     public:
         void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override
         {
@@ -607,7 +607,7 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     if (right <= left) return;
 
     const bool punch = controller_.punchRange().has_value();
-    const auto colour = punch ? juce::Colour(0xfff59568) : accent;
+    const auto colour = punch ? workspaceColours::punchColour : accent;
     const bool active = punch || loop->enabled;
     g.setColour(colour.withAlpha(active ? 0.055f : 0.02f));
     g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
@@ -716,7 +716,7 @@ void Timeline::paint(juce::Graphics& g)
         const int x = headerWidth + static_cast<int>(seconds * pixelsPerSecond_);
         if (x < visible.getX() - 140 || x > visible.getRight()) continue;
 
-        g.setColour(juce::Colour(0xffd9a1fb));
+        g.setColour(workspaceColours::markerColour);
         g.fillRect(x, 39, 2, 14);
         g.drawText(juce::String(marker.name), x + 5, 36, 135, 20, juce::Justification::centredLeft, true);
     }
@@ -726,7 +726,7 @@ void Timeline::paint(juce::Graphics& g)
         if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;
         const auto& trackId = project.trackOrder[index];
         const auto& track = project.tracks.at(trackId);
-        const auto colour = colours[index % std::size(colours)];
+        const auto colour = trackColour(index);
         g.setColour(selectedTrack_ == trackId ? colour.interpolatedWith(surface, 0.63f) : surface);
         g.fillRect(0, y, headerWidth, trackHeight);
         g.setColour(grid); g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));
@@ -801,7 +801,7 @@ void Timeline::paint(juce::Graphics& g)
     }
     if (automationTrack_) {
         const auto y = rowTop(*automationTrack_) + trackHeight;
-        g.setColour(juce::Colour(0xff9baabd));
+        g.setColour(workspaceColours::secondary);
         g.setFont(juce::FontOptions(12.0f));
         g.drawText(juce::String::fromUTF8("자동화 레인"), 25, y, headerWidth - 35, automationHeight, juce::Justification::centredLeft);
         g.setColour(grid);
@@ -811,7 +811,7 @@ void Timeline::paint(juce::Graphics& g)
         auto area = getLocalBounds().withTrimmedLeft(headerWidth).withTrimmedTop(rulerHeight).reduced(40);
         g.setColour(text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(juce::String::fromUTF8("첫 오디오 트랙을 만들어보세요"), area.removeFromTop(60), juce::Justification::centred);
-        g.setColour(juce::Colour(0xff8797a9)); g.setFont(juce::FontOptions(14.0f));
+        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(14.0f));
         g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
     }
     const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * pixelsPerSecond_);

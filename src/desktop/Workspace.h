@@ -22,6 +22,7 @@ public:
     void filesDropped(const juce::StringArray&, int, int) override;
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
     void save() { controller_.save(); }
+    [[nodiscard]] DesktopController& controller() { return controller_; }
     juce::StringArray getMenuBarNames() override;
     juce::PopupMenu getMenuForIndex(int, const juce::String&) override;
     void menuItemSelected(int, int) override {}
@@ -59,7 +60,6 @@ private:
     void applyFades();
     void applyClipGain();
     void applyCrossfade();
-    juce::LookAndFeel_V4 appearance_;
     juce::MenuBarComponent menuBar_ { this };
     DesktopController controller_;
     Timeline timeline_;

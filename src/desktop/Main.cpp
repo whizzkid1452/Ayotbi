@@ -1,6 +1,8 @@
 #include <ayotbi/BuildInfo.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Workspace.h"
+#include "AyotbiLook.h"
+#include "WorkspaceColours.h"
 #if AYOTBI_DESKTOP_TESTING
 #include "DesktopWorkflow.h"
 #include "RecordingWorkflow.h"
@@ -15,6 +17,7 @@
 #include "VersionWorkflow.h"
 #include "BranchWorkflow.h"
 #include "VersionMergeWorkflow.h"
+#include "UiSnapshot.h"
 #include <iostream>
 #endif
 
@@ -23,7 +26,7 @@ namespace ayotbi {
 class MainWindow final : public juce::DocumentWindow {
 public:
     MainWindow(juce::File folder, bool demo)
-        : DocumentWindow("Ayotbi", juce::Colour(0xff14171c), allButtons)
+        : DocumentWindow("Ayotbi", desktop::workspaceColours::background, allButtons)
     {
         setUsingNativeTitleBar(true);
         workspace_ = new desktop::Workspace(std::move(folder), demo);
@@ -61,7 +64,7 @@ public:
     bool moreThanOneInstanceAllowed() override
     {
         const auto args = getCommandLineParameters().trim();
-        return args.startsWith("--smoke-test") || args.contains("-workflow-test");
+        return args.startsWith("--smoke-test") || args.startsWith("--ui-snapshot") || args.contains("-workflow-test");
     }
 
     void anotherInstanceStarted(const juce::String&) override
@@ -71,7 +74,15 @@ public:
 
     void initialise(const juce::String& commandLine) override
     {
+        juce::LookAndFeel::setDefaultLookAndFeel(&look_);
 #if AYOTBI_DESKTOP_TESTING
+        if (commandLine.startsWith("--ui-snapshot ")) {
+            const auto arguments = juce::StringArray::fromTokens(commandLine, true);
+            if (arguments.size() != 2) { setApplicationReturnValue(2); quit(); return; }
+            workflow_ = desktop::testing::startUiSnapshot(juce::File(arguments[1].unquoted()), [this](bool passed, juce::String report) {
+                std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            }); return;
+        }
         if (commandLine.trim() == "--version-merge-workflow-test") {
             workflow_ = desktop::testing::startVersionMergeWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
@@ -186,10 +197,12 @@ public:
         workflow_.reset();
 #endif
         mainWindow.reset();
+        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     }
     void systemRequestedQuit() override { if (mainWindow) mainWindow->closeButtonPressed(); else quit(); }
 
 private:
+    desktop::AyotbiLook look_;
     std::unique_ptr<MainWindow> mainWindow;
 #if AYOTBI_DESKTOP_TESTING
     std::unique_ptr<juce::Timer> workflow_;

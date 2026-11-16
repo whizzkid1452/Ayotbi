@@ -6,6 +6,7 @@
 #include "ReviewListPanel.h"
 #include "VersionPanel.h"
 #include "VersionReviewPanel.h"
+#include "WorkspaceColours.h"
 
 #include <array>
 
@@ -14,9 +15,6 @@ namespace {
 
 juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
-const std::array colours { juce::Colour(0xff62a8ff), juce::Colour(0xff54cca2), juce::Colour(0xffc099ff),
-    juce::Colour(0xffffc669), juce::Colour(0xffed8c97), juce::Colour(0xff55d6e8) };
-constexpr auto sidebarBackground = 0xff181818;
 constexpr int maxVisibleLanes = 8;
 
 juce::String refLabel(const std::string& refs)
@@ -53,7 +51,7 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
     changeRow_.setJustificationType(juce::Justification::centredLeft);
     changeRow_.setMinimumHorizontalScale(0.9f);
     status_.setFont(juce::Font(juce::FontOptions(12.0f)));
-    status_.setColour(juce::Label::textColourId, juce::Colour(0xffa3a3a3));
+    status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
     addAndMakeVisible(compareChanges_);
     addAndMakeVisible(github_);
     addAndMakeVisible(graphReference_);
@@ -68,19 +66,20 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller) : controll
             controller_.selectVersionGraphReference({});
     };
     graphSearch_.setTitle(tr("불러온 커밋 검색"));
-    graphSearch_.setTextToShowWhenEmpty(tr("메시지·작성자·SHA 검색"), juce::Colour(0xffa3a3a3));
+    graphSearch_.setTextToShowWhenEmpty(tr("메시지·작성자·SHA 검색"), workspaceColours::secondary);
     graphSearch_.onTextChange = [this] { searchGraph(false); };
     graphSearch_.onReturnKey = [this] { searchGraph(true); };
     moreCommits_.onClick = [this] { controller_.loadMoreVersions(); };
     graph_.setRowHeight(31);
-    graph_.setColour(juce::ListBox::backgroundColourId, juce::Colour(sidebarBackground));
+    graph_.setColour(juce::ListBox::backgroundColourId, workspaceColours::sidebar);
     graph_.setTitle(tr("Git 커밋 그래프"));
     for (auto* component : std::array<juce::Component*, 12>{ &rail_, &refresh_, &branch_, &commit_, &sync_, &review_,
         &changes_, &graphHeader_, &title_, &changeRow_, &status_, &graph_ })
         addAndMakeVisible(component);
     for (auto* button : { &refresh_, &branch_, &sync_, &review_, &changes_, &graphHeader_ })
-        button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff252526));
-    commit_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff0078d4));
+        button->setColour(juce::TextButton::buttonColourId, workspaceColours::raised);
+    commit_.setColour(juce::TextButton::buttonColourId, workspaceColours::accent);
+    commit_.setColour(juce::TextButton::textColourOffId, workspaceColours::accentText);
 
     refresh_.onClick = [this] { controller_.refreshVersions(); };
     branch_.onClick = [this] { if (onOpenPanel) onOpenPanel(createBranchPanel(controller_)); };
@@ -130,19 +129,19 @@ void SourceControlPanel::setExpanded(bool expanded)
 
 void SourceControlPanel::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(sidebarBackground));
-    g.setColour(juce::Colour(0xff1f1f1f));
+    g.fillAll(workspaceColours::sidebar);
+    g.setColour(workspaceColours::background);
     g.fillRect(0, 0, 44, getHeight());
-    g.setColour(juce::Colour(0xff303030));
+    g.setColour(workspaceColours::separator);
     g.fillRect(43, 0, 1, getHeight());
     g.fillRect(getWidth() - 1, 0, 1, getHeight());
 
     if (expanded_) {
-        g.setColour(juce::Colour(0xff0078d4));
+        g.setColour(workspaceColours::accent);
         g.fillRect(0, 12, 2, 38);
     }
 
-    g.setColour(juce::Colour(expanded_ ? 0xffededed : 0xffa5a5a5));
+    g.setColour((expanded_ ? workspaceColours::text : workspaceColours::secondary));
     juce::Path lines;
     lines.startNewSubPath(16.0f, 23.0f);
     lines.lineTo(16.0f, 36.0f);
@@ -221,7 +220,7 @@ void SourceControlPanel::timerCallback()
     if (initialised) summary += unrecorded ? tr("\n저장본에 미기록 변경 있음") : tr("\n저장본과 HEAD 일치");
     changeRow_.setText(summary, juce::dontSendNotification);
     compareChanges_.setEnabled(ready && initialised && repository->head.has_value());
-    changeRow_.setColour(juce::Label::textColourId, juce::Colour(changed ? 0xffe2be78 : 0xffaaaaaa));
+    changeRow_.setColour(juce::Label::textColourId, (changed ? workspaceColours::warningColour : workspaceColours::secondary));
     status_.setText(controller_.versionStatus(), juce::dontSendNotification);
 
     const auto& page = controller_.versionGraph();
@@ -338,11 +337,11 @@ void SourceControlPanel::paintListBoxItem(int index, juce::Graphics& g, int widt
     if (index < 0 || index >= getNumRows()) return;
     const auto& row = rows_[static_cast<std::size_t>(index)];
     const auto& commit = commits_[static_cast<std::size_t>(index)];
-    if (selected) g.fillAll(juce::Colour(0xff273544));
+    if (selected) g.fillAll(workspaceColours::selectionFill);
 
     const auto x = [](int lane) { return 10.0f + 12.0f * static_cast<float>(std::min(lane, maxVisibleLanes - 1)); };
     const auto y = static_cast<float>(height) / 2.0f;
-    const auto colour = [](int indexValue) { return colours[static_cast<std::size_t>(indexValue) % colours.size()]; };
+    const auto colour = [](int indexValue) { return workspaceColours::trackColour(static_cast<std::size_t>(indexValue)); };
     const auto draw = [&](const GraphLink& link, float start, float end) {
         juce::Path line;
         line.startNewSubPath(x(link.begin), start);
@@ -359,14 +358,14 @@ void SourceControlPanel::paintListBoxItem(int index, juce::Graphics& g, int widt
     const int textX = 18 + 12 * std::min(row.width, maxVisibleLanes);
     const auto ref = refLabel(commit.references);
     const int labelWidth = ref.isEmpty() ? 0 : std::min(89, std::max(0, width - textX - 86));
-    g.setColour(juce::Colour(0xffe5e5e5));
+    g.setColour(workspaceColours::text);
     g.setFont(juce::FontOptions(12.5f));
     g.drawText(juce::String(commit.subject), textX, 1, std::max(0, width - textX - labelWidth - 4), height - 2,
         juce::Justification::centredLeft, true);
     if (labelWidth > 0) {
-        g.setColour(juce::Colour(0xff253950));
+        g.setColour(workspaceColours::raised);
         g.fillRoundedRectangle(static_cast<float>(width - labelWidth), y - 8.0f, static_cast<float>(labelWidth - 3), 16.0f, 3.0f);
-        g.setColour(juce::Colour(0xffa5d2ff));
+        g.setColour(workspaceColours::infoColour);
         g.setFont(juce::FontOptions(10.5f));
         g.drawText(ref, width - labelWidth + 4, 0, labelWidth - 10, height, juce::Justification::centredLeft, true);
     }

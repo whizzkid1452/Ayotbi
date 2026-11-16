@@ -1,12 +1,16 @@
 #include "SongWorkflow.h"
 
 #include "desktop/DesktopController.h"
+#include "project/TimeGrid.h"
 #include "render/RenderJob.h"
 
+#include <array>
 #include <cmath>
 
 namespace ayotbi::desktop::testing {
 namespace {
+
+constexpr std::array meters { std::pair { 4, 4 }, std::pair { 3, 4 }, std::pair { 6, 8 } };
 
 void require(bool valid, const std::string& message)
 {
@@ -146,6 +150,19 @@ private:
         require(std::abs(settings_.endSeconds - 1.75) < 0.000001, "Song arrangement length differs");
         controller_->exportWav(settings_, output_);
         require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
+        renderSong();
+    }
+
+    void renderSong()
+    {
+        const auto [numerator, denominator] = meters[meterIndex_];
+        const auto source = controller_->snapshot();
+        if (const auto& meter = source.project->timeSignatures.front();
+            meter.numerator != numerator || meter.denominator != denominator) {
+            auto planned = project::planMeterEdit(*source.project, numerator, denominator);
+            require(controller_->execute(std::get<project::Apply>(std::move(planned))), "Cannot set the song meter");
+        }
+
         controller_->saveAndExportWav(settings_, output_);
         phase_ = Phase::saveAndRender;
     }
@@ -157,6 +174,8 @@ private:
         const auto midi = readWav(folder.getChildFile("stem-" + juce::String(midiTrack_) + ".wav"), frames);
         require(audio.getRMSLevel(0, 5000, 12000) > 0.02f && midi.getRMSLevel(0, 5000, 12000) > 0.005f,
             "Song audio or VST3 MIDI stem is silent");
+        require(midi.getRMSLevel(0, 40000, 4000) < 0.001f && midi.getRMSLevel(0, 53000, 12000) > 0.005f,
+            "MIDI notes did not retain their positions at the current meter");
 
         double error = 0;
         for (int channel = 0; channel < mix.getNumChannels(); ++channel)
@@ -187,10 +206,15 @@ private:
                 require(!controller_->dirty() && controller_->storedDocumentHash().has_value(),
                     "Song save failed: " + controller_->status().toStdString());
                 saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                const auto [numerator, denominator] = meters[meterIndex_];
+                const auto& meter = saved_.project.timeSignatures.front();
+                const auto meterName = std::to_string(numerator) + "/" + std::to_string(denominator);
+                require(meter.numerator == numerator && meter.denominator == denominator, "Save lost the " + meterName + " meter");
                 require(saved_.project.plugins.size() == 1 && saved_.project.plugins.begin()->second.stateHash.has_value(),
                     "Save did not include the instrument state");
                 const auto folder = controller_->lastRenderFolder();
-                require(folder.isDirectory(), "Song render failed: " + controller_->renderStatus().toStdString());
+                require(folder.isDirectory() && folder != lastVerifiedFolder_,
+                    "Song render failed at " + meterName + ": " + controller_->renderStatus().toStdString());
                 const auto verified = render::verifyPackage(folder);
                 require(verified.sourceDocumentHash == saved_.documentHash && verified.source == saved_.project
                     && verified.plan.frames == 84000 && verified.plan.settings.stems == settings_.stems,
@@ -198,6 +222,13 @@ private:
                 verifyWavs(folder, static_cast<int>(verified.plan.frames));
                 const auto unchanged = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
                 require(unchanged.documentHash == saved_.documentHash, "Render modified the saved project");
+
+                lastVerifiedFolder_ = folder;
+                if (++meterIndex_ < meters.size()) {
+                    renderSong();
+                    break;
+                }
+
                 controller_->open(song_);
                 phase_ = Phase::finalReopen;
                 break;
@@ -206,7 +237,7 @@ private:
                 require(*controller_->snapshot().project == saved_.project && !controller_->dirty() && !controller_->canUndo(),
                     "Reopen lost the arrangement or retained stale Undo");
                 stopTimer();
-                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix, stems and reopen");
+                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4 and 6/8, reopen");
                 break;
             }
         } catch (const std::exception& error) {
@@ -222,6 +253,8 @@ private:
     project::Id audioTrack_, midiTrack_;
     storage::StoredProject saved_;
     project::RenderSettings settings_;
+    juce::File lastVerifiedFolder_;
+    std::size_t meterIndex_ = 0;
     Phase phase_ = Phase::audio;
     const double start_ = juce::Time::getMillisecondCounterHiRes();
 };

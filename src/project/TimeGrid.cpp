@@ -11,6 +11,20 @@ bool supportedMeter(int numerator, int denominator)
         || (denominator == 8 && numerator == 6);
 }
 
+std::optional<ValidationIssue> validatePlaybackTimeMap(const Project& project)
+{
+    if (project.tempoMap.size() != 1 || project.tempoMap.front().position.value != 0)
+        return ValidationIssue { "tempoMap", "unsupported_time_map", "재생과 WAV 내보내기에는 곡 시작의 고정 템포가 필요합니다." };
+    if (project.timeSignatures.size() != 1 || project.timeSignatures.front().position.value != 0)
+        return ValidationIssue { "timeSignatures", "unsupported_time_map", "재생과 WAV 내보내기에는 곡 시작의 고정 박자표가 필요합니다." };
+
+    const auto& meter = project.timeSignatures.front();
+    if (!supportedMeter(meter.numerator, meter.denominator) || !gridStep(project, GridDivision::bar))
+        return ValidationIssue { "timeSignatures", "unsupported_meter", "재생과 WAV 내보내기는 마디 길이가 정수 틱인 3/4, 4/4, 6/8을 지원합니다." };
+
+    return std::nullopt;
+}
+
 std::variant<Apply, ValidationIssues> planMeterEdit(const Project& project, int numerator, int denominator)
 {
     if (!supportedMeter(numerator, denominator) || project.timeSignatures.size() != 1

@@ -26,13 +26,10 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 {
     const auto& project = *snapshot.project;
     require(model::validateProject(project).empty(), "Invalid source model");
-    require(project.tempoMap.size() == 1 && project.tempoMap.front().position.value == 0
-        && project.timeSignatures.size() == 1 && project.timeSignatures.front().position.value == 0,
-        "Runtime requires a constant tempo and meter");
+    if (const auto issue = model::validatePlaybackTimeMap(project))
+        throw std::runtime_error(issue->message);
+
     const auto& meter = project.timeSignatures.front();
-    require(model::supportedMeter(meter.numerator, meter.denominator)
-        && model::gridStep(project, model::GridDivision::bar).has_value(),
-        "Runtime supports 3/4, 4/4 and 6/8 with a whole-tick bar");
     const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
     checkGain(project.masterGainDb);
     for (const auto& [id, track] : project.tracks) {

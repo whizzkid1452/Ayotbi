@@ -290,7 +290,43 @@ storage::StoreResult<RemoteVersion> pushRemote(const fs::path& folder, const Rem
         notifyStage(options, RemoteStage::git);
         (void) remoteCommand(tools, folder, layout, access, options,
             { "push", "--porcelain", "--no-verify", "ayotbi", commit + ":refs/heads/" + access.link.branch }, true);
-        return RemoteVersion { commit, {}, {} };
+        // Record what the server now has so ahead/behind counts are right without another fetch.
+        (void) remoteCommand(tools, folder, layout, access, options, { "update-ref", trackingReference(access.link), commit }, false);
+        return RemoteVersion { commit, {}, std::pair { 0, 0 } };
+    } catch (const std::exception& failure) { return detail::error(failure); }
+}
+
+std::string trackingReference(const RemoteLink& link)
+{
+    const auto remoteId = link.githubRepository.empty() ? link.projectId : hash(link.githubRepository);
+    return "refs/remotes/ayotbi/" + hash(link.origin) + "/" + remoteId + "/" + link.branch;
+}
+
+storage::StoreResult<std::optional<std::pair<int, int>>> trackingCounts(const fs::path& folder, const RemoteLink& link)
+{
+    try {
+        validateLink(link);
+        const auto tools = discoverTools();
+        const auto layout = stored(GitRepository(folder, tools).layout());
+        process::Command request;
+        request.workingDirectory = folder;
+        request.environment = environment(tools);
+        const auto git = [&](std::vector<std::string> arguments) {
+            request.arguments = { utf8(tools.git), "--no-pager", "--git-dir=" + utf8(layout.adminDirectory), "-C", utf8(folder) };
+            request.arguments.insert(request.arguments.end(), arguments.begin(), arguments.end());
+            return process::run(request);
+        };
+        const auto ref = trackingReference(link);
+        const auto remote = git({ "rev-parse", "--verify", "--quiet", ref + "^{commit}" });
+        if (!remote.succeeded()) return std::optional<std::pair<int, int>> {};
+        const auto head = git({ "rev-parse", "--verify", "--quiet", "HEAD^{commit}" });
+        if (!head.succeeded()) return std::optional<std::pair<int, int>> {};
+        const auto counts = git({ "rev-list", "--left-right", "--count", "HEAD..." + ref });
+        require(counts.succeeded(), "git_counts", "원격과 현재 브랜치의 커밋 차이를 계산하지 못했습니다.");
+        std::istringstream stream(counts.output);
+        int outgoing = 0, incoming = 0;
+        require(static_cast<bool>(stream >> outgoing >> incoming), "git_counts", "커밋 차이 응답이 유효하지 않습니다.");
+        return std::optional<std::pair<int, int>> { std::pair { incoming, outgoing } };
     } catch (const std::exception& failure) { return detail::error(failure); }
 }
 
@@ -301,8 +337,7 @@ storage::StoreResult<RemoteVersion> fetchRemote(const fs::path& folder, const Re
         const auto tools = discoverTools();
         checkBranch(tools, folder, access, options);
         const auto layout = stored(GitRepository(folder, tools).layout());
-        const auto remoteId = access.link.githubRepository.empty() ? access.link.projectId : hash(access.link.githubRepository);
-        const auto ref = "refs/remotes/ayotbi/" + hash(access.link.origin) + "/" + remoteId + "/" + access.link.branch;
+        const auto ref = trackingReference(access.link);
 
         notifyStage(options, RemoteStage::git);
         (void) remoteCommand(tools, folder, layout, access, options,

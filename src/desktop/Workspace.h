@@ -84,6 +84,8 @@ private:
     SidebarView sidebarView_ = SidebarView::browser, lastSidebarView_ = SidebarView::browser;
     int sidebarWidth_ = 280, detailHeight_ = 260, dragOrigin_ = 0;
     juce::File loadedVersionFolder_;
+    juce::String remoteLinkRequested_;
+    std::string remoteCountsKey_;
     int branchPickerStage_ = 0;
     juce::Viewport viewport_, toolViewport_;
     std::unique_ptr<juce::Component> tool_;

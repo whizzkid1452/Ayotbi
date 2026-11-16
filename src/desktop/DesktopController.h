@@ -77,6 +77,19 @@ public:
     [[nodiscard]] std::uint64_t remoteLinkRevision() const { return remoteLinkRevision_; }
     [[nodiscard]] bool remoteTransferring() const { return static_cast<bool>(remoteCancelled_); }
     [[nodiscard]] bool hasPulledProject() const { return pulledFolder_.isDirectory(); }
+    [[nodiscard]] bool remoteLinkLoaded() const { return remoteLinkLoaded_; }
+    // Incoming and outgoing commit counts against the last fetched remote branch, read locally.
+    void refreshRemoteCounts();
+    [[nodiscard]] const std::optional<std::pair<int, int>>& remoteCounts() const { return remoteCounts_; }
+    // True when the stored remote link targets the current branch, so push and sync apply to it.
+    [[nodiscard]] bool remoteTracksCurrentBranch() const;
+    // VS Code “Sync Changes”: fetch, then push when the remote has nothing new. Stops with a message when it has.
+    void syncRemote();
+    void pushCurrentBranch();
+    // VS Code “Publish Branch”: point the remote link at the current branch and push it.
+    void publishCurrentBranch();
+    [[nodiscard]] const std::deque<juce::String>& gitLog() const { return gitLog_; }
+    [[nodiscard]] std::uint64_t gitLogRevision() const { return gitLogRevision_; }
     void refreshVersions();
     void initialiseVersions();
     // Commit author from Git settings. Loaded in the background; empty until loaded or when Git has none.
@@ -373,6 +386,13 @@ private:
     std::unique_ptr<BranchTransition> branchTransition_;
     std::optional<version::Author> versionAuthor_;
     std::optional<std::string> switchAfterCreate_;
+    enum class RemoteFollowUp { none, pushAfterFetch, pushAfterSave };
+    RemoteFollowUp remoteFollowUp_ = RemoteFollowUp::none;
+    bool remoteLinkLoaded_ = false, remoteCountsLoading_ = false;
+    std::optional<std::pair<int, int>> remoteCounts_;
+    std::deque<juce::String> gitLog_;
+    std::uint64_t gitLogRevision_ = 0;
+    void logGit(const juce::String&);
     bool versionAuthorLoaded_ = false, versionAuthorLoading_ = false;
     struct WorkingKey {
         project::Id generation;

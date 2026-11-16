@@ -165,9 +165,20 @@ bool DesktopController::inputActive() const { return recorder_->active() || midi
 bool DesktopController::recording() const { return recorder_->recording() || midiRecorder_->recording(); }
 void DesktopController::changed(juce::String status)
 {
+    if (status.isNotEmpty() && (status == versionStatus_ || status == branchStatus_ || status == remoteStatus_ || status == versionReviewStatus_))
+        logGit(status);
     status_ = std::move(status);
     refreshPluginEditorAvailability();
     if (onChange) onChange();
+}
+
+void DesktopController::logGit(const juce::String& message)
+{
+    const auto line = juce::Time::getCurrentTime().formatted("%H:%M:%S") + "  " + message.replace("\n", "\n          ");
+    if (!gitLog_.empty() && gitLog_.back() == line) return;
+    gitLog_.push_back(line);
+    while (gitLog_.size() > 500) gitLog_.pop_front();
+    ++gitLogRevision_;
 }
 
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
@@ -402,6 +413,13 @@ void DesktopController::activateProject(std::unique_ptr<session::ProjectSession>
     versionRepository_.reset();
     versionHistory_.clear();
     versionGraph_ = {};
+    versionAuthor_.reset();
+    versionAuthorLoaded_ = false;
+    remoteLinkLoaded_ = false;
+    remoteCounts_.reset();
+    workingChanges_.clear();
+    workingKey_.reset();
+    ++workingChangesRevision_;
     versionGraphReference_.clear();
     versionStatus_ = juce::String::fromUTF8("새 프로젝트의 버전 이력을 확인해주세요.");
     clearVersionReview();

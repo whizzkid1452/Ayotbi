@@ -16,6 +16,8 @@
 #include "VersionReviewPanel.h"
 #include "QuickPick.h"
 #include "BranchPanel.h"
+#include "GitOutputPanel.h"
+#include "RemoteSyncPanel.h"
 #include "ReviewListPanel.h"
 #include "GitHubReviews.h"
 
@@ -73,6 +75,18 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     sourceControl_.onBranchPicker = [this] { requestBranchPicker(); };
     sourceControl_.onCommandPalette = [this] { openCommandPalette(); };
     sourceControl_.onBranchFrom = [this](const std::string& commit, const juce::String& label) { askBranchName(commit, label); };
+    const auto openRemote = [this] { showTool(createRemoteSyncPanel(controller_), nullptr, tr("원격")); };
+    sourceControl_.onSync = [this, openRemote] { if (controller_.remoteLink()) controller_.syncRemote(); else openRemote(); };
+    sourceControl_.onPush = [this, openRemote] { if (controller_.remoteLink()) controller_.pushCurrentBranch(); else openRemote(); };
+    sourceControl_.onFetch = [this, openRemote] {
+        if (const auto& link = controller_.remoteLink(); link && controller_.remoteTracksCurrentBranch())
+            controller_.startRemoteTransfer(RemoteOperation::fetch, *link);
+        else openRemote();
+    };
+    sourceControl_.onPull = openRemote;
+    sourceControl_.onPublish = [this, openRemote] { if (controller_.remoteLink()) controller_.publishCurrentBranch(); else openRemote(); };
+    sourceControl_.onShowOutput = [this] { showTool(createGitOutputPanel(controller_), nullptr, tr("Git 출력")); };
+    statusBar_.onSync = sourceControl_.onSync;
     addAndMakeVisible(sidebarHandle_);
     sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
     sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(220, 480, dragOrigin_ + delta); resized(); };
@@ -388,6 +402,20 @@ void Workspace::timerCallback()
     timeline_.repaint();
     recovery_.setTooltip(controller_.recoveryStatus());
 
+    const auto& repository = controller_.versionRepository();
+    if (repository && repository->initialised && !controller_.remoteLinkLoaded() && !controller_.busy() && !controller_.inputActive()
+        && !controller_.editingLocked() && remoteLinkRequested_ != controller_.folder().getFullPathName() + juce::String(controller_.snapshot().generation)) {
+        remoteLinkRequested_ = controller_.folder().getFullPathName() + juce::String(controller_.snapshot().generation);
+        controller_.loadRemoteConnection();
+    }
+    if (controller_.remoteTracksCurrentBranch() && repository->head) {
+        const auto key = *repository->head + "|" + controller_.remoteLink()->branch;
+        if (key != remoteCountsKey_) {
+            remoteCountsKey_ = key;
+            controller_.refreshRemoteCounts();
+        }
+    }
+
     const auto folder = controller_.folder();
     if (loadedVersionFolder_ != folder && !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked()
         && folder.getChildFile("project.json").existsAsFile()) {
@@ -545,7 +573,20 @@ void Workspace::refreshSourceControlStatus()
     const auto& repository = controller_.versionRepository();
     if (!repository || !repository->initialised) {
         statusBar_.setBranch({}, {});
+        statusBar_.setSync({}, {}, false);
         return;
+    }
+
+    const bool transferring = controller_.remoteTransferring();
+    if (!controller_.remoteLink()) {
+        statusBar_.setSync(controller_.remoteLinkLoaded() ? tr("게시") : juce::String(), tr("원격 연결을 설정하고 브랜치를 게시합니다."), transferring, true);
+    } else if (!controller_.remoteTracksCurrentBranch()) {
+        statusBar_.setSync(tr("게시"), tr("현재 브랜치를 원격에 게시합니다."), transferring, true);
+    } else if (const auto& counts = controller_.remoteCounts()) {
+        statusBar_.setSync(juce::String(counts->first) + juce::String::fromUTF8("↓ ") + juce::String(counts->second) + juce::String::fromUTF8("↑"),
+            tr("원격과 동기화 · 받을 커밋 ") + juce::String(counts->first) + tr("개, 보낼 커밋 ") + juce::String(counts->second) + tr("개"), transferring);
+    } else {
+        statusBar_.setSync(tr("동기화"), tr("원격에서 가져온 뒤 보낼 커밋을 밀어넣습니다."), transferring);
     }
 
     const bool unrecorded = controller_.dirty() || controller_.storedDocumentHash() != repository->committedSourceHash;

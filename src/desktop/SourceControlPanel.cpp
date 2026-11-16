@@ -700,8 +700,13 @@ void SourceControlPanel::refreshState()
         committing_ = pushAfterCommit_ = syncAfterCommit_ = false;
     }
 
+    const bool hasChanges = initialised && (!rows_.empty() || controller_.dirty()
+        || controller_.storedDocumentHash() != repository->committedSourceHash || !repository->head);
+    const auto& counts = controller_.remoteCounts();
     auto action = Primary::commit;
     if (!initialised) action = Primary::initialise;
+    else if (!hasChanges && repository->head && controller_.remoteLink() && !controller_.remoteTracksCurrentBranch()) action = Primary::publish;
+    else if (!hasChanges && controller_.remoteTracksCurrentBranch() && counts && (counts->first > 0 || counts->second > 0)) action = Primary::sync;
     if (action != primaryAction_) {
         primaryAction_ = action;
         resized();
@@ -714,12 +719,20 @@ void SourceControlPanel::refreshState()
         primary_.setEnabled(available && !controller_.snapshot().project->tracks.empty());
     } else {
         message_->setTextToShowWhenEmpty(tr("메시지 (⌘Enter로 '") + branch + tr("'에 커밋)"), disabled);
-        primary_.setButtonText(juce::String::fromUTF8("✓  ") + tr("커밋"));
-        const bool changed = !rows_.empty() || controller_.dirty() || controller_.storedDocumentHash() != repository->committedSourceHash
-            || !repository->head;
-        primary_.setEnabled(available && changed && !committing_);
-        commitIcon_.setEnabled(primary_.isEnabled());
-        dropdown_.setEnabled(primary_.isEnabled());
+        const bool transferring = controller_.remoteTransferring();
+        if (action == Primary::sync) {
+            primary_.setButtonText(tr("변경 사항 동기화  ") + juce::String(counts->first) + juce::String::fromUTF8("↓ ")
+                + juce::String(counts->second) + juce::String::fromUTF8("↑"));
+            primary_.setEnabled(available && !transferring);
+        } else if (action == Primary::publish) {
+            primary_.setButtonText(juce::String::fromUTF8("☁  ") + tr("브랜치 게시"));
+            primary_.setEnabled(available && !transferring);
+        } else {
+            primary_.setButtonText(juce::String::fromUTF8("✓  ") + tr("커밋"));
+            primary_.setEnabled(available && hasChanges && !committing_);
+        }
+        commitIcon_.setEnabled(available && hasChanges && !committing_);
+        dropdown_.setEnabled(commitIcon_.isEnabled());
     }
     refresh_.setEnabled(available);
     const bool linked = controller_.remoteLink().has_value();

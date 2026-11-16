@@ -151,6 +151,7 @@ public:
     }
 
     void setBusy(bool busy) { if (busy_ != busy) { busy_ = busy; repaint(); } }
+    void setIcon(Icon icon) { if (icon_ != icon) { icon_ = icon; repaint(); } }
     [[nodiscard]] int preferredWidth() const
     {
         return text_.isEmpty() ? 0 : 42 + juce::GlyphArrangement::getStringWidthInt(juce::Font(bodyFont()), text_);
@@ -195,10 +196,11 @@ void StatusBar::setBranch(const juce::String& label, const juce::String& tooltip
     resized();
 }
 
-void StatusBar::setSync(const juce::String& label, const juce::String& tooltip, bool busy)
+void StatusBar::setSync(const juce::String& label, const juce::String& tooltip, bool busy, bool publish)
 {
     sync_->setContent(label, tooltip);
     sync_->setBusy(busy);
+    sync_->setIcon(publish ? Icon::publish : Icon::sync);
     resized();
 }
 

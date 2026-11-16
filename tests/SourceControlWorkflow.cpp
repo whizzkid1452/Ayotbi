@@ -4,6 +4,8 @@
 #include "desktop/ScmChanges.h"
 #include "desktop/SourceControlPanel.h"
 #include "storage/JuceFilePath.h"
+#include "process/Command.h"
+#include "version/RemoteSync.h"
 
 namespace ayotbi::desktop::testing {
 namespace {
@@ -107,10 +109,34 @@ private:
                 require(controller_->workingChanges().empty(), "Changes remained after committing");
                 panel_->refreshRows();
                 require(panel_->changeCount() == 0, "Source control view kept committed changes");
-                controller_->createAndSwitchBranch("variation-b");
+                {
+                    // Pretend the server has only the first commit: the remote link targets main and the tracking ref
+                    // points at the first commit, so HEAD is one commit ahead without contacting any server.
+                    const version::RemoteLink link { "https://collaboration.example", "123e4567-e89b-42d3-a456-426614174000", "main", {} };
+                    const auto saved = version::saveRemoteLink(storage::filePath(folder_), link);
+                    require(std::holds_alternative<std::monostate>(saved), "Remote link fixture failed");
+                    process::Command update;
+                    update.workingDirectory = storage::filePath(folder_);
+                    update.arguments = { version::discoverTools().git.string(), "--git-dir=" + (storage::filePath(folder_) / ".git").string(),
+                        "update-ref", version::trackingReference(link), first_ };
+                    require(process::run(update).succeeded(), "Tracking ref fixture failed");
+                }
+                controller_->loadRemoteConnection();
                 ++stage_;
                 break;
             case 8:
+                if (!controller_->remoteLinkLoaded()) return;
+                require(controller_->remoteTracksCurrentBranch(), "Remote link did not track the current branch");
+                controller_->refreshRemoteCounts();
+                ++stage_;
+                break;
+            case 9:
+                if (!controller_->remoteCounts()) return;
+                require(*controller_->remoteCounts() == std::pair { 0, 1 }, "Ahead/behind counts are wrong");
+                controller_->createAndSwitchBranch("variation-b");
+                ++stage_;
+                break;
+            case 10:
                 if (controller_->versionRepository()->branch != "variation-b") {
                     require(controller_->busy() || controller_->branchList().size() >= 2, "Branch creation did not start: "
                         + controller_->branchStatus().toStdString());
@@ -119,8 +145,9 @@ private:
                 require(controller_->versionRepository()->head && *controller_->versionRepository()->head != first_,
                     "New branch did not start at HEAD");
                 stopTimer();
+                require(!controller_->remoteTracksCurrentBranch(), "A new branch was treated as tracking the remote main branch");
                 completion_(true, "Source control view passed: Git author settings, change list, empty message rejection, "
-                    "commit from the message box, and create-and-switch branch");
+                    "commit from the message box, local ahead/behind counts, and create-and-switch branch");
                 break;
             default:
                 throw std::runtime_error("Invalid stage");

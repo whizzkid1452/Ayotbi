@@ -92,6 +92,8 @@ private:
     juce::String remoteLinkRequested_;
     std::string remoteCountsKey_;
     int branchPickerStage_ = 0;
+    bool showChangeMarks_ = true, changeMarksVisible_ = true;
+    std::uint64_t shownChangeMarks_ = std::numeric_limits<std::uint64_t>::max();
     juce::Viewport viewport_, toolViewport_;
     std::unique_ptr<CompareEditor> compare_;
     bool showingCompare_ = false;

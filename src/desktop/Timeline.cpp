@@ -593,6 +593,13 @@ std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce
     return DesktopController::ImportPlacement { track, *position };
 }
 
+void Timeline::setChangeMarks(ChangeMarks marks)
+{
+    if (marks == changeMarks_) return;
+    changeMarks_ = std::move(marks);
+    repaint();
+}
+
 bool Timeline::isInterestedInDragSource(const SourceDetails& details)
 {
     return details.description.toString().startsWith("ayotbi-sound:") && !controller_.inputActive() && !controller_.editingLocked();
@@ -974,6 +981,37 @@ void Timeline::paint(juce::Graphics& g)
         g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(14.0f));
         g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
     }
+    const auto markColour = [](char letter) { return letter == 'A' ? gitAdded : gitModified; };
+    for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
+        const auto found = changeMarks_.tracks.find(project.trackOrder[index]);
+        if (found == changeMarks_.tracks.end()) continue;
+        g.setColour(markColour(found->second));
+        g.fillRect(headerWidth - 4, rowTop(index) + 3, 3, rowHeight(index) - 6);
+    }
+    const auto markClip = [&](const project::Id& id, juce::Rectangle<int> bounds) {
+        const auto found = changeMarks_.clips.find(id);
+        if (found == changeMarks_.clips.end() || !bounds.intersects(visible)) return;
+        g.setColour(markColour(found->second));
+        juce::Path corner;
+        const auto x = static_cast<float>(bounds.getX()), y = static_cast<float>(bounds.getY());
+        corner.addTriangle(x, y, x + 10.0f, y, x, y + 10.0f);
+        g.fillPath(corner);
+        g.fillRect(bounds.getX(), bounds.getY(), 2, bounds.getHeight());
+    };
+    for (const auto& [id, clip] : project.audioClips) markClip(id, clipBounds(project, clip));
+    for (const auto& [id, clip] : project.midiClips) markClip(id, clipBounds(project, clip));
+    for (const auto& [trackId, position] : changeMarks_.deleted) {
+        const auto row = std::find(project.trackOrder.begin(), project.trackOrder.end(), trackId);
+        if (row == project.trackOrder.end()) continue;
+        const auto index = static_cast<std::size_t>(std::distance(project.trackOrder.begin(), row));
+        const auto x = static_cast<float>(headerWidth) + static_cast<float>(project::secondsAtTicks(project, position) * pixelsPerSecond_);
+        const auto y = static_cast<float>(rowTop(index) + rowHeight(index) / 2);
+        juce::Path marker;
+        marker.addTriangle(x - 5.0f, y - 5.0f, x - 5.0f, y + 5.0f, x + 3.0f, y);
+        g.setColour(gitDeleted);
+        g.fillPath(marker);
+    }
+
     if (dropPoint_ && dropPoint_->x >= headerWidth) {
         if (const auto row = trackRowAt(dropPoint_->y, project.trackOrder.size())) {
             g.setColour(accent.withAlpha(0.12f));

@@ -50,6 +50,14 @@ public:
     void itemDragMove(const SourceDetails&) override;
     void itemDragExit(const SourceDetails&) override;
     void itemDropped(const SourceDetails&) override;
+    // Quick diff: marks objects that differ from HEAD. Letters are 'A' added, 'M' modified; deleted clips are drawn
+    // as markers at their recorded position on their track.
+    struct ChangeMarks {
+        std::map<project::Id, char> tracks, clips;
+        std::vector<std::pair<project::Id, project::Ticks>> deleted;
+        bool operator==(const ChangeMarks&) const = default;
+    };
+    void setChangeMarks(ChangeMarks);
     // Called with the file a browser drag placed into the project.
     std::function<void(const juce::File&)> onSoundDropped;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
@@ -118,6 +126,7 @@ private:
     int rowHeight(std::size_t index) const;
     std::map<project::Id, int> trackHeights_;
     std::optional<juce::Point<int>> dropPoint_;
+    ChangeMarks changeMarks_;
     std::vector<int> rowHeights_;
     int lastMinimumWidth_ = 0, lastMinimumHeight_ = 0;
     [[nodiscard]] std::optional<std::size_t> trackRowAt(int y, std::size_t trackCount) const;

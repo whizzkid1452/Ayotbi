@@ -33,6 +33,9 @@ public:
     enum class DetailTab { clip, device, mixer, automation };
     void showSidebar(SidebarView);
     void openDetail(DetailTab);
+    // Opens the branch picker the status bar branch item shows.
+    void showBranchPicker() { requestBranchPicker(); }
+    void showCommandPalette() { openCommandPalette(); }
     [[nodiscard]] Timeline& timeline() { return timeline_; }
     [[nodiscard]] SidebarView sidebarView() const { return sidebarView_; }
     juce::StringArray getMenuBarNames() override;
@@ -48,6 +51,9 @@ private:
     void refreshSourceControlStatus();
     void showStatus(const juce::String&);
     void revealObject(const project::MusicObject&);
+    void requestBranchPicker();
+    void openBranchPicker();
+    void openCommandPalette();
 
     [[nodiscard]] bool isDetailTab(const juce::TextButton*) const;
     void showDetail(juce::TextButton&);
@@ -77,6 +83,7 @@ private:
     SidebarView sidebarView_ = SidebarView::browser, lastSidebarView_ = SidebarView::browser;
     int sidebarWidth_ = 280, detailHeight_ = 260, dragOrigin_ = 0;
     juce::File loadedVersionFolder_;
+    int branchPickerStage_ = 0;
     juce::Viewport viewport_, toolViewport_;
     std::unique_ptr<juce::Component> tool_;
     juce::TextButton* activeTab_ = nullptr;

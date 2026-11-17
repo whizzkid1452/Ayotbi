@@ -37,6 +37,13 @@ void DesktopController::createBranch(std::string name) { startBranchListing(std:
 void DesktopController::branchFromVersion(std::string name, std::string commit)
 { startBranchListing(std::move(name), std::move(commit)); }
 
+void DesktopController::createAndSwitchBranch(std::string name, std::optional<std::string> startCommit)
+{
+    switchAfterCreate_ = name;
+    startBranchListing(std::move(name), std::move(startCommit));
+    if (!busy()) switchAfterCreate_.reset();
+}
+
 void DesktopController::startBranchListing(std::optional<std::string> create, std::optional<std::string> startCommit)
 {
     if (busy() || editingLocked() || inputActive() || recoveryWriting_) return;
@@ -68,6 +75,8 @@ void DesktopController::startBranchListing(std::optional<std::string> create, st
             else self.branchStatus_ = juce::String::fromUTF8("브랜치 ") + juce::String(result.branches.size()) + juce::String::fromUTF8("개 조회 · 현재 편집은 전환 전에 저장하며 Git 커밋하지 않습니다.");
             if (result.created && result.error) self.branchStatus_ += "\n" + juce::String::fromUTF8(result.error->message.c_str());
             self.changed(self.branchStatus_);
+            const auto switchTo = std::exchange(self.switchAfterCreate_, std::nullopt);
+            if (switchTo && result.created && result.created->name == *switchTo && !result.error) self.switchBranch(*switchTo);
         });
     });
 }

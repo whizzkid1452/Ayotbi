@@ -437,6 +437,31 @@ void Workspace::timerCallback()
         openBranchPicker();
     }
     sourceControl_.refreshRows();
+    if (shownChangeMarks_ != controller_.workingChangesRevision() || showChangeMarks_ != changeMarksVisible_) {
+        shownChangeMarks_ = controller_.workingChangesRevision();
+        changeMarksVisible_ = showChangeMarks_;
+        Timeline::ChangeMarks marks;
+        if (showChangeMarks_) {
+            const auto source = controller_.snapshot();
+            for (const auto& row : summariseChanges(controller_.workingChanges(), *source.project)) {
+                using Kind = project::MusicObjectKind;
+                const auto letter = row.letter;
+                if (row.object.kind == Kind::track && letter != 'D') marks.tracks[row.object.id] = letter;
+                if ((row.object.kind == Kind::audioClip || row.object.kind == Kind::midiClip) && letter != 'D') marks.clips[row.object.id] = letter;
+                if (row.object.kind == Kind::pattern)
+                    for (const auto& [id, clip] : source.project->midiClips)
+                        if (clip.patternId == row.object.id) marks.clips.try_emplace(id, 'M');
+                if ((row.object.kind == Kind::audioClip || row.object.kind == Kind::midiClip) && letter == 'D')
+                    for (const auto& change : row.changes)
+                        if (change.object == row.object && change.before.context && change.before.context->position
+                            && !change.before.context->trackIds.empty()) {
+                            marks.deleted.emplace_back(change.before.context->trackIds.front(), *change.before.context->position);
+                            break;
+                        }
+            }
+        }
+        timeline_.setChangeMarks(std::move(marks));
+    }
     const auto changes = sourceControl_.changeCount();
     activity_.setBadge(SidebarView::sourceControl, changes, changes == 0 && controller_.dirty() && controller_.versionRepository().has_value());
 }
@@ -887,6 +912,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("확대\t⌘="), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
             add(tr("축소\t⌘-"), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
             add(tr("기본 배율\t⌘0"), [](Workspace& w) { w.timeline_.zoomBy(90.0 / w.timeline_.zoom()); });
+            add(tr("변경 표시 (HEAD와 다른 트랙·클립)"), [](Workspace& w) { w.showChangeMarks_ = !w.showChangeMarks_; }, true, showChangeMarks_);
             add(tr("모든 트랙 높이 초기화"), [](Workspace& w) { w.timeline_.setTrackHeights({}); w.refresh(); w.storeProjectPreferences(); },
                 !timeline_.trackHeights().empty());
             break;

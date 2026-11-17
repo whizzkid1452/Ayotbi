@@ -76,6 +76,9 @@ private:
                     const auto edited = controller.snapshot();
                     const auto& track = edited.project->tracks.at(order[1]);
                     controller.editMixer(order[1], { track.gainDb - 4.5, track.pan, track.muted, track.solo }, edited);
+                    const auto clips = controller.snapshot();
+                    if (!clips.project->audioClips.empty())
+                        controller.editClip(project::GainAudioClip { clips.project->audioClips.begin()->first, -3.0 }, clips);
                 }
                 phase_ = Phase::edited;
                 waitTicks_ = 10;

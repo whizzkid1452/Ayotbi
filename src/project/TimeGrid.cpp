@@ -1,5 +1,7 @@
 #include "TimeGrid.h"
+#include "AudioClipEdit.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -11,30 +13,126 @@ bool supportedMeter(int numerator, int denominator)
         || (denominator == 8 && numerator == 6);
 }
 
+namespace {
+
+std::optional<Ticks> barLength(const Project& project, const TimeSignature& meter)
+{
+    if (project.ticksPerQuarter <= 0 || meter.numerator <= 0 || meter.denominator <= 0) return {};
+    const auto ticks = static_cast<std::int64_t>(project.ticksPerQuarter) * 4;
+    if (ticks > std::numeric_limits<std::int64_t>::max() / meter.numerator) return {};
+
+    const auto numerator = ticks * meter.numerator;
+    if (numerator % meter.denominator != 0) return {};
+    return Ticks { numerator / meter.denominator };
+}
+
+template <typename Point>
+void upsertPoint(std::vector<Point>& map, Point point)
+{
+    const auto found = std::ranges::lower_bound(map, point.position, {}, &Point::position);
+    if (found != map.end() && found->position == point.position) {
+        point.id = found->id;
+        *found = std::move(point);
+    } else {
+        map.insert(found, std::move(point));
+    }
+}
+
+std::variant<Apply, ValidationIssues> timeMapEdit(Project candidate)
+{
+    if (auto issues = validateProject(candidate); !issues.empty()) return issues;
+    if (auto issue = validatePlaybackTimeMap(candidate)) return ValidationIssues { std::move(*issue) };
+
+    return Apply { { SetTimeMap { std::move(candidate.tempoMap), std::move(candidate.timeSignatures) } } };
+}
+
+}
+
 std::optional<ValidationIssue> validatePlaybackTimeMap(const Project& project)
 {
-    if (project.tempoMap.size() != 1 || project.tempoMap.front().position.value != 0)
-        return ValidationIssue { "tempoMap", "unsupported_time_map", "재생과 WAV 내보내기에는 곡 시작의 고정 템포가 필요합니다." };
-    if (project.timeSignatures.size() != 1 || project.timeSignatures.front().position.value != 0)
-        return ValidationIssue { "timeSignatures", "unsupported_time_map", "재생과 WAV 내보내기에는 곡 시작의 고정 박자표가 필요합니다." };
+    if (project.tempoMap.empty() || project.tempoMap.front().position.value != 0)
+        return ValidationIssue { "tempoMap", "missing_time_map", "곡 시작의 BPM이 필요합니다." };
+    if (project.timeSignatures.empty() || project.timeSignatures.front().position.value != 0)
+        return ValidationIssue { "timeSignatures", "missing_time_map", "곡 시작의 박자표가 필요합니다." };
 
-    const auto& meter = project.timeSignatures.front();
-    if (!supportedMeter(meter.numerator, meter.denominator) || !gridStep(project, GridDivision::bar))
-        return ValidationIssue { "timeSignatures", "unsupported_meter", "재생과 WAV 내보내기는 마디 길이가 정수 틱인 3/4, 4/4, 6/8을 지원합니다." };
+    Ticks previousPosition {};
+    std::optional<Ticks> previousLength;
+    for (const auto& meter : project.timeSignatures) {
+        if (!supportedMeter(meter.numerator, meter.denominator))
+            return ValidationIssue { "timeSignatures", "unsupported_meter", "지원하는 박자표는 3/4, 4/4, 6/8입니다." };
+
+        const auto length = barLength(project, meter);
+        if (!length)
+            return ValidationIssue { "timeSignatures", "invalid_meter_grid", "프로젝트 해상도에서 마디 길이를 계산할 수 없습니다." };
+        if (previousLength && (meter.position.value - previousPosition.value) % previousLength->value != 0)
+            return ValidationIssue { "timeSignatures", "meter_off_bar", "박자표는 마디 시작에 있어야 합니다. 이후 박자표 위치도 확인해주세요." };
+
+        previousPosition = meter.position;
+        previousLength = length;
+    }
+
+    const auto last = std::max(project.tempoMap.back().position, project.timeSignatures.back().position);
+    const auto seconds = secondsAtTicks(project, last);
+    if (!std::isfinite(seconds) || seconds > 86400)
+        return ValidationIssue { "tempoMap", "time_map_range", "BPM과 박자표 변경점은 곡 시작에서 24시간 안에 있어야 합니다." };
 
     return std::nullopt;
 }
 
-std::variant<Apply, ValidationIssues> planMeterEdit(const Project& project, int numerator, int denominator)
+std::optional<BarPosition> barAt(const Project& project, Ticks position)
 {
-    if (!supportedMeter(numerator, denominator) || project.timeSignatures.size() != 1
-        || project.timeSignatures.front().position.value != 0)
-        return ValidationIssues { { "timeSignatures", "unsupported_meter", "Select a constant 3/4, 4/4 or 6/8 meter" } };
+    if (position.value < 0 || project.timeSignatures.empty()) return {};
 
-    auto signatures = project.timeSignatures;
-    signatures.front().numerator = numerator;
-    signatures.front().denominator = denominator;
-    return Apply { { SetTimeMap { project.tempoMap, std::move(signatures) } } };
+    std::int64_t index = 0;
+    for (auto meter = project.timeSignatures.begin(); meter != project.timeSignatures.end(); ++meter) {
+        const auto length = barLength(project, *meter);
+        if (!length || position < meter->position) return {};
+
+        const auto next = std::next(meter);
+        if (next == project.timeSignatures.end() || position < next->position) {
+            const auto offset = position.value - meter->position.value;
+            return BarPosition { { position.value - offset % length->value }, *length, index + offset / length->value };
+        }
+
+        index += (next->position.value - meter->position.value) / length->value;
+    }
+
+    return {};
+}
+
+Ticks snapTimelineTicks(const Project& project, Ticks position, GridDivision division)
+{
+    if (division != GridDivision::bar)
+        return snapTicks(position, gridStep(project, division).value_or(Ticks {}));
+
+    const auto bar = barAt(project, position);
+    if (!bar) return position;
+
+    const auto offset = snapTicks({ position.value - bar->start.value }, bar->length);
+    if (offset.value > std::numeric_limits<std::int64_t>::max() - bar->start.value) return bar->start;
+    return { bar->start.value + offset.value };
+}
+
+std::variant<Apply, ValidationIssues> planMeterEdit(
+    const Project& project, int numerator, int denominator, Ticks position, Id newId)
+{
+    auto candidate = project;
+    upsertPoint(candidate.timeSignatures, TimeSignature { std::move(newId), position, numerator, denominator });
+    return timeMapEdit(std::move(candidate));
+}
+
+std::variant<Apply, ValidationIssues> planRemoveTimePoint(const Project& project, TimeMapKind kind, Ticks position)
+{
+    if (position.value == 0)
+        return ValidationIssues { { "timeMap", "initial_time_point", "곡 시작의 BPM과 박자표는 삭제할 수 없습니다." } };
+
+    auto candidate = project;
+    if (kind == TimeMapKind::tempo)
+        std::erase_if(candidate.tempoMap, [position](const auto& point) { return point.position == position; });
+    else
+        std::erase_if(candidate.timeSignatures, [position](const auto& point) { return point.position == position; });
+
+    return timeMapEdit(std::move(candidate));
 }
 
 std::optional<Ticks> gridStep(const Project& project, GridDivision division)
@@ -45,17 +143,8 @@ std::optional<Ticks> gridStep(const Project& project, GridDivision division)
     int divisor = 1;
     switch (division) {
         case GridDivision::off: return Ticks {};
-        case GridDivision::bar: {
-            if (project.timeSignatures.empty()) return {};
-            const auto& meter = project.timeSignatures.front();
-            if (meter.numerator <= 0 || meter.denominator <= 0) return {};
-
-            const auto quarterTicks = resolution * 4;
-            const auto barTicks = quarterTicks * meter.numerator;
-            if (barTicks % meter.denominator != 0) return {};
-
-            return Ticks { barTicks / meter.denominator };
-        }
+        case GridDivision::bar:
+            return project.timeSignatures.empty() ? std::nullopt : barLength(project, project.timeSignatures.front());
         case GridDivision::quarter: break;
         case GridDivision::eighth: divisor = 2; break;
         case GridDivision::sixteenth: divisor = 4; break;
@@ -85,16 +174,14 @@ Ticks snapTicks(Ticks value, Ticks step)
     return { towardZero + step.value };
 }
 
-std::variant<Apply, ValidationIssues> planTempoEdit(const Project& project, double bpm)
+std::variant<Apply, ValidationIssues> planTempoEdit(const Project& project, double bpm, Ticks position, Id newId)
 {
     if (!std::isfinite(bpm) || bpm < minEditableBpm || bpm > maxEditableBpm)
-        return ValidationIssues { { "tempoMap", "invalid_bpm", "BPM must be between 20 and 300" } };
-    if (project.tempoMap.size() != 1 || project.tempoMap.front().position.value != 0)
-        return ValidationIssues { { "tempoMap", "unsupported_time_map", "Tempo editing requires a single tempo at tick zero" } };
+        return ValidationIssues { { "tempoMap", "invalid_bpm", "BPM은 20~300 사이의 숫자를 입력해주세요." } };
 
-    auto tempo = project.tempoMap;
-    tempo.front().bpm = bpm;
-    return Apply { { SetTimeMap { std::move(tempo), project.timeSignatures } } };
+    auto candidate = project;
+    upsertPoint(candidate.tempoMap, TempoPoint { std::move(newId), position, bpm });
+    return timeMapEdit(std::move(candidate));
 }
 
 }

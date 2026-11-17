@@ -1,6 +1,7 @@
 #include "project/RenderPlan.h"
 #include "project/RoutingEdit.h"
 #include "project/TakeEdit.h"
+#include "project/TimeGrid.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -41,16 +42,38 @@ void run()
         value = settings; value.sampleRateHz = rate; value.bitDepth = depth; value.channels = channels;
         require(std::holds_alternative<RenderPlan>(planRender(model, value)), "Supported WAV format rejected");
     }
-    model.tempoMap.push_back({ "tempo2", { 960 }, 90 });
-    require(std::holds_alternative<ValidationIssues>(planRender(model, settings)), "Unsupported tempo render accepted");
+    Editor timeEditor(original, "time-map");
+    const auto applyTime = [&](auto planned) {
+        const auto source = timeEditor.snapshot();
+        return timeEditor.execute({ "time-" + std::to_string(source.revision), source.generation, source.revision,
+            std::get<Apply>(std::move(planned)) }).accepted;
+    };
+    require(applyTime(planTempoEdit(original, 60, { 1920 }, "tempo2")), "Mid-song tempo edit failed");
+    require(applyTime(planMeterEdit(*timeEditor.snapshot().project, 6, 8, { 3840 }, "meter2")), "Mid-song meter edit failed");
+    require(applyTime(planTempoEdit(*timeEditor.snapshot().project, 120, { 5280 }, "tempo3")), "Tempo inside 6/8 failed");
 
-    auto meter = original;
-    meter.timeSignatures.push_back({ "meter2", { 3840 }, 3, 4 });
-    require(std::holds_alternative<ValidationIssues>(planRender(meter, settings)), "Mid-song meter render accepted");
-    meter = original;
-    meter.timeSignatures.front().numerator = 7;
-    meter.timeSignatures.front().denominator = 8;
-    require(std::holds_alternative<ValidationIssues>(planRender(meter, settings)), "Unsupported meter render accepted");
+    auto timeMap = timeEditor.snapshot();
+    const auto& mapped = *timeMap.project;
+    require(std::holds_alternative<RenderPlan>(planRender(mapped, settings)), "Valid mixed tempo/meter render rejected");
+    require(secondsAtTicks(mapped, { 5760 }) == 4.75 && ticksAtSeconds(mapped, 4.75) == Ticks { 5760 },
+        "Time after the changes did not round-trip");
+    const auto secondBar = barAt(mapped, { 3840 });
+    require(secondBar && secondBar->index == 1 && secondBar->length == Ticks { 2880 }
+        && snapTimelineTicks(mapped, { 5500 }, GridDivision::bar) == Ticks { 6720 },
+        "Meter change did not reset bar positioning and snap");
+    require(std::holds_alternative<ValidationIssues>(planMeterEdit(mapped, 3, 4, { 4800 }, "off-bar")),
+        "An off-bar meter change was accepted");
+    require(std::holds_alternative<ValidationIssues>(planRemoveTimePoint(mapped, TimeMapKind::tempo, {})),
+        "Removing the initial tempo was accepted");
+    require(applyTime(planRemoveTimePoint(mapped, TimeMapKind::tempo, { 5280 })), "Removing a later tempo failed");
+    const auto removed = timeEditor.snapshot();
+    require(removed.project->tempoMap.size() == 2 && timeEditor.execute({ "undo-time", removed.generation, removed.revision, Undo {} }).accepted
+        && timeEditor.snapshot().project->tempoMap == mapped.tempoMap, "Removing a tempo did not round-trip through Undo");
+
+    auto unsupported = original;
+    unsupported.timeSignatures.front().numerator = 7;
+    unsupported.timeSignatures.front().denominator = 8;
+    require(std::holds_alternative<ValidationIssues>(planRender(unsupported, settings)), "Unsupported meter render accepted");
 
     model = original; const std::string hash(64, 'a'); model.assets.emplace(hash, AudioAsset { 44100, 2, { 441000 } });
     model.audioClips.emplace("audio", AudioClip { "a", hash, { 1920 }, {}, { 441000 } });

@@ -70,7 +70,7 @@ std::optional<project::AutomationPoint> AutomationCurveView::pointAt(juce::Point
         const auto unsnapped = project::ticksAtSeconds(*source_.project, seconds);
         if (!unsnapped) return {};
 
-        ticks = project::snapTicks(*unsnapped, controller_.snapStep());
+        ticks = project::snapTimelineTicks(*source_.project, *unsnapped, controller_.gridDivision());
     } else {
         const auto ratio = juce::jlimit(0.0L, 1.0L, static_cast<long double>((location.x - left) / (endX() - left)));
         const int grid = std::max(1, source_.project->ticksPerQuarter / 4);

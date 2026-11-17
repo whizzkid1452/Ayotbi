@@ -757,7 +757,7 @@ void Workspace::insertSound(int row)
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio) target.clear();
 
     controller_.importFile(soundResults_[static_cast<std::size_t>(row)],
-        DesktopController::ImportPlacement { target, project::snapTicks(*position, controller_.snapStep()) });
+        DesktopController::ImportPlacement { target, project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()) });
 }
 
 void Workspace::chooseAudio()
@@ -839,7 +839,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("펀치 녹음"), [](Workspace& w) { w.controller_.togglePunchRecording(); }, available,
                 controller_.punchRange().has_value());
             menu.addSeparator();
-            add(tr("템포…"), [](Workspace& w) { w.showTempoEditor(); }, available);
+            add(tr("템포…"), [](Workspace& w) { w.timeline_.showTempoEditor({}); }, available);
             juce::PopupMenu meter;
             for (const auto& [beats, unit] : { std::pair { 3, 4 }, std::pair { 4, 4 }, std::pair { 6, 8 } }) {
                 const auto& current = source.project->timeSignatures.front();
@@ -847,8 +847,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                     current.numerator == beats && current.denominator == unit, [safe, beats, unit] {
                         if (!safe || safe->controller_.busy() || safe->controller_.inputActive() || safe->controller_.editingLocked()) return;
 
-                        auto plan = project::planMeterEdit(*safe->controller_.snapshot().project, beats, unit);
-                        if (auto* edit = std::get_if<project::Apply>(&plan)) safe->controller_.execute(std::move(*edit));
+                        safe->controller_.editMeter(beats, unit, safe->controller_.snapshot());
                     });
             }
             menu.addSubMenu(tr("박자"), meter);
@@ -963,27 +962,6 @@ void Workspace::toggleRecord()
     }
 
     status_.setText(tr("녹음 패널에서 입력 장치를 선택하세요."), juce::dontSendNotification);
-}
-
-void Workspace::showTempoEditor()
-{
-    const auto source = controller_.snapshot();
-    auto dialog = std::make_shared<juce::AlertWindow>(tr("템포"), tr("20~300 BPM"), juce::MessageBoxIconType::NoIcon, this);
-    dialog->addTextEditor("bpm", juce::String(source.project->tempoMap.front().bpm, 2), "BPM");
-    dialog->getTextEditor("bpm")->setInputRestrictions(12, "0123456789.");
-    dialog->addButton(tr("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
-    dialog->addButton(tr("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
-        [safe = juce::Component::SafePointer(this), dialog, source](int result) {
-            if (!safe || result != 1) return;
-
-            const auto value = dialog->getTextEditorContents("bpm").trim();
-            if (value.removeCharacters(".").isEmpty() || value.indexOfChar('.') != value.lastIndexOfChar('.')) {
-                safe->status_.setText(tr("BPM은 20~300 사이의 숫자를 입력해주세요."), juce::dontSendNotification);
-                return;
-            }
-            safe->controller_.editTempo(value.getDoubleValue(), source);
-        }));
 }
 
 void Workspace::openProject(const juce::File& folder)

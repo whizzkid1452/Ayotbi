@@ -23,6 +23,7 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override;
     void splitSelected();
+    void showTempoEditor(project::Ticks position);
     void deleteSelected();
     void selectClip(project::Id);
     void selectTrack(project::Id);
@@ -46,6 +47,16 @@ private:
     void duplicateSelected();
     void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&);
     void showEditMenu(juce::Point<int> screenPosition);
+    void showTimeMenu(const juce::MouseEvent&, const project::ProjectSnapshot&);
+    void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
+    void paintTimeGrid(juce::Graphics&, const project::Project&) const;
+    struct TimeLabel {
+        project::Ticks position;
+        juce::String text;
+        juce::Rectangle<int> bounds;
+    };
+    void refreshTimeLabels(const project::Project&);
+    std::vector<TimeLabel> timeLabels_;
     class TrackHeader;
     void refreshTrackHeaders(const project::ProjectSnapshot&);
     void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
@@ -70,16 +81,17 @@ private:
         TimelineClip preview;
         DragMode mode;
         float originX;
-        project::Ticks snapStep;
+        project::GridDivision gridDivision;
         std::set<project::Id> moving;
         std::map<project::Id, TimelineClip> moved;
     };
     struct LoopGesture {
         project::ProjectSnapshot source;
-        project::Ticks origin, current, snapStep;
+        project::Ticks origin, current;
+        project::GridDivision gridDivision;
     };
     [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
-        const project::Project&, float x, project::Ticks snapStep) const;
+        const project::Project&, float x, project::GridDivision) const;
     void paintPlaybackLoop(juce::Graphics&, const project::Project&) const;
     void previewMove(Gesture&, const juce::MouseEvent&, double delta);
     int rowTop(std::size_t index) const;
@@ -104,7 +116,9 @@ private:
     std::optional<LoopGesture> loopGesture_;
     double pixelsPerSecond_ = 90;
     static constexpr int headerWidth = 220;
-    static constexpr int rulerHeight = 40;
+    static constexpr int rulerHeight = 60;
+    static constexpr int timeLabelTop = 18;
+    static constexpr int timeLabelHeight = 17;
     static constexpr int trackHeight = 116;
     static constexpr int automationHeight = 124;
 };

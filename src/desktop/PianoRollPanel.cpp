@@ -263,7 +263,7 @@ private:
         const auto source = controller_.snapshot(); const auto position = project::ticksAtSeconds(*source.project, controller_.positionSeconds());
         if (!position) return;
         const auto id = juce::Uuid().toString().toStdString();
-        if (controller_.editMidi(project::CreateMidiClip { id, juce::Uuid().toString().toStdString(), trackIds_[static_cast<std::size_t>(index)], project::snapTicks(*position, controller_.snapStep()),
+        if (controller_.editMidi(project::CreateMidiClip { id, juce::Uuid().toString().toStdString(), trackIds_[static_cast<std::size_t>(index)], project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()),
             { static_cast<std::int64_t>(source.project->ticksPerQuarter) * 16 } }, source)) { roll_.setClip(id); refreshLists(false); }
     }
     void refreshInspector()

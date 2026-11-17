@@ -53,7 +53,6 @@ private:
     void insertSound(int row);
     void previewSound();
     void chooseOpenProject();
-    void showTempoEditor();
     void selectInputTrack(const project::Id&, bool monitor);
     void toggleRecord();
     void openProject(const juce::File&);

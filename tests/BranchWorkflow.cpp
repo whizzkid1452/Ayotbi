@@ -63,10 +63,11 @@ private:
                     && success(version::GitRepository(path(featureFolder_)).status()).head == featureHead_, "Feature state was overwritten on return");
                 version::GitRepository repository(path(folder_)); success(repository.createBranch({ "unsupported", "main", initial_ }));
                 const auto candidate = success(repository.prepareWorkspace("unsupported", initial_)); storage::ProjectStore target(candidate.folder);
-                auto invalidRuntime = candidate.stored.project; invalidRuntime.tempoMap.push_back({ "later-tempo", { 960 }, 100 });
+                auto invalidRuntime = candidate.stored.project;
+                invalidRuntime.timeSignatures.push_back({ "off-bar-meter", { 960 }, 6, 8 });
                 const auto saved = success(target.save({ std::make_shared<const project::Project>(invalidRuntime), "bad-runtime", 0 }, candidate.stored.documentHash));
                 version::GitRepository targetRepository(candidate.folder);
-                success(targetRepository.commitSaved({ saved.documentHash, "unsupported", "지원하지 않는 템포 후보", initial_, { "브랜치 검증", "test@example.invalid" } }));
+                success(targetRepository.commitSaved({ saved.documentHash, "unsupported", "마디 중간의 박자표 후보", initial_, { "브랜치 검증", "test@example.invalid" } }));
                 controller_->refreshBranches(); ++stage_; break;
             }
             case 9:

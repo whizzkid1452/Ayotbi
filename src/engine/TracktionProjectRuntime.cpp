@@ -3,11 +3,14 @@
 #include "project/TimeGrid.h"
 #include "AutomationRuntime.h"
 #include "PluginLatency.h"
+#include "project/AudioClipEdit.h"
 #include "project/MidiEdit.h"
 #include "project/TakeEdit.h"
 #include "storage/JuceFilePath.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace ayotbi::engine {
@@ -21,6 +24,45 @@ void require(bool condition, const std::string& message)
     if (!condition) throw std::runtime_error(message);
 }
 
+void writeEngineTimeMap(juce::ValueTree& state, const model::Project& project, bool denominatorBeats)
+{
+    auto sequence = state.getOrCreateChildWithName(te::IDs::TEMPOSEQUENCE, nullptr);
+    sequence.removeAllChildren(nullptr);
+
+    const auto beatsForTicks = [&](std::int64_t ticks, int denominator) {
+        const double quarters = static_cast<double>(ticks) / project.ticksPerQuarter;
+        return denominatorBeats ? quarters * denominator / 4.0 : quarters;
+    };
+
+    std::vector<double> meterBeats { 0.0 };
+    for (std::size_t i = 1; i < project.timeSignatures.size(); ++i) {
+        const auto& before = project.timeSignatures[i - 1];
+        const auto& after = project.timeSignatures[i];
+        meterBeats.push_back(meterBeats.back() + beatsForTicks(after.position.value - before.position.value, before.denominator));
+    }
+
+    for (std::size_t i = 0; i < project.timeSignatures.size(); ++i) {
+        const auto& meter = project.timeSignatures[i];
+        juce::ValueTree node(te::IDs::TIMESIG);
+        node.setProperty(te::IDs::startBeat, meterBeats[i], nullptr);
+        node.setProperty(te::IDs::numerator, meter.numerator, nullptr);
+        node.setProperty(te::IDs::denominator, meter.denominator, nullptr);
+        sequence.appendChild(node, nullptr);
+    }
+
+    std::size_t meterIndex = 0;
+    for (const auto& tempo : project.tempoMap) {
+        while (meterIndex + 1 < project.timeSignatures.size()
+            && project.timeSignatures[meterIndex + 1].position <= tempo.position)
+            ++meterIndex;
+
+        const auto& meter = project.timeSignatures[meterIndex];
+        const auto beat = meterBeats[meterIndex] + beatsForTicks(tempo.position.value - meter.position.value, meter.denominator);
+        // Curve 1 holds the current BPM until the next point.
+        sequence.appendChild(te::TempoSetting::create(tracktion::BeatPosition::fromBeats(beat), tempo.bpm, 1.0f), nullptr);
+    }
+}
+
 std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSnapshot& snapshot,
     const storage::ProjectStore& store, const PluginRegistry& registry)
 {
@@ -29,19 +71,17 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     if (const auto issue = model::validatePlaybackTimeMap(project))
         throw std::runtime_error(issue->message);
 
-    const auto& meter = project.timeSignatures.front();
     const auto checkGain = [](double value) { require(value >= -60 && value <= 6, "Runtime gain range is -60 to +6 dB"); };
     checkGain(project.masterGainDb);
     for (const auto& [id, track] : project.tracks) {
         (void)id; checkGain(track.gainDb);
     }
     auto state = te::createEmptyEdit(engine);
+    writeEngineTimeMap(state, project, engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature());
     te::Edit::Options options { engine, state, te::ProjectItemID::fromProperty(state, te::IDs::projectID) };
     options.numAudioTracks = 0;
     auto edit = std::make_unique<te::Edit>(options);
     edit->ensureNumberOfAudioTracks(static_cast<int>(project.tracks.size()));
-    edit->tempoSequence.getTempo(0)->setBpm(project.tempoMap.front().bpm);
-    edit->tempoSequence.getTimeSig(0)->setStringTimeSig(juce::String(meter.numerator) + "/" + juce::String(meter.denominator));
     edit->getMasterVolumePlugin()->setPanLaw(te::PanLawLinear);
     edit->getMasterVolumePlugin()->smoothingRampTimeSeconds = 0.05;
     edit->getMasterVolumePlugin()->setVolumeDb(static_cast<float>(project.masterGainDb));
@@ -97,7 +137,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     const auto arrangement = model::arrangementClips(project);
     for (const auto& [id, clip] : arrangement.audio) {
         const auto& asset = project.assets.at(clip.assetHash);
-        const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60.0 / project.tempoMap[0].bpm;
+        const double start = model::secondsAtTicks(project, clip.position);
         const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
         const double offset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
         require(std::isfinite(start + length + offset) && start + length + offset <= 86400, "Audio range exceeds the supported render duration");
@@ -120,21 +160,29 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
         target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
     }
-    const auto ticksPerEngineBeat = edit->engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
-        ? static_cast<double>(project.ticksPerQuarter) * 4.0 / meter.denominator : project.ticksPerQuarter;
+
+    const auto beatAtTick = [&](model::Ticks tick) {
+        return edit->tempoSequence.toBeats(TimePosition::fromSeconds(model::secondsAtTicks(project, tick)));
+    };
     for (const auto& [id, clip] : arrangement.midi) {
         const auto& pattern = project.patterns.at(clip.patternId);
-        const double start = static_cast<double>(clip.position.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;
-        const double length = static_cast<double>(clip.length.value) / project.ticksPerQuarter * 60 / project.tempoMap[0].bpm;
-        require(std::isfinite(start + length) && start + length <= 86400, "MIDI range exceeds the supported duration");
+        require(clip.length.value <= std::numeric_limits<std::int64_t>::max() - clip.position.value, "MIDI range overflows project ticks");
+        const double start = model::secondsAtTicks(project, clip.position);
+        const double endTime = model::secondsAtTicks(project, { clip.position.value + clip.length.value });
+        require(std::isfinite(start) && std::isfinite(endTime) && start < endTime && endTime <= 86400,
+            "MIDI range exceeds the supported duration");
         auto target = tracks.at(clip.trackId)->insertMIDIClip(juce::String(id),
-            { TimePosition::fromSeconds(start), TimePosition::fromSeconds(start + length) }, nullptr);
+            { TimePosition::fromSeconds(start), TimePosition::fromSeconds(endTime) }, nullptr);
         require(target != nullptr, "Cannot create engine MIDI clip");
         target->state.setProperty("ayotbiId", juce::String(id), nullptr);
         target->setUsesProxy(false);
         target->getQuantisation().setProportion(0);
+        const auto startBeat = beatAtTick(clip.position);
+        const auto beatAtClipTick = [&](std::int64_t tick) {
+            return beatAtTick({ clip.position.value + tick }) - startBeat;
+        };
         for (const auto& event : model::sliceMidiControls(pattern, clip.sourceOffset, clip.length)) {
-            const auto beat = tracktion::BeatPosition::fromBeats(static_cast<double>(event.position.value) / ticksPerEngineBeat);
+            const auto beat = tracktion::BeatPosition::fromBeats(beatAtClipTick(event.position.value).inBeats());
             const bool bend = event.controller == -1;
             target->getSequence().addControllerEvent(beat, bend ? static_cast<int>(te::MidiControllerEvent::pitchWheelType) : event.controller,
                 bend ? event.value : event.value << 7, nullptr);
@@ -144,10 +192,10 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             const auto begin = std::max(note.position.value, clip.sourceOffset.value);
             const auto end = std::min(note.position.value + note.length.value, clip.sourceOffset.value + clip.length.value);
             if (begin >= end) continue;
+            const auto noteStart = beatAtClipTick(begin - clip.sourceOffset.value);
+            const auto noteEnd = beatAtClipTick(end - clip.sourceOffset.value);
             auto* created = target->getSequence().addNote(note.pitch,
-                tracktion::BeatPosition::fromBeats(static_cast<double>(begin - clip.sourceOffset.value) / ticksPerEngineBeat),
-                tracktion::BeatDuration::fromBeats(static_cast<double>(end - begin) / ticksPerEngineBeat),
-                note.velocity, 0, nullptr);
+                tracktion::BeatPosition::fromBeats(noteStart.inBeats()), noteEnd - noteStart, note.velocity, 0, nullptr);
             require(created != nullptr, "Cannot create engine MIDI note");
             created->state.setProperty("ayotbiId", juce::String(noteId), nullptr);
         }

@@ -188,7 +188,13 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     if (replaced) {
         applyPlaybackLoop();
         applyMetronome();
-        seek(position);
+        auto restoredPosition = position;
+        const auto after = snapshot();
+        if (current.project->tempoMap != after.project->tempoMap) {
+            if (const auto tick = model::ticksAtSeconds(*current.project, position))
+                restoredPosition = model::secondsAtTicks(*after.project, *tick);
+        }
+        seek(restoredPosition);
         restorePluginEditors(openEditors);
     }
     changed(juce::String::fromUTF8("편집 반영됨"));
@@ -196,20 +202,32 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     return true;
 }
 
-bool DesktopController::editTempo(double bpm, const model::ProjectSnapshot& expected)
+bool DesktopController::editTempo(double bpm, const model::ProjectSnapshot& expected, model::Ticks position)
+{
+    return applyTimeMapEdit(model::planTempoEdit(*expected.project, bpm, position, newId()), expected);
+}
+
+bool DesktopController::editMeter(int numerator, int denominator, const model::ProjectSnapshot& expected, model::Ticks position)
+{
+    return applyTimeMapEdit(model::planMeterEdit(*expected.project, numerator, denominator, position, newId()), expected);
+}
+
+bool DesktopController::removeTimePoint(model::TimeMapKind kind, model::Ticks position, const model::ProjectSnapshot& expected)
+{
+    return applyTimeMapEdit(model::planRemoveTimePoint(*expected.project, kind, position), expected);
+}
+
+bool DesktopController::applyTimeMapEdit(std::variant<model::Apply, model::ValidationIssues> planned,
+    const model::ProjectSnapshot& expected)
 {
     const auto current = snapshot();
     if (current.generation != expected.generation || current.revision != expected.revision) {
-        changed(juce::String::fromUTF8("BPM 입력 중 프로젝트가 바뀌었습니다. 다시 입력해주세요."));
+        changed(juce::String::fromUTF8("BPM·박자표 편집 중 프로젝트가 바뀌었습니다. 다시 시도해주세요."));
         return false;
     }
 
-    auto planned = model::planTempoEdit(*current.project, bpm);
     if (const auto* issues = std::get_if<model::ValidationIssues>(&planned)) {
-        const auto message = issues->front().code == "invalid_bpm"
-            ? juce::String::fromUTF8("BPM은 20~300 사이의 숫자를 입력해주세요.")
-            : juce::String::fromUTF8("단일 BPM 프로젝트에서 템포를 변경할 수 있습니다.");
-        changed(message);
+        changed(juce::String::fromUTF8(issues->front().message.c_str()));
         return false;
     }
 

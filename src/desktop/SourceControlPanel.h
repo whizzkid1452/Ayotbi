@@ -27,7 +27,8 @@ public:
     std::function<void(std::unique_ptr<juce::Component>, juce::String title)> onOpenPanel;
     std::function<void(const project::MusicObject&)> onReveal;
     std::function<void(const project::MusicObject&)> onCompare;
-    std::function<void()> onBranchPicker, onSync, onPush, onPublish, onShowOutput, onCommandPalette;
+    std::function<void()> onBranchPicker, onSync, onPush, onPull, onFetch, onPublish, onShowOutput, onCommandPalette;
+    std::function<void(const std::string& commit, const juce::String& label)> onBranchFrom;
 
 private:
     class MessageEditor;
@@ -41,6 +42,7 @@ private:
     void runPrimary();
     void showCommitMenu();
     void showMoreMenu();
+    void showGraphFilter();
     void commitWith(const version::Author&, const std::string& message);
     void askForAuthor(std::function<void(version::Author)>);
     [[nodiscard]] bool ready() const;
@@ -52,6 +54,12 @@ private:
     IconButton commitIcon_ { Icon::check, juce::String::fromUTF8("커밋 (⌘Enter)") };
     IconButton refresh_ { Icon::refresh, juce::String::fromUTF8("새로고침") };
     IconButton more_ { Icon::more, juce::String::fromUTF8("보기 및 기타 작업…") };
+    IconButton graphFilter_ { Icon::filter, juce::String::fromUTF8("그래프 브랜치 필터와 커밋 검색") };
+    IconButton graphFetch_ { Icon::fetch, juce::String::fromUTF8("가져오기 (fetch)") };
+    IconButton graphPull_ { Icon::pull, juce::String::fromUTF8("내려받기 (pull)") };
+    IconButton graphPush_ { Icon::push, juce::String::fromUTF8("밀어넣기 (push)") };
+    IconButton graphRefresh_ { Icon::refresh, juce::String::fromUTF8("그래프 새로고침") };
+    IconButton graphCurrent_ { Icon::target, juce::String::fromUTF8("현재 커밋으로 이동") };
     std::unique_ptr<MessageEditor> message_;
     juce::TextButton primary_, dropdown_;
     std::unique_ptr<Section> changesHeader_, graphHeader_;

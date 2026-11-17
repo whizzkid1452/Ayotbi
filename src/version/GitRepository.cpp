@@ -426,7 +426,7 @@ storage::StoreResult<GraphPage> GitRepository::graphHistory(int limit, std::size
             "브랜치 이력이 바뀌었습니다. 그래프를 새로고침해주세요.");
 
         std::vector<std::string> args { "log", "--topo-order", "--decorate=short", "--skip=" + std::to_string(offset),
-            "--max-count=" + std::to_string(limit + 1), "-z", "--format=%H%x00%P%x00%D%x00%an%x00%s" };
+            "--max-count=" + std::to_string(limit + 1), "-z", "--format=%H%x00%P%x00%D%x00%an%x00%s%x00%ae%x00%at%x00%b" };
         const auto firstTip = args.size();
         for (const auto& tip : page.references)
             if (reference.empty() || tip.name == reference) args.push_back(tip.commit);
@@ -441,18 +441,20 @@ storage::StoreResult<GraphPage> GitRepository::graphHistory(int limit, std::size
         require(page.references == readReferences(), "git_graph_changed",
             "조회 중 브랜치 이력이 바뀌었습니다. 그래프를 새로고침해주세요.");
         const auto fields = split(raw, '\0');
-        require(fields.size() % 5 == 0, "git_graph", "Git 그래프의 커밋 메타데이터가 유효하지 않습니다.");
+        constexpr std::size_t width = 8;
+        require(fields.size() % width == 0, "git_graph", "Git 그래프의 커밋 메타데이터가 유효하지 않습니다.");
 
-        const auto rowCount = std::min(fields.size() / 5, static_cast<std::size_t>(limit));
+        const auto rowCount = std::min(fields.size() / width, static_cast<std::size_t>(limit));
         page.entries.reserve(rowCount);
-        for (std::size_t index = 0; index < rowCount * 5; index += 5) {
+        for (std::size_t index = 0; index < rowCount * width; index += width) {
             const auto parents = split(fields[index + 1], ' ');
             require(oid(fields[index]) && std::all_of(parents.begin(), parents.end(), oid),
                 "git_graph", "Git 그래프의 커밋 식별자가 유효하지 않습니다.");
-            page.entries.push_back({ fields[index], fields[index + 4], fields[index + 3], fields[index + 2], parents });
+            page.entries.push_back({ fields[index], fields[index + 4], fields[index + 3], fields[index + 2], parents,
+                fields[index + 5], fields[index + 6], trim(fields[index + 7]) });
         }
 
-        page.hasMore = fields.size() / 5 > rowCount;
+        page.hasMore = fields.size() / width > rowCount;
         return page;
     } catch (const std::exception& failure) { return detail::error(failure); }
 }

@@ -53,6 +53,7 @@ private:
     void revealObject(const project::MusicObject&);
     void requestBranchPicker();
     void openBranchPicker();
+    void askBranchName(std::optional<std::string> commit, juce::String origin);
     void openCommandPalette();
 
     [[nodiscard]] bool isDetailTab(const juce::TextButton*) const;

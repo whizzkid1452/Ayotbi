@@ -8,6 +8,7 @@
 #include "VersionPanel.h"
 #include "VersionReviewPanel.h"
 #include "WorkspaceColours.h"
+#include "QuickPick.h"
 
 #include <array>
 
@@ -280,7 +281,7 @@ private:
     juce::ListBox list_;
 };
 
-// The commit graph: lanes, branch labels, a branch filter and message search.
+// The commit graph: lanes, branch and remote badges, a hover card per commit, and a context menu.
 class SourceControlPanel::Graph final : public juce::Component, private juce::ListBoxModel {
 public:
     explicit Graph(SourceControlPanel& owner) : owner_(owner), list_(tr("Git 커밋 그래프"), this)
@@ -288,20 +289,9 @@ public:
         list_.setRowHeight(rowHeight + 2);
         list_.setColour(juce::ListBox::backgroundColourId, sidebar);
         list_.setTitle(tr("Git 커밋 그래프"));
-        reference_.setTitle(tr("그래프 브랜치 필터"));
-        reference_.onChange = [this] {
-            const auto index = reference_.getSelectedId() - 2;
-            if (index >= 0 && index < static_cast<int>(references_.size()))
-                owner_.controller_.selectVersionGraphReference(references_[static_cast<std::size_t>(index)].name);
-            else if (reference_.getSelectedId() == 1)
-                owner_.controller_.selectVersionGraphReference({});
-        };
-        search_.setTitle(tr("불러온 커밋 검색"));
-        search_.setTextToShowWhenEmpty(tr("메시지·작성자·SHA 검색"), disabled);
-        search_.onTextChange = [this] { searchGraph(false); };
-        search_.onReturnKey = [this] { searchGraph(true); };
         more_.onClick = [this] { owner_.controller_.loadMoreVersions(); };
-        for (auto* component : std::initializer_list<juce::Component*> { &list_, &reference_, &search_, &more_ }) addAndMakeVisible(component);
+        addAndMakeVisible(list_);
+        addChildComponent(more_);
     }
 
     ~Graph() override { list_.setModel(nullptr); }
@@ -309,41 +299,35 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        auto filters = area.removeFromTop(controlHeight);
-        reference_.setBounds(filters.removeFromLeft(filters.getWidth() * 2 / 5));
-        filters.removeFromLeft(4);
-        search_.setBounds(filters);
-        area.removeFromTop(4);
         if (more_.isVisible()) more_.setBounds(area.removeFromBottom(controlHeight));
         list_.setBounds(area);
+    }
+
+    [[nodiscard]] const std::vector<version::GraphReference>& references() const { return references_; }
+    [[nodiscard]] const std::vector<version::GraphEntry>& commits() const { return commits_; }
+
+    void reveal(const std::string& commit)
+    {
+        const auto found = std::find_if(commits_.begin(), commits_.end(), [&](const auto& entry) { return entry.commit == commit; });
+        if (found == commits_.end()) return;
+        const auto row = static_cast<int>(found - commits_.begin());
+        list_.selectRow(row);
+        list_.scrollToEnsureRowIsOnscreen(row);
     }
 
     void update()
     {
         const auto& page = owner_.controller_.versionGraph();
-        const bool ready = owner_.ready();
-        reference_.setEnabled(ready && !page.references.empty());
-        more_.setEnabled(ready && page.hasMore);
+        more_.setEnabled(owner_.ready() && page.hasMore);
         if (more_.isVisible() != page.hasMore) {
             more_.setVisible(page.hasMore);
             resized();
         }
-
-        if (references_ != page.references || reference_.getNumItems() == 0) {
-            references_ = page.references;
-            reference_.clear(juce::dontSendNotification);
-            reference_.addItem(tr("모든 브랜치"), 1);
-            for (std::size_t index = 0; index < references_.size(); ++index) {
-                const auto name = juce::String::fromUTF8(references_[index].name.c_str());
-                reference_.addItem(name.startsWith("refs/heads/") ? name.substring(11) : refLabel(name.substring(13).toStdString()),
-                    static_cast<int>(index) + 2);
-            }
-        }
-        const auto& reference = owner_.controller_.versionGraphReference();
-        const auto active = std::find_if(references_.begin(), references_.end(), [&](const auto& entry) { return entry.name == reference; });
-        reference_.setSelectedId(active == references_.end() ? 1 : static_cast<int>(active - references_.begin()) + 2, juce::dontSendNotification);
-
-        if (commits_ == page.entries) return;
+        references_ = page.references;
+        const auto& repository = owner_.controller_.versionRepository();
+        const auto head = repository && repository->head ? *repository->head : std::string {};
+        if (commits_ == page.entries && head == head_) return;
+        head_ = head;
         const int selected = list_.getSelectedRow();
         const auto commit = selected >= 0 && selected < getNumRows() ? commits_[static_cast<std::size_t>(selected)].commit : std::string {};
         commits_ = page.entries;
@@ -361,24 +345,23 @@ private:
         int lane = 0, colour = 0, width = 1;
         std::vector<Link> incoming, outgoing;
     };
+    struct Badge { juce::String text; bool remote = false, head = false; };
 
-    void searchGraph(bool next)
+    static std::vector<Badge> badges(const std::string& references)
     {
-        const auto query = search_.getText().trim();
-        const int count = getNumRows();
-        if (query.isEmpty() || count == 0) return;
-
-        const int start = next ? list_.getSelectedRow() + 1 : 0;
-        for (int offset = 0; offset < count; ++offset) {
-            const int index = (start + offset) % count;
-            const auto& commit = commits_[static_cast<std::size_t>(index)];
-            if (!getNameForRow(index).containsIgnoreCase(query) && !juce::String(commit.commit).containsIgnoreCase(query)) continue;
-
-            list_.selectRow(index);
-            list_.scrollToEnsureRowIsOnscreen(index);
-            return;
+        std::vector<Badge> result;
+        for (auto part : juce::StringArray::fromTokens(juce::String::fromUTF8(references.c_str()), ",", {})) {
+            part = part.trim();
+            if (part.isEmpty() || part == "HEAD") continue;
+            Badge badge;
+            badge.head = part.startsWith("HEAD -> ");
+            if (badge.head) part = part.fromFirstOccurrenceOf("HEAD -> ", false, false);
+            if (part.startsWith("tag: ")) part = part.substring(5);
+            badge.remote = part.startsWith("ayotbi/");
+            badge.text = refLabel(part.toStdString());
+            result.push_back(badge);
         }
-        list_.deselectAllRows();
+        return result;
     }
 
     void layoutLanes()
@@ -433,7 +416,25 @@ private:
     {
         if (index < 0 || index >= getNumRows()) return {};
         const auto& commit = commits_[static_cast<std::size_t>(index)];
-        return juce::String(commit.subject) + " · " + juce::String(commit.commit.substr(0, 8)) + " · " + juce::String(commit.author);
+        return juce::String::fromUTF8(commit.subject.c_str()) + " · " + juce::String(commit.commit.substr(0, 8)) + " · "
+            + juce::String::fromUTF8(commit.author.c_str());
+    }
+
+    juce::String getTooltipForRow(int index) override
+    {
+        if (index < 0 || index >= getNumRows()) return {};
+        const auto& commit = commits_[static_cast<std::size_t>(index)];
+        juce::String card = juce::String::fromUTF8(commit.subject.c_str());
+        if (!commit.body.empty()) card += "\n\n" + juce::String::fromUTF8(commit.body.c_str());
+        card += "\n\n" + juce::String::fromUTF8(commit.author.c_str());
+        if (!commit.email.empty()) card += " <" + juce::String::fromUTF8(commit.email.c_str()) + ">";
+        if (!commit.timestamp.empty())
+            card += " · " + juce::Time(static_cast<juce::int64>(std::stoll(commit.timestamp)) * 1000).formatted("%Y-%m-%d %H:%M");
+        card += "\n" + juce::String(commit.commit);
+        juce::StringArray names;
+        for (const auto& badge : badges(commit.references)) names.add((badge.remote ? tr("원격 ") : tr("브랜치 ")) + badge.text);
+        if (!names.isEmpty()) card += "\n" + names.joinIntoString(" · ");
+        return card;
     }
 
     void paintListBoxItem(int index, juce::Graphics& g, int width, int height, bool selected) override
@@ -441,6 +442,7 @@ private:
         if (index < 0 || index >= getNumRows()) return;
         const auto& row = lanes_[static_cast<std::size_t>(index)];
         const auto& commit = commits_[static_cast<std::size_t>(index)];
+        const bool head = commit.commit == head_;
         if (selected) g.fillAll(selectionFill);
 
         const auto x = [](int lane) { return 12.0f + 12.0f * static_cast<float>(std::min(lane, maxVisibleLanes - 1)); };
@@ -458,21 +460,51 @@ private:
         for (const auto& link : row.outgoing) draw(link, y, static_cast<float>(height));
 
         g.setColour(colour(row.colour));
-        g.fillEllipse(x(row.lane) - 4.0f, y - 4.0f, 8.0f, 8.0f);
-        const int textX = 20 + 12 * std::min(row.width, maxVisibleLanes);
-        const auto ref = refLabel(commit.references);
-        const int labelWidth = ref.isEmpty() ? 0 : std::min(96, std::max(0, width - textX - 86));
-        g.setColour(workspaceColours::text);
-        g.setFont(bodyFont());
-        g.drawText(juce::String(commit.subject), textX, 1, std::max(0, width - textX - labelWidth - 4), height - 2,
-            juce::Justification::centredLeft, true);
-        if (labelWidth > 0) {
-            g.setColour(raised);
-            g.fillRoundedRectangle(static_cast<float>(width - labelWidth), y - 8.0f, static_cast<float>(labelWidth - 3), 16.0f, 3.0f);
-            g.setColour(infoColour);
-            g.setFont(captionFont());
-            g.drawText(ref, width - labelWidth + 4, 0, labelWidth - 10, height, juce::Justification::centredLeft, true);
+        if (head) {
+            g.setColour(sidebar);
+            g.fillEllipse(x(row.lane) - 5.0f, y - 5.0f, 10.0f, 10.0f);
+            g.setColour(colour(row.colour));
+            g.drawEllipse(x(row.lane) - 5.0f, y - 5.0f, 10.0f, 10.0f, 2.0f);
+        } else {
+            g.fillEllipse(x(row.lane) - 4.0f, y - 4.0f, 8.0f, 8.0f);
         }
+
+        auto area = juce::Rectangle<int>(20 + 12 * std::min(row.width, maxVisibleLanes), 0, 0, height).withRight(width - 4);
+        const auto badgeFont = juce::Font(captionFont());
+        for (const auto& badge : badges(commit.references)) {
+            const auto label = (badge.remote ? juce::String::fromUTF8("☁ ") : juce::String()) + badge.text;
+            const auto badgeWidth = juce::jmin(110, juce::GlyphArrangement::getStringWidthInt(badgeFont, label) + 12);
+            if (area.getWidth() < badgeWidth + 60) break;
+            const auto bounds = area.removeFromRight(badgeWidth).withSizeKeepingCentre(badgeWidth, 16).toFloat();
+            area.removeFromRight(3);
+            g.setColour(badge.head ? accent.withAlpha(0.22f) : raised);
+            g.fillRoundedRectangle(bounds, 8.0f);
+            g.setColour(badge.head ? accent : badge.remote ? infoColour : secondary);
+            g.setFont(badgeFont);
+            g.drawText(label, bounds.reduced(6.0f, 0.0f), juce::Justification::centred, true);
+        }
+        g.setColour(workspaceColours::text);
+        g.setFont(head ? strongFont(bodySize) : bodyFont());
+        g.drawText(juce::String::fromUTF8(commit.subject.c_str()), area.reduced(0, 1), juce::Justification::centredLeft, true);
+    }
+
+    void listBoxItemClicked(int index, const juce::MouseEvent& event) override
+    {
+        if (!event.mods.isPopupMenu() || index < 0 || index >= getNumRows()) return;
+        list_.selectRow(index);
+        const auto commit = commits_[static_cast<std::size_t>(index)];
+        const bool available = owner_.ready();
+        juce::PopupMenu menu;
+        menu.addItem(tr("부모와 비교"), available && !commit.parents.empty(), false, [this, index] { compare(index); });
+        menu.addItem(tr("여기서 브랜치 만들기…"), available, false, [this, commit] {
+            if (owner_.onBranchFrom) owner_.onBranchFrom(commit.commit, juce::String(commit.commit.substr(0, 8)));
+        });
+        menu.addSeparator();
+        menu.addItem(tr("커밋 SHA 복사"), [commit] { juce::SystemClipboard::copyTextToClipboard(commit.commit); });
+        menu.addItem(tr("커밋 메시지 복사"), [commit] {
+            juce::SystemClipboard::copyTextToClipboard(juce::String::fromUTF8((commit.subject + (commit.body.empty() ? "" : "\n\n" + commit.body)).c_str()));
+        });
+        menu.showMenuAsync({});
     }
 
     void listBoxItemDoubleClicked(int index, const juce::MouseEvent&) override { compare(index); }
@@ -508,12 +540,11 @@ private:
 
     SourceControlPanel& owner_;
     juce::ListBox list_;
-    juce::ComboBox reference_;
-    juce::TextEditor search_;
     juce::TextButton more_ { juce::String::fromUTF8("이전 커밋 더 보기") };
     std::vector<version::GraphEntry> commits_;
     std::vector<version::GraphReference> references_;
     std::vector<Lanes> lanes_;
+    std::string head_;
 };
 
 SourceControlPanel::SourceControlPanel(DesktopController& controller)
@@ -551,6 +582,16 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller)
     message_->onTextChange = [this] { resized(); };
     changesHeader_->onToggle = [this] { resized(); };
     graphHeader_->onToggle = [this] { resized(); };
+    for (auto* action : { &graphFilter_, &graphFetch_, &graphPull_, &graphPush_, &graphRefresh_, &graphCurrent_ })
+        graphHeader_->addAction(*action);
+    graphFilter_.onClick = [this] { showGraphFilter(); };
+    graphFetch_.onClick = [this] { if (onFetch) onFetch(); };
+    graphPull_.onClick = [this] { if (onPull) onPull(); };
+    graphPush_.onClick = [this] { if (onPush) onPush(); };
+    graphRefresh_.onClick = [this] { if (ready()) controller_.refreshVersions(); };
+    graphCurrent_.onClick = [this] {
+        if (const auto& repository = controller_.versionRepository(); repository && repository->head) graph_->reveal(*repository->head);
+    };
     startTimerHz(5);
     refreshState();
 }
@@ -681,6 +722,13 @@ void SourceControlPanel::refreshState()
         dropdown_.setEnabled(primary_.isEnabled());
     }
     refresh_.setEnabled(available);
+    const bool linked = controller_.remoteLink().has_value();
+    graphFetch_.setVisible(onFetch != nullptr);
+    graphPull_.setVisible(onPull != nullptr);
+    graphPush_.setVisible(onPush != nullptr);
+    for (auto* action : { &graphFetch_, &graphPull_, &graphPush_ }) action->setEnabled(available && linked);
+    graphRefresh_.setEnabled(available);
+    graphFilter_.setToggleState(!controller_.versionGraphReference().empty(), juce::dontSendNotification);
 
     if (localStatus_.isNotEmpty() && controller_.versionStatus() != localStatusBase_) localStatus_.clear();
     const auto status = localStatus_.isNotEmpty() ? localStatus_ : controller_.versionStatus();
@@ -782,6 +830,35 @@ void SourceControlPanel::askForAuthor(std::function<void(version::Author)> compl
             }
             done({ name, email });
         }), false);
+}
+
+void SourceControlPanel::showGraphFilter()
+{
+    juce::PopupMenu menu;
+    const auto& current = controller_.versionGraphReference();
+    const bool available = ready();
+    menu.addItem(tr("모든 브랜치"), available, current.empty(), [this] { controller_.selectVersionGraphReference({}); });
+    juce::PopupMenu local, remote;
+    for (const auto& reference : graph_->references()) {
+        const auto name = juce::String::fromUTF8(reference.name.c_str());
+        const bool isLocal = name.startsWith("refs/heads/");
+        auto& target = isLocal ? local : remote;
+        target.addItem(isLocal ? name.substring(11) : refLabel(name.substring(13).toStdString()), available, reference.name == current,
+            [this, reference = reference.name] { controller_.selectVersionGraphReference(reference); });
+    }
+    menu.addSubMenu(tr("브랜치"), local, local.getNumItems() > 0);
+    menu.addSubMenu(tr("원격 브랜치"), remote, remote.getNumItems() > 0);
+    menu.addSeparator();
+    menu.addItem(tr("커밋 검색…"), !graph_->commits().empty(), false, [this] {
+        std::vector<QuickPickItem> items;
+        for (const auto& commit : graph_->commits()) {
+            const auto description = juce::String(commit.commit.substr(0, 8)) + " · " + juce::String::fromUTF8(commit.author.c_str());
+            items.push_back({ juce::String::fromUTF8(commit.subject.c_str()), description, {},
+                [this, sha = commit.commit] { graph_->reveal(sha); } });
+        }
+        if (auto* host = getParentComponent()) QuickPick::show(*host, tr("메시지·작성자·SHA로 커밋 검색"), std::move(items));
+    });
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(graphFilter_));
 }
 
 void SourceControlPanel::showCommitMenu()

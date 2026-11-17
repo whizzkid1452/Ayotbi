@@ -72,6 +72,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     statusBar_.onBranch = [this] { requestBranchPicker(); };
     sourceControl_.onBranchPicker = [this] { requestBranchPicker(); };
     sourceControl_.onCommandPalette = [this] { openCommandPalette(); };
+    sourceControl_.onBranchFrom = [this](const std::string& commit, const juce::String& label) { askBranchName(commit, label); };
     addAndMakeVisible(sidebarHandle_);
     sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
     sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(220, 480, dragOrigin_ + delta); resized(); };
@@ -420,11 +421,8 @@ void Workspace::requestBranchPicker()
     branchPickerStage_ = 1;
 }
 
-void Workspace::openBranchPicker()
+void Workspace::askBranchName(std::optional<std::string> commit, juce::String origin)
 {
-    const auto& repository = controller_.versionRepository();
-    if (!repository || !repository->initialised) return;
-
     const auto validate = [](const juce::String& name) -> juce::String {
         const auto branch = name.trim();
         if (branch.isEmpty()) return tr("브랜치 이름을 입력하세요.");
@@ -434,11 +432,18 @@ void Workspace::openBranchPicker()
             return tr("공백과 ~ ^ : ? * [ \\ 문자, ‘..’는 브랜치 이름에 쓸 수 없습니다.");
         return {};
     };
-    const auto createFrom = [this, validate](std::optional<std::string> commit, juce::String origin) {
-        QuickPick::ask(*this, tr("새 브랜치 이름"), origin.isEmpty() ? tr("현재 커밋에서 브랜치를 만들고 엽니다. Enter로 확인합니다.")
-                : origin + tr("에서 브랜치를 만들고 엽니다. Enter로 확인합니다."),
-            [this, commit](const juce::String& name) { controller_.createAndSwitchBranch(name.trim().toStdString(), commit); }, validate);
-    };
+    QuickPick::ask(*this, tr("새 브랜치 이름"), origin.isEmpty() ? tr("현재 커밋에서 브랜치를 만들고 엽니다. Enter로 확인합니다.")
+            : origin + tr("에서 브랜치를 만들고 엽니다. Enter로 확인합니다."),
+        [this, commit](const juce::String& name) { controller_.createAndSwitchBranch(name.trim().toStdString(), commit); }, validate);
+
+}
+
+void Workspace::openBranchPicker()
+{
+    const auto& repository = controller_.versionRepository();
+    if (!repository || !repository->initialised) return;
+
+    const auto createFrom = [this](std::optional<std::string> commit, juce::String origin) { askBranchName(std::move(commit), std::move(origin)); };
 
     std::vector<QuickPickItem> items;
     items.push_back({ tr("+ 새 브랜치 만들기…"), {}, {}, [createFrom] { createFrom({}, {}); } });

@@ -1,6 +1,7 @@
 #include "Timeline.h"
 #include "WorkspaceColours.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -254,7 +255,10 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         compSource_ = snapshot.project;
     }
 
+    refreshTimeLabels(project);
     double duration = 16;
+    const auto lastTimePoint = std::max(project.tempoMap.back().position, project.timeSignatures.back().position);
+    duration = std::max(duration, project::secondsAtTicks(project, lastTimePoint) + 4);
     if (const auto loop = controller_.playbackLoop())
         duration = std::max(duration, project::secondsAtTicks(project, loop->end) + 4);
     const auto audioDuration = [&](const auto& clips) {
@@ -458,7 +462,7 @@ std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce
     if (point.x < headerWidth || point.y < rulerHeight) return {};
 
     const auto source = controller_.snapshot();
-    const auto position = tickAtRuler(*source.project, static_cast<float>(point.x), controller_.snapStep());
+    const auto position = tickAtRuler(*source.project, static_cast<float>(point.x), controller_.gridDivision());
     if (!position) return {};
 
     const auto row = trackRowAt(point.y, source.project->trackOrder.size());
@@ -539,7 +543,7 @@ void Timeline::pasteCopied()
 
     const auto source = controller_.snapshot();
     const auto position = project::ticksAtSeconds(*source.project, controller_.positionSeconds());
-    if (position) paste(*clipboard_, project::snapTicks(*position, controller_.snapStep()), source);
+    if (position) paste(*clipboard_, project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()), source);
 }
 
 void Timeline::duplicateSelected()
@@ -613,12 +617,80 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     g.fillRect(right - 2, rulerHeight - 10, 2, 8);
 }
 
-std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& project, float x, project::Ticks snapStep) const
+std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& project, float x, project::GridDivision division) const
 {
     const auto seconds = juce::jlimit(0.0, 86400.0, (static_cast<double>(x) - headerWidth) / pixelsPerSecond_);
     if (const auto ticks = project::ticksAtSeconds(project, seconds))
-        return project::snapTicks(*ticks, snapStep);
+        return project::snapTimelineTicks(project, *ticks, division);
     return {};
+}
+
+void Timeline::refreshTimeLabels(const project::Project& project)
+{
+    std::map<project::Ticks, juce::String> labels;
+    for (const auto& tempo : project.tempoMap)
+        labels.emplace(tempo.position, juce::String(tempo.bpm) + " BPM");
+    for (const auto& meter : project.timeSignatures) {
+        auto& label = labels[meter.position];
+        if (label.isNotEmpty()) label += juce::String::fromUTF8(" · ");
+        label += juce::String(meter.numerator) + "/" + juce::String(meter.denominator);
+    }
+
+    timeLabels_.clear();
+    for (const auto& [position, label] : labels) {
+        const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, position) * pixelsPerSecond_);
+        if (!timeLabels_.empty()) {
+            auto& previous = timeLabels_.back().bounds;
+            previous.setWidth(std::clamp(x - previous.getX() - 3, 0, previous.getWidth()));
+        }
+        const auto width = label.getNumBytesAsUTF8() < 12 ? 73 : 113;
+        timeLabels_.push_back({ position, label, { x, timeLabelTop, width, timeLabelHeight } });
+    }
+}
+
+void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project) const
+{
+    const auto visible = g.getClipBounds();
+    const auto from = tickAtRuler(project, static_cast<float>(visible.getX()), project::GridDivision::off);
+    const auto to = tickAtRuler(project, static_cast<float>(visible.getRight()), project::GridDivision::off);
+    if (!from || !to) return;
+
+    const auto xAt = [&](project::Ticks tick) {
+        return headerWidth + static_cast<int>(project::secondsAtTicks(project, tick) * pixelsPerSecond_);
+    };
+    const auto subdivision = controller_.gridDivision() == project::GridDivision::bar ? project::Ticks {} : controller_.snapStep();
+    for (auto bar = project::barAt(project, *from); bar && bar->start <= *to;) {
+        if (bar->start.value > std::numeric_limits<std::int64_t>::max() - bar->length.value) break;
+        const auto startX = xAt(bar->start);
+        const auto end = project::Ticks { bar->start.value + bar->length.value };
+        const auto endX = xAt(end);
+        g.setColour(grid);
+        g.drawVerticalLine(startX, 0, static_cast<float>(getHeight()));
+        g.setColour(secondary);
+        g.drawText(juce::String(static_cast<juce::int64>(bar->index + 1)), startX + 6, 0,
+            std::max(0, endX - startX - 8), timeLabelTop, juce::Justification::centredLeft);
+
+        if (subdivision.value > 0 && subdivision < bar->length) {
+            g.setColour(grid.withMultipliedAlpha(0.55f));
+            auto lastX = startX;
+            for (auto offset = subdivision.value; offset < bar->length.value; offset += subdivision.value) {
+                const auto x = xAt({ bar->start.value + offset });
+                if (x - lastX < 8 || endX - x < 8) continue;
+                g.drawVerticalLine(x, static_cast<float>(rulerHeight), static_cast<float>(getHeight()));
+                lastX = x;
+            }
+        }
+        bar = project::barAt(project, end);
+    }
+
+    for (const auto& label : timeLabels_) {
+        if (!label.bounds.intersects(visible)) continue;
+
+        g.setColour(accent.withAlpha(0.15f));
+        g.fillRoundedRectangle(label.bounds.toFloat(), 3.0f);
+        g.setColour(accent);
+        g.drawText(label.text, label.bounds.reduced(5, 0), juce::Justification::centredLeft, true);
+    }
 }
 
 void Timeline::paint(juce::Graphics& g)
@@ -632,30 +704,10 @@ void Timeline::paint(juce::Graphics& g)
     paintPlaybackLoop(g, project);
     g.setFont(juce::FontOptions(12.0f));
     g.setColour(secondary);
-    g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, rulerHeight, juce::Justification::centredLeft);
-    const auto barStep = project::gridStep(project, project::GridDivision::bar).value();
-    const double secondsPerBar = project::secondsAtTicks(project, barStep);
-    const auto snapStep = controller_.snapStep();
-    const double snapPixels = project::secondsAtTicks(project, snapStep) * pixelsPerSecond_;
-    if (snapStep.value > 0 && snapStep < barStep && snapPixels >= 8.0) {
-        const int first = std::max(0, static_cast<int>((visible.getX() - headerWidth) / snapPixels));
-        const int last = static_cast<int>((visible.getRight() - headerWidth) / snapPixels) + 1;
-        g.setColour(grid.withMultipliedAlpha(0.55f));
-        for (int index = first; index <= last; ++index) {
-            const int x = headerWidth + static_cast<int>(index * snapPixels);
-            g.drawVerticalLine(x, static_cast<float>(rulerHeight), static_cast<float>(getHeight()));
-        }
-    }
-
-    const int firstBar = std::max(0, static_cast<int>((visible.getX() - headerWidth) / pixelsPerSecond_ / secondsPerBar));
-    const int lastBar = static_cast<int>((visible.getRight() - headerWidth) / pixelsPerSecond_ / secondsPerBar) + 1;
-    for (int bar = firstBar; bar <= lastBar; ++bar) {
-        const int x = headerWidth + static_cast<int>(bar * secondsPerBar * pixelsPerSecond_);
-        g.setColour(grid); g.drawVerticalLine(x, 0, static_cast<float>(getHeight()));
-        g.setColour(juce::Colour(0xff9baabd));
-        const auto barLabelHeight = project.markers.empty() ? rulerHeight : 20;
-        g.drawText(juce::String(bar + 1), x + 8, 0, 80, barLabelHeight, juce::Justification::centredLeft);
-    }
+    g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, timeLabelTop, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("BPM · 박자표"), 20, timeLabelTop, headerWidth - 28, timeLabelHeight,
+        juce::Justification::centredLeft);
+    paintTimeGrid(g, project);
     for (const auto& [id, marker] : project.markers) {
         (void)id;
         const auto seconds = project::secondsAtTicks(project, marker.position);
@@ -665,8 +717,8 @@ void Timeline::paint(juce::Graphics& g)
         if (x < visible.getX() - 140 || x > visible.getRight()) continue;
 
         g.setColour(juce::Colour(0xffd9a1fb));
-        g.fillRect(x, 21, 2, 14);
-        g.drawText(juce::String(marker.name), x + 5, 18, 135, 20, juce::Justification::centredLeft, true);
+        g.fillRect(x, 39, 2, 14);
+        g.drawText(juce::String(marker.name), x + 5, 36, 135, 20, juce::Justification::centredLeft, true);
     }
 
     for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
@@ -767,11 +819,89 @@ void Timeline::paint(juce::Graphics& g)
     g.fillEllipse(static_cast<float>(playhead - 4), 8, 8, 8);
 }
 
+void Timeline::showTempoEditor(project::Ticks position)
+{
+    showTempoEditor(position, controller_.snapshot());
+}
+
+void Timeline::showTempoEditor(project::Ticks position, const project::ProjectSnapshot& source)
+{
+    const auto& map = source.project->tempoMap;
+    const auto current = std::ranges::upper_bound(map, position, {}, &project::TempoPoint::position);
+    const auto bpm = std::prev(current)->bpm;
+    auto dialog = std::make_shared<juce::AlertWindow>(juce::String::fromUTF8("템포"), "20~300 BPM",
+        juce::MessageBoxIconType::NoIcon, this);
+    dialog->addTextEditor("bpm", juce::String(bpm), "BPM");
+    dialog->getTextEditor("bpm")->setInputRestrictions(12, "0123456789.");
+    dialog->addButton(juce::String::fromUTF8("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), dialog, source, position](int result) {
+            if (!safe || result != 1) return;
+
+            const auto input = dialog->getTextEditorContents("bpm").trim();
+            const auto bpm = input.removeCharacters(".").isEmpty() || input.indexOfChar('.') != input.lastIndexOfChar('.')
+                ? std::numeric_limits<double>::quiet_NaN() : input.getDoubleValue();
+            safe->controller_.editTempo(bpm, source, position);
+        }));
+}
+
+void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::ProjectSnapshot& source)
+{
+    const auto& model = *source.project;
+    const auto hit = std::ranges::find_if(timeLabels_, [&](const auto& label) { return label.bounds.contains(event.getPosition()); });
+    const auto cursor = hit == timeLabels_.end()
+        ? tickAtRuler(model, event.position.x, project::GridDivision::off) : std::optional(hit->position);
+    if (!cursor) return;
+
+    const auto meterPosition = project::snapTimelineTicks(model, *cursor, project::GridDivision::bar);
+    const auto bar = project::barAt(model, meterPosition);
+    if (!bar) return;
+
+    const auto tempoPosition = hit == timeLabels_.end()
+        ? project::snapTimelineTicks(model, *cursor, controller_.gridDivision()) : *cursor;
+    const auto tempo = std::ranges::find(model.tempoMap, tempoPosition, &project::TempoPoint::position);
+    const auto meter = std::ranges::find(model.timeSignatures, meterPosition, &project::TimeSignature::position);
+    const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
+    const auto safe = juce::Component::SafePointer(this);
+    juce::PopupMenu menu;
+    menu.addItem(juce::String::fromUTF8(tempo == model.tempoMap.end() ? "BPM 추가…" : "BPM 변경…"),
+        available, false, [safe, source, tempoPosition] { if (safe) safe->showTempoEditor(tempoPosition, source); });
+
+    juce::PopupMenu signatures;
+    for (const auto& [numerator, denominator] : { std::pair { 3, 4 }, std::pair { 4, 4 }, std::pair { 6, 8 } }) {
+        const auto label = juce::String(numerator) + "/" + juce::String(denominator);
+        const bool checked = meter != model.timeSignatures.end() && meter->numerator == numerator && meter->denominator == denominator;
+        signatures.addItem(label, available, checked, [safe, source, meterPosition, numerator, denominator] {
+            if (safe) safe->controller_.editMeter(numerator, denominator, source, meterPosition);
+        });
+    }
+    menu.addSubMenu(juce::String(static_cast<juce::int64>(bar->index + 1)) + juce::String::fromUTF8("마디 박자표"), signatures, available);
+    if (tempoPosition.value > 0 && tempo != model.tempoMap.end()) {
+        menu.addItem(juce::String::fromUTF8("BPM 제거"), available, false, [safe, source, tempoPosition] {
+            if (safe) safe->controller_.removeTimePoint(project::TimeMapKind::tempo, tempoPosition, source);
+        });
+    }
+    if (meterPosition.value > 0 && meter != model.timeSignatures.end()) {
+        menu.addItem(juce::String::fromUTF8("박자표 제거"), available, false, [safe, source, meterPosition] {
+            if (safe) safe->controller_.removeTimePoint(project::TimeMapKind::meter, meterPosition, source);
+        });
+    }
+
+    const auto screen = event.getScreenPosition();
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screen.x, screen.y, 1, 1 }));
+}
+
 void Timeline::mouseDoubleClick(const juce::MouseEvent& event)
 {
-    if (!event.mods.isLeftButtonDown() || controller_.inputActive() || !onMidiEdit) return;
+    if (!event.mods.isLeftButtonDown() || controller_.inputActive()) return;
     const auto source = controller_.snapshot();
-    if (const auto* hit = clipAt(*source.project, source.project->midiClips, event.getPosition())) onMidiEdit(hit->first);
+    if (std::ranges::any_of(timeLabels_, [&](const auto& label) { return label.bounds.contains(event.getPosition()); })) {
+        showTimeMenu(event, source);
+        return;
+    }
+    if (onMidiEdit)
+        if (const auto* hit = clipAt(*source.project, source.project->midiClips, event.getPosition())) onMidiEdit(hit->first);
 }
 
 void Timeline::mouseDown(const juce::MouseEvent& event)
@@ -794,10 +924,13 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         if (event.y >= rulerHeight) return;
     }
     if (event.y < rulerHeight) {
-        if (!popup && event.mods.isShiftDown() && event.x >= headerWidth) {
-            const auto step = controller_.snapStep();
-            if (const auto position = tickAtRuler(project, event.position.x, step))
-                loopGesture_ = LoopGesture { source, *position, *position, step };
+        if (event.x < headerWidth) return;
+        if (popup) {
+            showTimeMenu(event, source);
+        } else if (event.mods.isShiftDown()) {
+            const auto division = controller_.gridDivision();
+            if (const auto position = tickAtRuler(project, event.position.x, division))
+                loopGesture_ = LoopGesture { source, *position, *position, division };
         }
         return;
     }
@@ -827,7 +960,7 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         selectClips(std::move(selection), hit->first);
         if (!popup) {
             gesture_ = Gesture { source, hit->first, hit->second, hit->second, mode,
-                event.position.x, controller_.snapStep(), selected_, {} };
+                event.position.x, controller_.gridDivision(), selected_, {} };
         }
         return true;
     };
@@ -859,7 +992,7 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
     const auto target = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
     if (!target) return;
 
-    auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTicks(*target, gesture.snapStep).value - anchor.value;
+    auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTimelineTicks(project, *target, gesture.gridDivision).value - anchor.value;
     const auto row = trackRowAt(event.y, project.trackOrder.size());
     auto vertical = row ? static_cast<std::ptrdiff_t>(*row) - anchorRow : 0;
     for (const auto& id : gesture.moving) {
@@ -888,7 +1021,7 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
 void Timeline::mouseDrag(const juce::MouseEvent& event)
 {
     if (loopGesture_) {
-        if (const auto position = tickAtRuler(*loopGesture_->source.project, event.position.x, loopGesture_->snapStep))
+        if (const auto position = tickAtRuler(*loopGesture_->source.project, event.position.x, loopGesture_->gridDivision))
             loopGesture_->current = *position;
         repaint();
         return;
@@ -912,7 +1045,7 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
         if (!position) return;
 
-        const auto adjusted = delta == 0.0 ? edge : project::snapTicks(*position, gesture.snapStep);
+        const auto adjusted = delta == 0.0 ? edge : project::snapTimelineTicks(project, *position, gesture.gridDivision);
         if (trimLeft) {
             const auto earliest = -std::min(midi->position.value, midi->sourceOffset.value);
             const auto distance = std::clamp(adjusted.value - edge.value, earliest, midi->length.value - 1);
@@ -935,10 +1068,10 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     auto preview = original;
     const double start = project::secondsAtTicks(project, original.position);
     const auto snappedDelta = [&](double edge) {
-        if (gesture.snapStep.value == 0 || delta == 0.0) return delta;
+        if (gesture.gridDivision == project::GridDivision::off || delta == 0.0) return delta;
         const auto ticks = project::ticksAtSeconds(project, std::max(0.0, edge + delta));
         if (!ticks) return delta;
-        return project::secondsAtTicks(project, project::snapTicks(*ticks, gesture.snapStep)) - edge;
+        return project::secondsAtTicks(project, project::snapTimelineTicks(project, *ticks, gesture.gridDivision)) - edge;
     };
 
     if (gesture.mode == DragMode::fadeIn || gesture.mode == DragMode::fadeOut) {
@@ -972,7 +1105,7 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
     if (loopGesture_) {
         const auto pending = std::exchange(loopGesture_, std::nullopt);
         const auto source = controller_.snapshot();
-        const auto end = tickAtRuler(*source.project, event.position.x, pending->snapStep);
+        const auto end = tickAtRuler(*source.project, event.position.x, pending->gridDivision);
         if (end && *end != pending->origin && source.generation == pending->source.generation
             && source.revision == pending->source.revision)
             controller_.setPlaybackLoop(std::min(pending->origin, *end), std::max(pending->origin, *end));

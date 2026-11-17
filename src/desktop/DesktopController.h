@@ -171,7 +171,9 @@ public:
         std::optional<project::Id> undoGroup);
     bool setPluginBypassed(const project::Id&, bool, const project::ProjectSnapshot& expected);
     [[nodiscard]] storage::StoreResult<PluginLatencyStatus> pluginLatencyStatus() const;
-    bool editTempo(double bpm, const project::ProjectSnapshot& expected);
+    bool editTempo(double bpm, const project::ProjectSnapshot& expected, project::Ticks position = {});
+    bool editMeter(int numerator, int denominator, const project::ProjectSnapshot& expected, project::Ticks position = {});
+    bool removeTimePoint(project::TimeMapKind, project::Ticks position, const project::ProjectSnapshot& expected);
     [[nodiscard]] project::GridDivision gridDivision() const;
     [[nodiscard]] project::Ticks snapStep() const;
     void setGridDivision(project::GridDivision);
@@ -216,6 +218,7 @@ public:
     std::function<void()> onChange;
 
 private:
+    bool applyTimeMapEdit(std::variant<project::Apply, project::ValidationIssues>, const project::ProjectSnapshot& expected);
     struct PluginParameterEdit {
         project::Id generation, pluginId;
         std::string parameterId;

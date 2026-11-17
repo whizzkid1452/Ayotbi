@@ -9,18 +9,25 @@ namespace te = tracktion::engine;
 namespace {
 std::string newId() { return juce::Uuid().toString().toStdString(); }
 
-MidiBackup backup(te::MidiClip& clip)
+MidiBackup backup(te::MidiClip& clip, const project::Project& project)
 {
     auto sequence = clip.getSequence().exportToPlaybackMidiSequence(clip, te::MidiList::TimeBase::beatsRaw, false);
     const auto& tempo = clip.edit.tempoSequence;
-    const auto start = tempo.toBeats(clip.getPosition().getStart()).inBeats();
-    const auto meter = tempo.getTimeSig(0)->denominator.get();
-    const auto ticksPerEngineBeat = clip.edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
-        ? 960.0 * 4.0 / meter : 960.0;
+    const auto start = project::ticksAtSeconds(project, clip.getPosition().getStart().inSeconds());
+    if (!start) throw std::runtime_error("Cannot resolve the MIDI backup start");
+
+    const auto contentStart = clip.getContentStartBeat();
     for (int index = 0; index < sequence.getNumEvents(); ++index) {
         auto& message = sequence.getEventPointer(index)->message;
-        message.setTimeStamp(std::max(0.0, (message.getTimeStamp() - start) * ticksPerEngineBeat));
+        const auto beat = contentStart + tracktion::BeatDuration::fromBeats(message.getTimeStamp());
+        const auto seconds = std::max(0.0, tempo.toTime(beat).inSeconds());
+        const auto tick = project::ticksAtSeconds(project, seconds);
+        if (!tick) throw std::runtime_error("Cannot resolve a MIDI backup event");
+
+        const auto relative = std::max<std::int64_t>(0, tick->value - start->value);
+        message.setTimeStamp(static_cast<double>(relative) * 960.0 / project.ticksPerQuarter);
     }
+
     juce::MidiFile file; file.setTicksPerQuarterNote(960); file.addTrack(sequence);
     juce::MemoryOutputStream output;
     if (!file.writeTo(output, 0)) throw std::runtime_error("Cannot encode the MIDI recording backup");
@@ -30,7 +37,7 @@ MidiBackup backup(te::MidiClip& clip)
 
 void appendTake(MidiRecordingResult& result, te::MidiClip& clip, const project::Project& project, const project::Id& trackId)
 {
-    result.backups.push_back(backup(clip));
+    result.backups.push_back(backup(clip, project));
     const auto& sequence = clip.getSequence();
     if (sequence.getNumSysExEvents() != 0) {
         result.error = storage::StoreError { "midi_events_unsupported", "SysEx가 포함된 녹음은 원본 MIDI 백업에서 확인해주세요.", {} };

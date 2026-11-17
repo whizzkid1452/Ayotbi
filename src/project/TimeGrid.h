@@ -11,10 +11,23 @@ inline constexpr double maxEditableBpm = 300.0;
 
 [[nodiscard]] bool supportedMeter(int numerator, int denominator);
 [[nodiscard]] std::optional<ValidationIssue> validatePlaybackTimeMap(const Project&);
-[[nodiscard]] std::variant<Apply, ValidationIssues> planMeterEdit(const Project&, int numerator, int denominator);
+struct BarPosition {
+    Ticks start;
+    Ticks length;
+    std::int64_t index = 0;
+};
+
+enum class TimeMapKind { tempo, meter };
+
+[[nodiscard]] std::optional<BarPosition> barAt(const Project&, Ticks);
+[[nodiscard]] Ticks snapTimelineTicks(const Project&, Ticks, GridDivision);
+[[nodiscard]] std::variant<Apply, ValidationIssues> planMeterEdit(
+    const Project&, int numerator, int denominator, Ticks position = {}, Id newId = {});
+[[nodiscard]] std::variant<Apply, ValidationIssues> planRemoveTimePoint(const Project&, TimeMapKind, Ticks);
 // A zero step means free movement. An empty result means the division cannot be expressed in whole ticks.
 [[nodiscard]] std::optional<Ticks> gridStep(const Project&, GridDivision);
 [[nodiscard]] Ticks snapTicks(Ticks value, Ticks step);
-[[nodiscard]] std::variant<Apply, ValidationIssues> planTempoEdit(const Project&, double bpm);
+[[nodiscard]] std::variant<Apply, ValidationIssues> planTempoEdit(
+    const Project&, double bpm, Ticks position = {}, Id newId = {});
 
 }

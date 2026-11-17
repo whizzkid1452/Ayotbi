@@ -54,7 +54,7 @@ private:
         success(repository.createBranch({ "unavailable", controller_->versionRepository()->branch, merged_ }));
         const auto candidate = success(repository.prepareWorkspace("unavailable", merged_));
         auto model = candidate.stored.project;
-        model.tempoMap.push_back({ "runtime-unavailable", { 960 }, 100 });
+        model.timeSignatures.push_back({ "off-bar-meter", { 960 }, 6, 8 });
 
         storage::ProjectStore target(candidate.folder);
         const auto saved = success(target.save({ std::make_shared<const project::Project>(model), "unavailable", 0 }, candidate.stored.documentHash));

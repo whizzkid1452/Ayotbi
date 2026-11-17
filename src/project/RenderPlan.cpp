@@ -28,6 +28,11 @@ double projectEndSeconds(const Project& model)
 std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, const RenderSettings& input)
 {
     auto issues = validateProject(model);
+    if (issues.empty()) {
+        if (auto issue = validatePlaybackTimeMap(model))
+            issues.push_back(std::move(*issue));
+    }
+
     const auto reject = [&](const char* path, const char* message) { issues.push_back({ path, "render_settings", message }); };
     if (input.sampleRateHz != 44100 && input.sampleRateHz != 48000 && input.sampleRateHz != 96000)
         reject("sampleRateHz", "샘플레이트는 44100, 48000, 96000 Hz 중 선택해주세요.");
@@ -41,8 +46,6 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
         reject("range", "출력 범위는 0초 이상, 24시간 이하이며 끝이 시작보다 커야 합니다.");
     if (input.timeoutSeconds < 1 || input.timeoutSeconds > 21600)
         reject("timeoutSeconds", "작업 제한 시간은 1초부터 6시간까지 설정할 수 있습니다.");
-    if (auto issue = validatePlaybackTimeMap(model))
-        issues.push_back(std::move(*issue));
     if (input.stems.size() > 64) reject("stems", "한 번에 최대 64개 트랙을 렌더할 수 있습니다.");
     std::set<Id> tracks;
     for (const auto& id : input.stems)

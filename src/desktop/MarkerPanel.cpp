@@ -121,7 +121,7 @@ private:
         if (create) {
             const auto at = project::ticksAtSeconds(*source_.project, controller_.positionSeconds());
             if (!at) return;
-            position = project::snapTicks(*at, controller_.snapStep());
+            position = project::snapTimelineTicks(*source_.project, *at, controller_.gridDivision());
         } else {
             const auto input = tick_.getText().toStdString();
             const auto parsed = std::from_chars(input.data(), input.data() + input.size(), position.value);

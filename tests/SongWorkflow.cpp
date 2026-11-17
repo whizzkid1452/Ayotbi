@@ -53,6 +53,10 @@ void makeMidi(const juce::File& file)
     add(juce::MidiMessage::controllerEvent(1, 64, 0), 600);
     add(juce::MidiMessage::noteOn(1, 67, static_cast<juce::uint8>(88)), 960);
     add(juce::MidiMessage::noteOff(1, 67), 1440);
+    add(juce::MidiMessage::noteOn(1, 64, static_cast<juce::uint8>(96)), 1680);
+    add(juce::MidiMessage::noteOff(1, 64), 2160);
+    add(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(92)), 2400);
+    add(juce::MidiMessage::noteOff(1, 69), 2880);
 
     juce::MidiFile midi;
     midi.setTicksPerQuarterNote(480);
@@ -147,7 +151,7 @@ private:
 
         settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
         settings_.stems = { audioTrack_, midiTrack_ };
-        require(std::abs(settings_.endSeconds - 1.75) < 0.000001, "Song arrangement length differs");
+        require(std::abs(settings_.endSeconds - 3.0) < 0.000001, "Song arrangement length differs");
         controller_->exportWav(settings_, output_);
         require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
         renderSong();
@@ -167,6 +171,32 @@ private:
         phase_ = Phase::saveAndRender;
     }
 
+    void renderTimeMap()
+    {
+        require(controller_->editMeter(4, 4, controller_->snapshot()), "Cannot set the initial 4/4");
+        controller_->seek(1.25);
+        require(controller_->editTempo(60.0, controller_->snapshot(), { 1920 }), "Cannot set the second tempo");
+        require(std::abs(controller_->positionSeconds() - 1.5) < 0.000001, "The playhead lost its musical position after tempo editing");
+        require(controller_->editMeter(6, 8, controller_->snapshot(), { 3840 }), "Cannot set the second meter");
+        require(controller_->editTempo(120.0, controller_->snapshot(), { 5280 }), "Cannot set a tempo inside 6/8");
+        require(controller_->execute(project::Undo {}) && controller_->snapshot().project->tempoMap.size() == 2
+            && controller_->execute(project::Redo {}) && controller_->snapshot().project->tempoMap.size() == 3,
+            "Time map edit did not round-trip through Undo/Redo");
+
+        const auto source = controller_->snapshot();
+        auto clip = source.project->audioClips.begin()->second;
+        clip.position = { 4320 };
+        clip.fadeIn = {};
+        clip.fadeOut = {};
+        clip.gainDb = 0;
+        require(controller_->execute(project::Apply { { project::Put<project::AudioClip> { "after-meter", clip } } }),
+            "Cannot add the audio clip after the meter change");
+
+        settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
+        require(std::abs(settings_.endSeconds - 4.75) < 0.000001, "Variable-tempo arrangement length differs");
+        controller_->saveAndExportWav(settings_, output_);
+    }
+
     void verifyWavs(const juce::File& folder, int frames)
     {
         const auto mix = readWav(folder.getChildFile("mix.wav"), frames);
@@ -176,6 +206,16 @@ private:
             "Song audio or VST3 MIDI stem is silent");
         require(midi.getRMSLevel(0, 40000, 4000) < 0.001f && midi.getRMSLevel(0, 53000, 12000) > 0.005f,
             "MIDI notes did not retain their positions at the current meter");
+
+        if (meterIndex_ == meters.size()) {
+            require(midi.getRMSLevel(0, 80000, 8000) > 0.005f && midi.getRMSLevel(0, 100000, 5000) < 0.001f,
+                "The MIDI note starting at the BPM change was not stretched to its expected duration");
+            require(midi.getRMSLevel(0, 130000, 5000) > 0.005f && midi.getRMSLevel(0, 153000, 5000) > 0.005f
+                && midi.getRMSLevel(0, 175000, 4000) < 0.001f && midi.getRMSLevel(0, 200000, 12000) > 0.005f,
+                "MIDI note positions did not follow the tempo and meter changes");
+            require(audio.getRMSLevel(0, 156000, 6000) < 0.001f && audio.getRMSLevel(0, 176000, 4000) > 0.12f
+                && audio.getRMSLevel(0, 219000, 5000) < 0.001f, "The audio clip moved or changed length unexpectedly");
+        }
 
         double error = 0;
         for (int channel = 0; channel < mix.getNumChannels(); ++channel)
@@ -206,10 +246,15 @@ private:
                 require(!controller_->dirty() && controller_->storedDocumentHash().has_value(),
                     "Song save failed: " + controller_->status().toStdString());
                 saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
-                const auto [numerator, denominator] = meters[meterIndex_];
+                const bool changingMeter = meterIndex_ == meters.size();
+                const auto [numerator, denominator] = changingMeter ? meters.front() : meters[meterIndex_];
                 const auto& meter = saved_.project.timeSignatures.front();
-                const auto meterName = std::to_string(numerator) + "/" + std::to_string(denominator);
+                const auto meterName = changingMeter ? std::string("4/4 to 6/8")
+                    : std::to_string(numerator) + "/" + std::to_string(denominator);
                 require(meter.numerator == numerator && meter.denominator == denominator, "Save lost the " + meterName + " meter");
+                if (changingMeter)
+                    require(saved_.project.timeSignatures.size() == 2 && saved_.project.tempoMap.size() == 3,
+                        "Save lost the time map changes");
                 require(saved_.project.plugins.size() == 1 && saved_.project.plugins.begin()->second.stateHash.has_value(),
                     "Save did not include the instrument state");
                 const auto folder = controller_->lastRenderFolder();
@@ -217,15 +262,16 @@ private:
                     "Song render failed at " + meterName + ": " + controller_->renderStatus().toStdString());
                 const auto verified = render::verifyPackage(folder);
                 require(verified.sourceDocumentHash == saved_.documentHash && verified.source == saved_.project
-                    && verified.plan.frames == 84000 && verified.plan.settings.stems == settings_.stems,
+                    && verified.plan.frames == (changingMeter ? 228000 : 144000) && verified.plan.settings.stems == settings_.stems,
                     "Rendered song provenance differs from the saved song");
                 verifyWavs(folder, static_cast<int>(verified.plan.frames));
                 const auto unchanged = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
                 require(unchanged.documentHash == saved_.documentHash, "Render modified the saved project");
 
                 lastVerifiedFolder_ = folder;
-                if (++meterIndex_ < meters.size()) {
-                    renderSong();
+                if (!changingMeter) {
+                    if (++meterIndex_ < meters.size()) renderSong();
+                    else renderTimeMap();
                     break;
                 }
 
@@ -237,7 +283,7 @@ private:
                 require(*controller_->snapshot().project == saved_.project && !controller_->dirty() && !controller_->canUndo(),
                     "Reopen lost the arrangement or retained stale Undo");
                 stopTimer();
-                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4 and 6/8, reopen");
+                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4, 6/8 and mid-song tempo/meter changes, reopen");
                 break;
             }
         } catch (const std::exception& error) {

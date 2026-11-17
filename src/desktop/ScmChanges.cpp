@@ -1,6 +1,7 @@
 #include "ScmChanges.h"
 
 #include <map>
+#include <set>
 
 namespace ayotbi::desktop {
 namespace {
@@ -138,6 +139,102 @@ std::vector<ChangeRow> summariseChanges(const std::vector<project::MusicChange>&
         result.push_back(std::move(row));
     }
     return result;
+}
+
+namespace {
+
+template <typename T, typename Key>
+void revert(const std::map<Key, T>& head, const std::map<Key, T>& current, const Key& id, std::vector<project::Command>& commands)
+{
+    const auto before = head.find(id);
+    const auto now = current.find(id);
+    if (before != head.end() && now != current.end()) {
+        if (!(before->second == now->second)) commands.push_back(project::Put<T> { id, before->second, project::PutMode::replace });
+    } else if (before != head.end()) {
+        commands.push_back(project::Put<T> { id, before->second });
+    } else if (now != current.end()) {
+        commands.push_back(project::Erase<T> { id });
+    }
+}
+
+template <typename T, typename Key>
+void revertAll(const std::map<Key, T>& head, const std::map<Key, T>& current, std::vector<project::Command>& commands)
+{
+    std::set<Key> ids;
+    for (const auto& [id, value] : head) { (void) value; ids.insert(id); }
+    for (const auto& [id, value] : current) { (void) value; ids.insert(id); }
+    for (const auto& id : ids) revert(head, current, id, commands);
+}
+
+}
+
+project::Apply planDiscard(const project::Project& head, const project::Project& current, const project::MusicObject& object)
+{
+    std::vector<project::Command> commands;
+    const auto& id = object.id;
+    switch (object.kind) {
+        case Kind::track: {
+            revert(head.tracks, current.tracks, id, commands);
+            auto order = current.trackOrder;
+            const auto present = std::find(order.begin(), order.end(), id);
+            const auto recorded = std::find(head.trackOrder.begin(), head.trackOrder.end(), id);
+            if (recorded != head.trackOrder.end() && present == order.end()) {
+                const auto index = std::min(order.size(), static_cast<std::size_t>(std::distance(head.trackOrder.begin(), recorded)));
+                order.insert(order.begin() + static_cast<std::ptrdiff_t>(index), id);
+            } else if (recorded == head.trackOrder.end() && present != order.end()) {
+                order.erase(present);
+            }
+            if (order != current.trackOrder) commands.push_back(project::SetTrackOrder { std::move(order) });
+            break;
+        }
+        case Kind::audioAsset: revert(head.assets, current.assets, id, commands); break;
+        case Kind::audioClip: revert(head.audioClips, current.audioClips, id, commands); break;
+        case Kind::note:
+        case Kind::midiControl:
+            if (object.parentId) revert(head.patterns, current.patterns, *object.parentId, commands);
+            break;
+        case Kind::pattern: revert(head.patterns, current.patterns, id, commands); break;
+        case Kind::midiClip: revert(head.midiClips, current.midiClips, id, commands); break;
+        case Kind::plugin: revert(head.plugins, current.plugins, id, commands); break;
+        case Kind::route: revert(head.routes, current.routes, id, commands); break;
+        case Kind::automationPoint:
+            if (object.parentId) revert(head.automation, current.automation, *object.parentId, commands);
+            break;
+        case Kind::automationLane: revert(head.automation, current.automation, id, commands); break;
+        case Kind::timelineMarker: revert(head.markers, current.markers, id, commands); break;
+        case Kind::takeGroup: revert(head.takeGroups, current.takeGroups, id, commands); break;
+        case Kind::project:
+            commands.push_back(project::SetSettings { head.name, head.ticksPerQuarter, head.sampleRateHz, head.masterGainDb });
+            if (head.trackOrder != current.trackOrder) {
+                // Order can only return when the same tracks exist; otherwise the editor rejects it with a reason.
+                commands.push_back(project::SetTrackOrder { head.trackOrder });
+            }
+            break;
+        case Kind::tempoPoint:
+        case Kind::timeSignature:
+            commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures });
+            break;
+    }
+    return { std::move(commands) };
+}
+
+project::Apply planDiscardAll(const project::Project& head, const project::Project& current)
+{
+    std::vector<project::Command> commands;
+    commands.push_back(project::SetSettings { head.name, head.ticksPerQuarter, head.sampleRateHz, head.masterGainDb });
+    commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures });
+    revertAll(head.tracks, current.tracks, commands);
+    revertAll(head.assets, current.assets, commands);
+    revertAll(head.audioClips, current.audioClips, commands);
+    revertAll(head.patterns, current.patterns, commands);
+    revertAll(head.midiClips, current.midiClips, commands);
+    revertAll(head.plugins, current.plugins, commands);
+    revertAll(head.routes, current.routes, commands);
+    revertAll(head.automation, current.automation, commands);
+    revertAll(head.markers, current.markers, commands);
+    revertAll(head.takeGroups, current.takeGroups, commands);
+    commands.push_back(project::SetTrackOrder { head.trackOrder });
+    return { std::move(commands) };
 }
 
 }

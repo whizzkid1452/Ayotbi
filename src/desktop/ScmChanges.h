@@ -1,6 +1,7 @@
 #pragma once
 
 #include "project/MusicDiff.h"
+#include "project/Editor.h"
 
 #include <juce_core/juce_core.h>
 
@@ -17,5 +18,11 @@ struct ChangeRow {
 
 [[nodiscard]] std::vector<ChangeRow> summariseChanges(const std::vector<project::MusicChange>&, const project::Project& current);
 [[nodiscard]] juce::String objectKindName(project::MusicObjectKind);
+
+// Edit commands that return one object (with its folded children) to the state recorded at HEAD.
+// The editor validates the result; a revert that would leave dangling references is rejected there.
+[[nodiscard]] project::Apply planDiscard(const project::Project& head, const project::Project& current, const project::MusicObject&);
+// Edit commands that return the whole project to the state recorded at HEAD.
+[[nodiscard]] project::Apply planDiscardAll(const project::Project& head, const project::Project& current);
 
 }

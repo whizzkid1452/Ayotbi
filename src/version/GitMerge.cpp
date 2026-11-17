@@ -133,6 +133,11 @@ storage::StoreResult<VersionComparison> GitRepository::compareWorkingVersion(con
     }
 }
 
+storage::StoreResult<project::Project> GitRepository::committedModel(const std::string& commit) const
+{
+    try { return committedProject(commit).project; } catch (const std::exception& error) { return detail::error(error); }
+}
+
 storage::StoreResult<VersionComparison> GitRepository::compareVersions(const std::string& before, const std::string& after,
     const std::function<bool()>& cancelled) const
 {

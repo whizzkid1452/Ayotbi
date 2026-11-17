@@ -1,5 +1,6 @@
 #include "DesktopController.h"
 #include "storage/JuceFilePath.h"
+#include "ScmChanges.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -238,6 +239,39 @@ void DesktopController::refreshWorkingChanges()
                 if (self.onChange) self.onChange();
             }
             // A newer edit may have arrived while this ran; the next refresh picks it up.
+        });
+    });
+}
+
+void DesktopController::discardWorkingChange(std::optional<project::MusicObject> object)
+{
+    if (busy() || editingLocked() || inputActive() || !versionRepository_ || !versionRepository_->head) return;
+
+    const auto folder = folder_;
+    const auto head = *versionRepository_->head;
+    const auto source = snapshot();
+    scm_.addJob([target = std::weak_ptr(completion_), folder, head, source, object] {
+        auto result = [&]() -> storage::StoreResult<project::Project> {
+            try { return version::GitRepository(storage::filePath(folder)).committedModel(head); }
+            catch (const std::exception& error) { return storage::StoreError { "git_discard", error.what(), {} }; }
+        }();
+        post(target, [folder, head, source, object, result = std::move(result)](DesktopController& self) {
+            if (self.folder_ != folder || !self.versionRepository_ || self.versionRepository_->head != head) return;
+            const auto current = self.snapshot();
+            if (current.generation != source.generation || current.revision != source.revision) {
+                self.changed(juce::String::fromUTF8("되돌리는 동안 편집이 바뀌었습니다. 다시 시도해주세요."));
+                return;
+            }
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.changed(juce::String::fromUTF8(error->message.c_str()));
+                return;
+            }
+            const auto& recorded = std::get<project::Project>(result);
+            auto plan = object ? planDiscard(recorded, *current.project, *object) : planDiscardAll(recorded, *current.project);
+            if (plan.commands.empty()) { self.changed(juce::String::fromUTF8("되돌릴 변경이 없습니다.")); return; }
+            if (self.execute(std::move(plan)))
+                self.changed(juce::String::fromUTF8(object ? "변경을 HEAD로 되돌렸습니다 · 실행 취소로 다시 적용할 수 있습니다."
+                                                          : "모든 변경을 HEAD로 되돌렸습니다 · 실행 취소로 다시 적용할 수 있습니다."));
         });
     });
 }

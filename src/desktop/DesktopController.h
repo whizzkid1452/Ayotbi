@@ -103,6 +103,8 @@ public:
     [[nodiscard]] const std::vector<project::MusicChange>& workingChanges() const { return workingChanges_; }
     [[nodiscard]] bool workingChangesCurrent() const;
     [[nodiscard]] std::uint64_t workingChangesRevision() const { return workingChangesRevision_; }
+    // Returns one changed object, or every change when empty, to the state recorded at HEAD as one Undo step.
+    void discardWorkingChange(std::optional<project::MusicObject>);
     void commitVersion(version::Author, std::string message);
     [[nodiscard]] const std::optional<version::RepositoryStatus>& versionRepository() const { return versionRepository_; }
     [[nodiscard]] const std::vector<version::HistoryEntry>& versionHistory() const { return versionHistory_; }

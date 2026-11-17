@@ -1,5 +1,6 @@
 #include "Timeline.h"
 #include "AyotbiLook.h"
+#include "TrackColour.h"
 #include "WorkspaceColours.h"
 
 #include <algorithm>
@@ -469,6 +470,14 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
     const auto position = static_cast<std::size_t>(std::distance(order.begin(), found));
     juce::PopupMenu menu;
     menu.addItem(1, juce::String::fromUTF8("이름 바꾸기"));
+    juce::PopupMenu colours;
+    const auto current = trackColourIndex(*source.project, id);
+    for (int index = 0; index < project::trackColourCount; ++index)
+        colours.addColouredItem(100 + index, juce::String::fromUTF8("■  ") + juce::String::fromUTF8(trackColourNames[index]),
+            trackColour(static_cast<std::size_t>(index)), true, static_cast<std::size_t>(index) == current);
+    colours.addSeparator();
+    colours.addItem(99, juce::String::fromUTF8("위치에 따른 색"), source.project->tracks.at(id).colour.has_value());
+    menu.addSubMenu(juce::String::fromUTF8("색"), colours);
     menu.addItem(2, juce::String::fromUTF8("위로 이동"), position > 0);
     menu.addItem(3, juce::String::fromUTF8("아래로 이동"), position + 1 < order.size());
     menu.addSeparator();
@@ -478,6 +487,13 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
             if (!safe) return;
 
             if (choice == 1) safe->showRenameTrack(id, source);
+            if (choice == 99 || (choice >= 100 && choice < 100 + project::trackColourCount)) {
+                const auto latest = safe->controller_.snapshot();
+                if (latest.generation != source.generation || latest.revision != source.revision) return;
+                auto track = latest.project->tracks.at(id);
+                track.colour = choice == 99 ? std::optional<int> {} : std::optional<int> { choice - 100 };
+                safe->controller_.execute(project::Apply { { project::Put<project::Track> { id, std::move(track), project::PutMode::replace } } });
+            }
             if (choice == 2) safe->controller_.moveTrack(id, position - 1, source);
             if (choice == 3) safe->controller_.moveTrack(id, position + 1, source);
             if (choice == 4) {
@@ -834,7 +850,7 @@ void Timeline::paint(juce::Graphics& g)
         if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;
         const auto& trackId = project.trackOrder[index];
         const auto& track = project.tracks.at(trackId);
-        const auto colour = trackColour(index);
+        const auto colour = trackColourOf(project, trackId);
         g.setColour(selectedTrack_ == trackId ? colour.interpolatedWith(surface, 0.63f) : surface);
         g.fillRect(0, y, headerWidth, trackHeight);
         g.setColour(grid); g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));

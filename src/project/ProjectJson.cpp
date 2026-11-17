@@ -133,17 +133,19 @@ void to_json(Json& j, const Track& v)
     j = { { "name", v.name }, { "kind", v.kind == TrackKind::audio ? "audio" : v.kind == TrackKind::midi ? "midi" : "bus" },
           { "gainDb", v.gainDb }, { "pan", v.pan }, { "muted", v.muted }, { "solo", v.solo }, { "pluginChain", v.pluginChain } };
     if (!v.enabled) j["enabled"] = false;
+    if (v.colour) j["colour"] = *v.colour;
 }
 
 void from_json(const Json& j, Track& v)
 {
-    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled" });
+    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour" });
     v.name = text(j, "name");
     v.kind = enumValue<TrackKind>(j, "kind", { { "audio", TrackKind::audio }, { "midi", TrackKind::midi }, { "bus", TrackKind::bus } });
     v.gainDb = number(j, "gainDb"); v.pan = number(j, "pan");
     v.muted = j.at("muted").get<bool>(); v.solo = j.at("solo").get<bool>();
     v.pluginChain = j.at("pluginChain").get<std::vector<Id>>();
     v.enabled = j.value("enabled", true);
+    if (j.contains("colour")) v.colour = smallInteger(j, "colour");
 }
 
 void to_json(Json& j, const AudioAsset& v)

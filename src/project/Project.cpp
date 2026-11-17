@@ -111,6 +111,8 @@ ValidationIssues validateProject(const Project& project)
         finite(track.gainDb, path + "/gainDb");
         check(std::isfinite(track.pan) && track.pan >= -1.0 && track.pan <= 1.0,
               path + "/pan", "invalid_pan", "Pan must be in [-1, 1]");
+        check(!track.colour || (*track.colour >= 0 && *track.colour < trackColourCount),
+              path + "/colour", "invalid_track_colour", "Track colour must be a palette index in [0, 15]");
         for (const auto& pluginId : track.pluginChain) {
             check(project.plugins.contains(pluginId), path + "/pluginChain", "missing_plugin", "Referenced plugin does not exist");
             ++pluginOwners[pluginId];

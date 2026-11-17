@@ -1,6 +1,7 @@
 #include "UiSnapshot.h"
 
 #include "desktop/Workspace.h"
+#include "desktop/QuickPick.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -96,6 +97,7 @@ private:
                     { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
                     { "branch-picker", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showBranchPicker(); } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
+                    { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
                 };
                 phase_ = Phase::capturing;
                 return;
@@ -117,6 +119,7 @@ private:
 
         auto& shot = shots_[shot_];
         if (size_ == 0 && !prepared_) {
+            QuickPick::closeAll(*workspace_);
             shot.prepare(*workspace_);
             prepared_ = true;
             workspace_->setSize(sizes[0].first, sizes[0].second);

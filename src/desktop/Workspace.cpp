@@ -61,11 +61,17 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addChildComponent(reviews_);
     sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel, juce::String title) { showTool(std::move(panel), nullptr, title); };
     sourceControl_.onReveal = [this](const project::MusicObject& object) { revealObject(object); };
-    sourceControl_.onCompare = [this](const project::MusicObject&) {
-        if (controller_.busy() || controller_.inputActive()) return;
-        controller_.compareWorkingVersion();
-        showTool(createVersionReviewPanel(controller_, controller_.versionAuthor().value_or(version::Author {})), nullptr, tr("변경 비교"));
-    };
+    sourceControl_.onCompare = [this](const project::MusicObject& object) { openCompare(object, true); };
+    sourceControl_.onShowComparison = [this] { openCompare(std::nullopt, false); };
+    for (auto* tab : { &arrangementTab_, &compareTab_ }) {
+        addChildComponent(tab);
+        tab->setLookAndFeel(&tabLook_);
+        tab->setRadioGroupId(4102);
+    }
+    addChildComponent(closeCompare_);
+    arrangementTab_.onClick = [this] { showEditor(false); };
+    compareTab_.onClick = [this] { showEditor(true); };
+    closeCompare_.onClick = [this] { closeCompare(); };
     reviews_.onProductReviews = [this] { showTool(createReviewListPanel(controller_), nullptr, tr("제품 PR")); };
     reviews_.onGitHubReviews = [this] { showTool(createGitHubReviewsPanel(controller_), nullptr, tr("GitHub PR")); };
     addAndMakeVisible(activity_);
@@ -528,6 +534,50 @@ void Workspace::openCommandPalette()
     QuickPick::show(*this, tr("명령 입력"), std::move(items));
 }
 
+void Workspace::openCompare(std::optional<project::MusicObject> object, bool startComparison)
+{
+    if (startComparison) {
+        if (controller_.busy() || controller_.inputActive()) {
+            showStatus(tr("진행 중인 작업을 마친 뒤 비교해주세요."));
+            return;
+        }
+        const auto& comparison = controller_.versionComparison();
+        const auto& repository = controller_.versionRepository();
+        const bool current = comparison && repository && repository->head && comparison->beforeCommit == *repository->head
+            && comparison->afterCommit == "Working copy" && controller_.workingChangesCurrent()
+            && comparison->changes == controller_.workingChanges();
+        if (!current) controller_.compareWorkingVersion();
+    }
+    if (!compare_) {
+        compare_ = std::make_unique<CompareEditor>(controller_);
+        compare_->onDetails = [this] {
+            showTool(createVersionReviewPanel(controller_, controller_.versionAuthor().value_or(version::Author {})), nullptr, tr("비교·병합"));
+        };
+        compare_->onReveal = [this](const project::MusicObject& target) { showEditor(false); revealObject(target); };
+        addChildComponent(*compare_);
+    }
+    compare_->focus(object);
+    showEditor(true);
+}
+
+void Workspace::showEditor(bool compare)
+{
+    showingCompare_ = compare && compare_ != nullptr;
+    if (compare_) compare_->setVisible(showingCompare_);
+    viewport_.setVisible(!showingCompare_);
+    arrangementTab_.setToggleState(!showingCompare_, juce::dontSendNotification);
+    compareTab_.setToggleState(showingCompare_, juce::dontSendNotification);
+    resized();
+    repaint();
+}
+
+void Workspace::closeCompare()
+{
+    if (compare_) removeChildComponent(compare_.get());
+    compare_.reset();
+    showEditor(false);
+}
+
 void Workspace::revealObject(const project::MusicObject& object)
 {
     using Kind = project::MusicObjectKind;
@@ -632,6 +682,17 @@ void Workspace::resized()
     sidebarHandle_.setBounds(sidebarArea.getRight() - 3, sidebarArea.getY(), 6, sidebarArea.getHeight());
 
     layoutDock(bounds);
+    const bool tabs = compare_ != nullptr;
+    for (auto* tab : std::initializer_list<juce::Component*> { &arrangementTab_, &compareTab_, &closeCompare_ }) tab->setVisible(tabs);
+    if (tabs) {
+        auto strip = bounds.removeFromTop(28).reduced(8, 2);
+        compareTab_.setButtonText(juce::String::fromUTF8("비교 · ") + compare_->title());
+        arrangementTab_.setBounds(strip.removeFromLeft(72));
+        strip.removeFromLeft(2);
+        compareTab_.setBounds(strip.removeFromLeft(juce::jmin(260, strip.getWidth() - 30)));
+        closeCompare_.setBounds(strip.removeFromLeft(24).withSizeKeepingCentre(22, 22));
+        compare_->setBounds(bounds);
+    }
     viewport_.setBounds(bounds);
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
     sidebarHandle_.toFront(false);

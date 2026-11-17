@@ -1,0 +1,164 @@
+#include "UiSnapshot.h"
+
+#include "desktop/Workspace.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace ayotbi::desktop::testing {
+namespace {
+
+juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
+
+class UiSnapshot final : public juce::Timer {
+public:
+    UiSnapshot(juce::File output, std::function<void(bool, juce::String)> completion)
+        : output_(std::move(output)), completion_(std::move(completion)),
+          folder_(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-ui-snapshot-" + juce::Uuid().toString()))
+    {
+        output_.createDirectory();
+        workspace_ = std::make_unique<Workspace>(folder_, true);
+        workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
+        workspace_->setTopLeftPosition(40, 40);
+        workspace_->setVisible(true);
+        startTimer(100);
+    }
+
+    ~UiSnapshot() override
+    {
+        stopTimer();
+        workspace_.reset();
+        folder_.deleteRecursively();
+    }
+
+private:
+    enum class Phase { demo, saved, initialised, committed, edited, capturing };
+
+    struct Shot {
+        juce::String name;
+        std::function<void(Workspace&)> prepare;
+    };
+
+    void timerCallback() override
+    {
+        if (juce::Time::getMillisecondCounterHiRes() - start_ > 120000.0) {
+            finish(false, "UI snapshot timed out in phase " + juce::String(static_cast<int>(phase_)));
+            return;
+        }
+
+        auto& controller = workspace_->controller();
+        if (phase_ != Phase::capturing && controller.busy()) return;
+
+        switch (phase_) {
+            case Phase::demo:
+                if (controller.snapshot().project->tracks.empty()) return;
+                controller.save();
+                phase_ = Phase::saved;
+                return;
+            case Phase::saved:
+                if (controller.dirty() || !controller.storedDocumentHash()) return;
+                controller.initialiseVersions();
+                phase_ = Phase::initialised;
+                return;
+            case Phase::initialised:
+                if (!controller.versionRepository() || !controller.versionRepository()->initialised) return;
+                controller.commitVersion({ "Ayotbi", "snapshot@ayotbi.local" }, tr("데모 편곡 첫 버전").toStdString());
+                phase_ = Phase::committed;
+                return;
+            case Phase::committed: {
+                if (!controller.versionRepository() || !controller.versionRepository()->head) return;
+                const auto source = controller.snapshot();
+                const auto& order = source.project->trackOrder;
+                if (order.size() >= 2) {
+                    controller.renameTrack(order[0], tr("리드 보컬"), source);
+                    const auto edited = controller.snapshot();
+                    const auto& track = edited.project->tracks.at(order[1]);
+                    controller.editMixer(order[1], { track.gainDb - 4.5, track.pan, track.muted, track.solo }, edited);
+                }
+                phase_ = Phase::edited;
+                waitTicks_ = 10;
+                return;
+            }
+            case Phase::edited:
+                if (--waitTicks_ > 0) return;
+                shots_ = {
+                    { "arrangement", [](Workspace&) {} },
+                };
+                phase_ = Phase::capturing;
+                return;
+            case Phase::capturing:
+                capture();
+                return;
+        }
+    }
+
+    void capture()
+    {
+        static constexpr std::array sizes { std::pair { 1100, 620 }, std::pair { 1460, 760 }, std::pair { 2560, 1440 } };
+        if (waitTicks_ > 0) { --waitTicks_; return; }
+
+        if (shot_ >= shots_.size()) {
+            finish(true, "UI snapshots written to " + output_.getFullPathName());
+            return;
+        }
+
+        auto& shot = shots_[shot_];
+        if (size_ == 0 && !prepared_) {
+            shot.prepare(*workspace_);
+            prepared_ = true;
+            workspace_->setSize(sizes[0].first, sizes[0].second);
+            waitTicks_ = 8;
+            return;
+        }
+
+        const auto [width, height] = sizes[size_];
+        if (workspace_->getWidth() != width || workspace_->getHeight() != height) {
+            workspace_->setSize(width, height);
+            waitTicks_ = 4;
+            return;
+        }
+
+        const auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds(), true, 1.0f);
+        const auto file = output_.getChildFile(shot.name + "-" + juce::String(width) + "x" + juce::String(height) + ".png");
+        file.deleteFile();
+        juce::FileOutputStream stream(file);
+        if (!stream.openedOk() || !juce::PNGImageFormat().writeImageToStream(image, stream)) {
+            finish(false, "Cannot write " + file.getFullPathName());
+            return;
+        }
+
+        if (++size_ == sizes.size()) {
+            size_ = 0;
+            prepared_ = false;
+            ++shot_;
+        }
+    }
+
+    void finish(bool passed, juce::String report)
+    {
+        stopTimer();
+        if (completion_) {
+            auto completion = std::move(completion_);
+            completion(passed, std::move(report));
+        }
+    }
+
+    juce::File output_;
+    std::function<void(bool, juce::String)> completion_;
+    juce::File folder_;
+    std::unique_ptr<Workspace> workspace_;
+    Phase phase_ = Phase::demo;
+    std::vector<Shot> shots_;
+    std::size_t shot_ = 0, size_ = 0;
+    bool prepared_ = false;
+    int waitTicks_ = 0;
+    const double start_ = juce::Time::getMillisecondCounterHiRes();
+};
+
+}
+
+std::unique_ptr<juce::Timer> startUiSnapshot(juce::File output, std::function<void(bool, juce::String)> completion)
+{
+    return std::make_unique<UiSnapshot>(std::move(output), std::move(completion));
+}
+
+}

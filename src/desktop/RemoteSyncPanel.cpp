@@ -1,4 +1,5 @@
 #include "RemoteSyncPanel.h"
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -30,7 +31,7 @@ public:
             addAndMakeVisible(button);
 
         origin_.setTitle(tr("협업 서버 주소"));
-        origin_.setTextToShowWhenEmpty("https://collaboration.example", juce::Colours::grey);
+        origin_.setTextToShowWhenEmpty("https://collaboration.example", workspaceColours::disabled);
         origin_.setText(juce::SystemStats::getEnvironmentVariable("AYOTBI_COLLABORATION_ORIGIN", {}), false);
         project_.setTitle(tr("서버 프로젝트 식별자"));
         project_.setInputRestrictions(140);
@@ -56,7 +57,7 @@ public:
         timerCallback();
     }
 
-    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(0xff1c232c)); }
+    void paint(juce::Graphics& g) override { g.fillAll(workspaceColours::surface); }
 
     void resized() override
     {
@@ -92,7 +93,7 @@ private:
     {
         const bool github = provider_.getSelectedId() == 2;
         projectLabel_.setText(github ? tr("GitHub 저장소") : tr("프로젝트 ID"), juce::dontSendNotification);
-        project_.setTextToShowWhenEmpty(github ? "owner/repository" : "", juce::Colours::grey);
+        project_.setTextToShowWhenEmpty(github ? "owner/repository" : "", workspaceColours::disabled);
         if (github) origin_.setText("https://github.com", false);
         else if (origin_.getText() == "https://github.com") origin_.clear();
 
@@ -173,7 +174,7 @@ private:
 
 class RemoteSyncWindow final : public juce::DialogWindow {
 public:
-    explicit RemoteSyncWindow(DesktopController& controller) : DialogWindow(tr("원격 동기화"), juce::Colour(0xff1c232c), true)
+    explicit RemoteSyncWindow(DesktopController& controller) : DialogWindow(tr("원격 동기화"), workspaceColours::surface, true)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new RemoteSyncPanel(controller), true);

@@ -2,6 +2,7 @@
 #include "AutomationCurveView.h"
 #include <cmath>
 #include <limits>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -38,14 +39,14 @@ public:
         const juce::String titles[] { text("포인트 위치 (박)"), text("포인트 값"), text("교체 시작 (박)"), text("교체 끝 (박)") };
         for (int index = 0; index < 4; ++index) {
             addAndMakeVisible(fields_[index]); fields_[index].setTitle(titles[index]); fields_[index].setInputRestrictions(24, index == 1 ? "0123456789.-" : "0123456789.");
-            addAndMakeVisible(labels_[index]); labels_[index].setText(titles[index], juce::dontSendNotification); labels_[index].setColour(juce::Label::textColourId, juce::Colour(0xff9fb3c8));
+            addAndMakeVisible(labels_[index]); labels_[index].setText(titles[index], juce::dontSendNotification); labels_[index].setColour(juce::Label::textColourId, workspaceColours::secondary);
             fields_[index].onTextChange = [this] { validationError_.clear(); };
         }
         fields_[0].setText("1", false); fields_[1].setText("0", false); fields_[2].setText("1", false); fields_[3].setText("5", false);
         addAndMakeVisible(recordValue_); recordValue_.setSliderStyle(juce::Slider::LinearHorizontal); recordValue_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 90, 28);
         recordValue_.setTitle(text("기록할 오토메이션 값")); recordValue_.onValueChange = [this] { if (controller_.automationWriting()) controller_.recordAutomationValue(recordValue_.getValue()); };
-        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffbed0e0));
-        addAndMakeVisible(position_); position_.setTitle(text("오토메이션 재생 위치")); position_.setColour(juce::Label::textColourId, juce::Colour(0xffbed0e0));
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        addAndMakeVisible(position_); position_.setTitle(text("오토메이션 재생 위치")); position_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         curve_.onSelection = [this] {
             const auto current = controller_.snapshot();
             if (current.generation != observed_.generation || current.revision != observed_.revision) refresh(); else refreshInspector();
@@ -55,9 +56,9 @@ public:
     ~AutomationPanel() override { stopTimer(); curve_.onSelection = {}; }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff19212b)); g.setColour(juce::Colour(0xffe0eaf5)); g.setFont(juce::FontOptions(22.0f));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(text("오토메이션 · 편집과 기록"), 24, 12, 550, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(12.0f)); g.setColour(juce::Colour(0xff9fb3c8));
+        g.setFont(juce::FontOptions(12.0f)); g.setColour(workspaceColours::secondary);
         g.drawText(text("두 번 클릭: 포인트 추가 · 드래그: 위치·값 편집 · Esc: 조절 취소 · 박은 1부터 표시"), 24, 154, 952, 22, juce::Justification::centredLeft);
         g.drawText(text("범위 시작과 끝을 포함해 교체 · 고정 값은 위의 포인트 값 사용"), 24, 498, 940, 22, juce::Justification::centredLeft);
         g.drawText(text("재생 후 기록 시작 → 아래 값을 조절 → 기록 완료 · 완료는 실행 취소 한 번"), 24, 578, 940, 22, juce::Justification::centredLeft);
@@ -223,7 +224,7 @@ private:
 };
 class AutomationWindow final : public juce::DialogWindow {
 public:
-    explicit AutomationWindow(DesktopController& controller) : DialogWindow(text("오토메이션"), juce::Colour(0xff19212b), true), controller_(controller)
+    explicit AutomationWindow(DesktopController& controller) : DialogWindow(text("오토메이션"), workspaceColours::surface, true), controller_(controller)
     { setUsingNativeTitleBar(true); setContentOwned(new AutomationPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true); }
     void closeButtonPressed() override { if (controller_.automationRecording() && !controller_.finishAutomationRecording()) return; setVisible(false); }
 private:

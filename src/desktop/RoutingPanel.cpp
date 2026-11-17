@@ -1,5 +1,6 @@
 #include "RoutingPanel.h"
 #include <cmath>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -22,13 +23,13 @@ public:
         for (auto* combo : { &tracks_, &routes_, &destination_ }) addAndMakeVisible(combo);
         tracks_.setTitle(korean("원본 트랙")); routes_.setTitle(korean("편집할 연결")); destination_.setTitle(korean("목적지"));
         for (auto* field : { &busName_, &gain_ }) addAndMakeVisible(field);
-        busName_.setTitle(korean("새 버스 이름")); busName_.setTextToShowWhenEmpty(korean("버스 이름"), juce::Colour(0xff93a5b7));
+        busName_.setTitle(korean("새 버스 이름")); busName_.setTextToShowWhenEmpty(korean("버스 이름"), workspaceColours::secondary);
         gain_.setTitle(korean("연결 게인 데시벨")); gain_.setInputRestrictions(12, "0123456789.-");
         gain_.onTextChange = [this] { validationError_.clear(); };
         for (auto* button : { &addBus_, &removeTrack_, &addSend_, &apply_, &removeSend_, &undo_, &redo_ }) addAndMakeVisible(button);
         addAndMakeVisible(preFader_); preFader_.setButtonText(korean("트랙 볼륨 전 센드"));
         addAndMakeVisible(graph_); graph_.setMultiLine(true); graph_.setReadOnly(true); graph_.setScrollbarsShown(true); graph_.setTitle(korean("전체 신호 경로"));
-        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffbdd0e0));
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         tracks_.onChange = [this] {
             if (selection_.select && !selectedTrack().empty()) selection_.select(selectedTrack());
             selectTrack();
@@ -50,9 +51,9 @@ public:
     ~RoutingPanel() override { stopTimer(); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff141b23)); g.setColour(juce::Colour(0xffdce7f3)); g.setFont(juce::FontOptions(22.0f));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(korean("버스·센드·라우팅"), 24, 12, 440, 38, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(13.0f)); g.setColour(juce::Colour(0xff9fb4c9));
+        g.setFont(juce::FontOptions(13.0f)); g.setColour(workspaceColours::secondary);
         g.drawText(korean("출력은 하나 · 센드는 여러 개 · 순환 연결은 거절 · 편집 한 번은 실행 취소 한 번"), 24, 54, 930, 26, juce::Justification::centredLeft);
         g.drawText(korean("원본 트랙"), 24, 132, 250, 22, juce::Justification::centredLeft);
         g.drawText(korean("편집할 연결"), 24, 204, 280, 22, juce::Justification::centredLeft);
@@ -183,7 +184,7 @@ private:
 };
 class RoutingWindow final : public juce::DialogWindow {
 public:
-    explicit RoutingWindow(DesktopController& controller) : DialogWindow(korean("라우팅"), juce::Colour(0xff141b23), true)
+    explicit RoutingWindow(DesktopController& controller) : DialogWindow(korean("라우팅"), workspaceColours::surface, true)
     {
         setUsingNativeTitleBar(true); setContentOwned(new RoutingPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true);
     }

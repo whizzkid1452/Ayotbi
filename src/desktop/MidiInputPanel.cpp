@@ -1,6 +1,7 @@
 #include "MidiInputPanel.h"
 #include "InputPanel.h"
 #include "PianoRollPanel.h"
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -45,20 +46,20 @@ public:
         };
         addAndMakeVisible(keyboard_); keyboard_.setAvailableRange(48, 84); keyboard_.setLowestVisibleKey(48);
         keyboard_.setKeyWidth(24); keyboard_.setOctaveForMiddleC(4);
-        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
-        record_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff9c4053));
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
         target_.onChange = [this] { if (selection_.select && !targetId().empty()) selection_.select(targetId()); };
         updateTracks(false); timerCallback(); startTimerHz(5);
     }
     ~MidiInputPanel() override { stopTimer(); releaseKeys(); keys_.removeListener(this); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff1c232c)); g.setColour(juce::Colour(0xffe2eaf3));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("미디 입력과 악기 녹음"), 24, 14, 650, 36, juce::Justification::centredLeft);
         g.setFont(juce::FontOptions(13.0f));
         const juce::String labels[] { juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("MIDI 트랙"), juce::String::fromUTF8("검사된 악기") };
         for (int index = 0; index < 3; ++index) g.drawText(labels[index], 24, 68 + index * 44, 110, 30, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xff92a2b4));
+        g.setColour(workspaceColours::secondary);
         g.drawFittedText(juce::String::fromUTF8("화면 건반은 Ayotbi Keyboard를 선택하세요. 마이크 권한은 필요하지 않습니다.\n노트 위치·길이·벨로시티 저장 · CC·페달·피치벤드는 원본 MIDI 파일로만 보존"), 24, 244, 672, 42, juce::Justification::centredLeft, 2);
     }
     void resized() override

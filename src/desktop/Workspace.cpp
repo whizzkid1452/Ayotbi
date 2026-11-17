@@ -47,23 +47,6 @@ void placeControls(juce::Rectangle<int> area, std::initializer_list<std::pair<ju
 Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_), sourceControl_(controller_)
 {
     setWantsKeyboardFocus(true);
-    appearance_.setColour(juce::TextButton::buttonColourId, raised);
-    appearance_.setColour(juce::TextButton::buttonOnColourId, accent);
-    appearance_.setColour(juce::TextButton::textColourOffId, text);
-    appearance_.setColour(juce::TextButton::textColourOnId, accentText);
-    appearance_.setColour(juce::ComboBox::backgroundColourId, raised);
-    appearance_.setColour(juce::ComboBox::outlineColourId, separator);
-    appearance_.setColour(juce::TextEditor::backgroundColourId, raised);
-    appearance_.setColour(juce::TextEditor::outlineColourId, separator);
-    appearance_.setColour(juce::TextEditor::focusedOutlineColourId, accent);
-    appearance_.setColour(juce::Slider::thumbColourId, accent);
-    appearance_.setColour(juce::ScrollBar::thumbColourId, juce::Colour(0xff5b656e));
-    appearance_.setColour(juce::ListBox::backgroundColourId, surface);
-    appearance_.setColour(juce::PopupMenu::backgroundColourId, surface);
-    appearance_.setColour(juce::PopupMenu::textColourId, text);
-    appearance_.setColour(juce::PopupMenu::highlightedBackgroundColourId, raised);
-    appearance_.setColour(juce::PopupMenu::highlightedTextColourId, accent);
-    setLookAndFeel(&appearance_);
     addAndMakeVisible(menuBar_);
     juce::PropertiesFile::Options preferences;
     preferences.applicationName = "Ayotbi";
@@ -111,7 +94,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     favouritesOnly_.onClick = [this] { refreshSounds(); };
     soundList_.setRowHeight(28);
     soundSearch_.setTitle(juce::String::fromUTF8("소리 이름 검색"));
-    soundSearch_.setTextToShowWhenEmpty(juce::String::fromUTF8("파일 이름 검색"), juce::Colour(0xffa9b7ca));
+    soundSearch_.setTextToShowWhenEmpty(juce::String::fromUTF8("파일 이름 검색"), workspaceColours::secondary);
     soundSearch_.onTextChange = [this] { refreshSounds(); };
     chooseSoundFolder_.onClick = [this] { chooseSoundFolder(); };
     soundFolder_.setText(juce::String::fromUTF8("오디오 폴더 선택"), juce::dontSendNotification);
@@ -245,7 +228,6 @@ Workspace::~Workspace()
     controller_.onChange = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
-    setLookAndFeel(nullptr);
 }
 
 void Workspace::showLibrary(bool visible)
@@ -727,10 +709,10 @@ juce::String Workspace::getNameForRow(int row)
 
 void Workspace::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
 {
-    if (selected) g.fillAll(juce::Colour(0xff29453f));
+    if (selected) g.fillAll(selectionFill);
 
-    g.setColour(juce::Colour(0xffdce3ed));
-    g.setFont(juce::FontOptions(13.0f));
+    g.setColour(text);
+    g.setFont(labelFont());
     g.drawFittedText(getNameForRow(row), 6, 0, std::max(0, width - 12), height, juce::Justification::centredLeft, 1);
 }
 

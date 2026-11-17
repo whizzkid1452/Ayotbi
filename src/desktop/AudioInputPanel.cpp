@@ -2,6 +2,7 @@
 #include "InputPanel.h"
 
 #include <limits>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -29,7 +30,7 @@ public:
         adjustment_.setTitle(juce::String::fromUTF8("루프백 측정 후 추가 보정 밀리초"));
         for (auto* button : { &record_, &listen_, &stop_, &newTrack_, &recover_ }) addAndMakeVisible(button);
         addAndMakeVisible(monitor_); monitor_.setButtonText(juce::String::fromUTF8("녹음 중 입력 듣기"));
-        record_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff9c4053));
+        record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
         record_.onClick = [this] { beginInput(true); };
         listen_.onClick = [this] { beginInput(false); };
         stop_.onClick = [this] { controller_.stopInput(); };
@@ -45,8 +46,8 @@ public:
                     if (safe && chooser.getResult().existsAsFile()) safe->controller_.recoverRecording(chooser.getResult());
                 });
         };
-        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
-        addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, juce::Colour(0xffb9c6d6));
+        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         status_.setFont(juce::Font(juce::FontOptions(13.0f)));
         target_.onChange = [this] {
             const auto index = target_.getSelectedItemIndex();
@@ -58,13 +59,13 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff1c232c)); g.setColour(juce::Colour(0xffe2eaf3));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("오디오 입력과 녹음"), 24, 14, 570, 36, juce::Justification::centredLeft);
         g.setFont(juce::FontOptions(12.0f));
         const juce::String labels[] { juce::String::fromUTF8("드라이버"), juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("출력 장치"),
             juce::String::fromUTF8("녹음 트랙"), juce::String::fromUTF8("입력 채널"), juce::String::fromUTF8("샘플레이트 / 버퍼"), juce::String::fromUTF8("추가 보정 (ms)") };
         for (int index = 0; index < 7; ++index) g.drawText(labels[index], 24, 68 + index * 42, 145, 30, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xff92a2b4));
+        g.setColour(workspaceColours::secondary);
         g.drawFittedText(juce::String::fromUTF8("앱 듣기는 플러그인 보상 경로를 사용합니다. 직접 듣기는 앱 모니터링을 끄세요.\n추가 보정은 루프백 실측값만 입력 · 최대 1시간 · 정지 후 원본 보존"), 24, 410, 570, 42, juce::Justification::centredLeft, 2);
     }
 

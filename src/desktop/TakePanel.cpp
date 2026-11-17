@@ -3,6 +3,7 @@
 #include "project/TakeEdit.h"
 
 #include <charconv>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -35,7 +36,7 @@ public:
         sections_.setMultiLine(true);
         sections_.setReadOnly(true);
         sections_.setScrollbarsShown(true);
-        sections_.setTextToShowWhenEmpty(tr("선택한 그룹의 재생 구간이 표시됩니다."), juce::Colours::grey);
+        sections_.setTextToShowWhenEmpty(tr("선택한 그룹의 재생 구간이 표시됩니다."), workspaceColours::disabled);
 
         create_.onClick = [this] {
             const auto id = juce::Uuid().toString().toStdString();

@@ -1,6 +1,7 @@
 #include "PluginLatencyPanel.h"
 #include <algorithm>
 #include <cmath>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -53,9 +54,9 @@ public:
     }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff222d38)); g.setColour(juce::Colour(0xffd7e5f2)); g.setFont(juce::FontOptions(14.0f));
+        g.fillAll(workspaceColours::raised); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
         g.drawFittedText(name_, 266, 10, 169, 42, juce::Justification::centredLeft, 2);
-        g.setColour(juce::Colour(0xff9fb9c7)); g.drawText(delay_, 440, 18, 195, 28, juce::Justification::centredLeft);
+        g.setColour(workspaceColours::secondary); g.drawText(delay_, 440, 18, 195, 28, juce::Justification::centredLeft);
     }
     void resized() override
     {
@@ -142,7 +143,7 @@ public:
         : controller_(controller), selection_(std::move(selection))
     {
         setSize(1000, 650); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&rows_, false);
-        for (auto* label : { &maximum_, &driver_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffadc2d5)); }
+        for (auto* label : { &maximum_, &driver_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); }
         for (auto* button : { &scan_, &connect_, &undo_, &redo_, &play_, &save_ }) addAndMakeVisible(button);
         for (auto* combo : { &tracks_, &effects_ }) addAndMakeVisible(combo);
         tracks_.setTitle(text("오디오 효과를 넣을 트랙")); effects_.setTitle(text("검사된 오디오 효과"));
@@ -166,9 +167,9 @@ public:
     ~PluginPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff17212b)); g.setColour(juce::Colour(0xffdce9f4)); g.setFont(juce::FontOptions(22.0f));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(text("플러그인 체인"), 24, 12, 600, 36, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xff99afc4)); g.setFont(juce::FontOptions(12.0f));
+        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
         g.drawText(text("우회해도 실시간 경로 지연 유지 · 입력 중 지연 변경 시 중단 · 직접 듣기는 앱 모니터링 끄기"), 24, 120, 952, 24, juce::Justification::centredLeft);
         g.drawText(text("위에서 아래로 처리합니다. 삭제·교체 시 해당 플러그인의 오토메이션도 제거하며 Undo로 함께 복원합니다."), 24, 592, 952, 24, juce::Justification::centredLeft);
     }
@@ -246,7 +247,7 @@ private:
 };
 class PluginWindow final : public juce::DialogWindow {
 public:
-    explicit PluginWindow(DesktopController& controller) : DialogWindow(text("플러그인·지연"), juce::Colour(0xff17212b), true)
+    explicit PluginWindow(DesktopController& controller) : DialogWindow(text("플러그인·지연"), workspaceColours::surface, true)
     { setUsingNativeTitleBar(true); setContentOwned(new PluginPanel(controller), true); centreWithSize(getWidth(), getHeight()); setVisible(true); }
     void closeButtonPressed() override { setVisible(false); }
 };

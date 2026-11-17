@@ -1,6 +1,7 @@
 #include "ReviewListPanel.h"
 
 #include "../collaboration/NativeAccount.h"
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -44,7 +45,7 @@ public:
         refresh();
     }
 
-    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(0xff1c232c)); }
+    void paint(juce::Graphics& g) override { g.fillAll(workspaceColours::surface); }
 
     void resized() override
     {
@@ -138,7 +139,7 @@ private:
 
 class ReviewListWindow final : public juce::DialogWindow {
 public:
-    explicit ReviewListWindow(DesktopController& controller) : DialogWindow(tr("제품 PR"), juce::Colour(0xff1c232c), true)
+    explicit ReviewListWindow(DesktopController& controller) : DialogWindow(tr("제품 PR"), workspaceColours::surface, true)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new ReviewListPanel(controller), true);

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -182,10 +183,10 @@ public:
             addAndMakeVisible(fields_[index]); fields_[index].setTitle(names[index]); fields_[index].setInputRestrictions(24, index < 2 ? "0123456789." : "0123456789");
             fields_[index].onReturnKey = [this] { submitNote(false); };
             addAndMakeVisible(labels_[index]); labels_[index].setText(names[index], juce::dontSendNotification);
-            labels_[index].setColour(juce::Label::textColourId, juce::Colour(0xff98a9ba));
+            labels_[index].setColour(juce::Label::textColourId, workspaceColours::secondary);
         }
         fields_[0].setText("1"); fields_[1].setText("1"); fields_[2].setText("60"); fields_[3].setText("100");
-        for (auto* label : { &shared_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffa9b8c9)); }
+        for (auto* label : { &shared_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); }
         roll_.onSelection = [this] { refreshInspector(); };
         refreshLists(false); timerCallback(); startTimerHz(10);
         viewport_.setViewPosition(0, (127 - 72) * PianoRoll::rowHeight);
@@ -193,9 +194,9 @@ public:
     ~PianoRollPanel() override { stopTimer(); roll_.onSelection = {}; viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff1c232c)); g.setColour(juce::Colour(0xffe2eaf3));
+        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("피아노롤 · 노트 편집"), 24, 12, 420, 36, juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xff98a9ba)); g.setFont(juce::FontOptions(12.0f));
+        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
         g.drawText(juce::String::fromUTF8("빈 곳 두 번 클릭: 생성 · 본문: 이동 · 오른쪽 끝: 길이 · Shift: 여러 노트 선택"), 24, 112, 900, 25, juce::Justification::centredLeft);
         roll_.paintRuler(g, { 0, 146, 1000, 28 }, viewport_.getViewPositionX());
     }
@@ -356,7 +357,7 @@ private:
 class PianoRollWindow final : public juce::DialogWindow {
 public:
     PianoRollWindow(DesktopController& controller, project::Id clip)
-        : DialogWindow(juce::String::fromUTF8("피아노롤"), juce::Colour(0xff1c232c), true)
+        : DialogWindow(juce::String::fromUTF8("피아노롤"), workspaceColours::surface, true)
     {
         setUsingNativeTitleBar(true); setContentOwned(new PianoRollPanel(controller, std::move(clip)), true);
         centreWithSize(getWidth(), getHeight()); setVisible(true);

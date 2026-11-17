@@ -1,5 +1,6 @@
 #include "PianoRoll.h"
 #include <cmath>
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -64,7 +65,7 @@ juce::Rectangle<float> PianoRoll::noteBounds(const project::Id& id) const
 }
 void PianoRoll::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xff141920)); const auto visible = g.getClipBounds();
+    g.fillAll(workspaceColours::background); const auto visible = g.getClipBounds();
     const auto source = controller_.snapshot(); const auto* current = pattern(source);
     const int first = std::max(0, (visible.getY() - rulerHeight) / rowHeight);
     const int last = std::min(127, (visible.getBottom() - rulerHeight) / rowHeight);
@@ -73,7 +74,7 @@ void PianoRoll::paint(juce::Graphics& g)
         const int pitch = 127 - row, y = rulerHeight + row * rowHeight;
         const bool black = juce::MidiMessage::isMidiNoteBlack(pitch);
         g.setColour(juce::Colour(black ? 0xff1b222c : 0xff222c36)); g.fillRect(0, y, getWidth(), rowHeight - 1);
-        g.setColour(juce::Colour(0xff98a9ba));
+        g.setColour(workspaceColours::secondary);
         if (pitch % 12 == 0 || rowHeight >= 16) g.drawText(juce::MidiMessage::getMidiNoteName(pitch, true, true, 4), 4, y, keyWidth - 8, rowHeight, juce::Justification::centredLeft);
     }
     const double tickWidth = pixelsPerQuarter_ / source.project->ticksPerQuarter;
@@ -87,7 +88,7 @@ void PianoRoll::paint(juce::Graphics& g)
             const auto pixel = keyWidth + index * gridPixels;
             if (pixel < visible.getX() || pixel > visible.getRight()) continue;
             const int x = static_cast<int>(pixel);
-            g.setColour(juce::Colour(0xff34404e)); g.drawVerticalLine(x, 0, static_cast<float>(getHeight()));
+            g.setColour(workspaceColours::separator); g.drawVerticalLine(x, 0, static_cast<float>(getHeight()));
         }
     }
     if (current) for (const auto& [id, stored] : current->notes) {
@@ -95,15 +96,15 @@ void PianoRoll::paint(juce::Graphics& g)
         const auto area = bounds(note, source.project->ticksPerQuarter);
         if (!area.toNearestInt().intersects(visible)) continue;
         const bool selected = selected_.contains(id);
-        g.setColour(juce::Colour(0xff5dd6c5).withAlpha(0.35f + 0.65f * note.velocity / 127)); g.fillRoundedRectangle(area, 2);
-        g.setColour(selected ? juce::Colour(0xfff1ca78) : juce::Colour(0xff77a49f)); g.drawRoundedRectangle(area, 2, selected ? 2.0f : 1.0f);
+        g.setColour(workspaceColours::noteFill.withAlpha(0.35f + 0.65f * note.velocity / 127)); g.fillRoundedRectangle(area, 2);
+        g.setColour(selected ? workspaceColours::highlightColour : workspaceColours::noteFill.darker(0.6f)); g.drawRoundedRectangle(area, 2, selected ? 2.0f : 1.0f);
     }
 }
 void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int horizontalOffset) const
 {
     juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(area);
-    g.setColour(juce::Colour(0xff26313e)); g.fillRect(area);
-    g.setColour(juce::Colour(0xffb9c6d6)); g.setFont(juce::FontOptions(11.0f));
+    g.setColour(workspaceColours::raised); g.fillRect(area);
+    g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(11.0f));
     const double labelStep = std::max(1.0, std::ceil(40 / pixelsPerQuarter_));
     const double labelPixels = labelStep * pixelsPerQuarter_;
     const auto firstLabel = std::max(0.0, std::floor((horizontalOffset - keyWidth) / labelPixels));

@@ -1,4 +1,5 @@
 #include "BranchPanel.h"
+#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -8,11 +9,11 @@ public:
     explicit BranchPanel(DesktopController& controller) : controller_(controller)
     {
         setSize(840, 600);
-        for (auto* label : { &title_, &notice_, &current_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, juce::Colour(0xffdce4ec)); }
+        for (auto* label : { &title_, &notice_, &current_, &status_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::text); }
         title_.setText(tr("브랜치별 작업 공간"), juce::dontSendNotification);
         notice_.setText(tr("새 브랜치는 현재 Git 커밋에서 시작합니다. 현재의 미커밋 편집을 새 분기에 넣으려면 먼저 버전으로 기록하세요.\n다른 브랜치를 열면 현재 편집·플러그인 상태를 이전 공간에 저장하며 Git 커밋하지 않습니다.\n대상 문서·미디어·실행 후보 검사 뒤 전환합니다. 다시 열 때 Undo는 새로 시작합니다."), juce::dontSendNotification);
         for (auto* field : { &name_, &list_ }) addAndMakeVisible(field);
-        name_.setTitle(tr("만들거나 열 브랜치 이름")); name_.setTextToShowWhenEmpty(tr("예: variation-b"), juce::Colours::grey);
+        name_.setTitle(tr("만들거나 열 브랜치 이름")); name_.setTextToShowWhenEmpty(tr("예: variation-b"), workspaceColours::disabled);
         list_.setTitle(tr("브랜치와 작업 공간 목록")); list_.setMultiLine(true); list_.setReadOnly(true); list_.setScrollbarsShown(true);
         for (auto* button : { &create_, &open_, &refresh_, &save_ }) addAndMakeVisible(button);
         create_.onClick = [this] { controller_.createBranch(name_.getText().trim().toStdString()); };
@@ -20,7 +21,7 @@ public:
         refresh_.onClick = [this] { controller_.refreshBranches(); }; save_.onClick = [this] { controller_.save(); };
         startTimerHz(5); controller_.refreshBranches(); timerCallback();
     }
-    void paint(juce::Graphics& graphics) override { graphics.fillAll(juce::Colour(0xff1c232c)); }
+    void paint(juce::Graphics& graphics) override { graphics.fillAll(workspaceColours::surface); }
     void resized() override
     {
         title_.setBounds(20, 14, 800, 32); notice_.setBounds(20, 54, 800, 84); current_.setBounds(20, 148, 800, 56);
@@ -55,7 +56,7 @@ private:
 };
 class BranchWindow final : public juce::DialogWindow {
 public:
-    explicit BranchWindow(DesktopController& controller) : DialogWindow(tr("브랜치·작업 공간"), juce::Colour(0xff1c232c), true)
+    explicit BranchWindow(DesktopController& controller) : DialogWindow(tr("브랜치·작업 공간"), workspaceColours::surface, true)
     { setUsingNativeTitleBar(true); setContentOwned(new BranchPanel(controller), true); centreWithSize(840, 600); setVisible(true); }
     void closeButtonPressed() override { setVisible(false); }
 };

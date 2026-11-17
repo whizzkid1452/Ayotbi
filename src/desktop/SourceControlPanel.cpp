@@ -681,9 +681,9 @@ bool SourceControlPanel::ready() const
     return !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
 }
 
-void SourceControlPanel::setMessage(const juce::String& text)
+void SourceControlPanel::setMessage(const juce::String& message)
 {
-    message_->setText(text, true);
+    message_->setText(message, true);
 }
 
 juce::String SourceControlPanel::message() const
@@ -783,7 +783,8 @@ void SourceControlPanel::refreshState()
         committing_ = pushAfterCommit_ = syncAfterCommit_ = false;
     }
 
-    const bool hasChanges = initialised && (!rows_.empty() || controller_.dirty()
+    const bool merging = initialised && controller_.pullMergePending();
+    const bool hasChanges = initialised && (merging || !rows_.empty() || controller_.dirty()
         || controller_.storedDocumentHash() != repository->committedSourceHash || !repository->head);
     const auto& counts = controller_.remoteCounts();
     auto action = Primary::commit;
@@ -801,7 +802,8 @@ void SourceControlPanel::refreshState()
         primary_.setButtonText(controller_.storedDocumentHash() && !controller_.dirty() ? tr("저장소 초기화") : tr("저장하고 저장소 초기화"));
         primary_.setEnabled(available && !controller_.snapshot().project->tracks.empty());
     } else {
-        message_->setTextToShowWhenEmpty(tr("메시지 (⌘Enter로 '") + branch + tr("'에 커밋)"), disabled);
+        message_->setTextToShowWhenEmpty(merging ? tr("병합 메시지 (⌘Enter로 '") + branch + tr("'에 병합 커밋)")
+                                                 : tr("메시지 (⌘Enter로 '") + branch + tr("'에 커밋)"), disabled);
         const bool transferring = controller_.remoteTransferring();
         if (action == Primary::sync) {
             primary_.setButtonText(tr("변경 사항 동기화  ") + juce::String(counts->first) + juce::String::fromUTF8("↓ ")
@@ -811,8 +813,8 @@ void SourceControlPanel::refreshState()
             primary_.setButtonText(juce::String::fromUTF8("☁  ") + tr("브랜치 게시"));
             primary_.setEnabled(available && !transferring);
         } else {
-            primary_.setButtonText(juce::String::fromUTF8("✓  ") + tr("커밋"));
-            primary_.setEnabled(available && hasChanges && !committing_);
+            primary_.setButtonText(juce::String::fromUTF8("✓  ") + (merging ? tr("병합 커밋") : tr("커밋")));
+            primary_.setEnabled(available && hasChanges && !committing_ && (!merging || controller_.mergePreview()->result.project));
         }
         commitIcon_.setEnabled(available && hasChanges && !committing_);
         dropdown_.setEnabled(commitIcon_.isEnabled());
@@ -822,7 +824,7 @@ void SourceControlPanel::refreshState()
     graphFetch_.setVisible(onFetch != nullptr);
     graphPull_.setVisible(onPull != nullptr);
     graphPush_.setVisible(onPush != nullptr);
-    for (auto* action : { &graphFetch_, &graphPull_, &graphPush_ }) action->setEnabled(available && linked);
+    for (auto* button : { &graphFetch_, &graphPull_, &graphPush_ }) button->setEnabled(available && linked);
     graphRefresh_.setEnabled(available);
     discardAll_.setEnabled(available && !rows_.empty());
     discardAll_.setVisible(!rows_.empty());
@@ -878,6 +880,11 @@ void SourceControlPanel::commit()
     const auto& repository = controller_.versionRepository();
     if (!repository || !repository->initialised || !ready() || committing_) return;
 
+    if (controller_.pullMergePending()) {
+        commitMerge();
+        return;
+    }
+
     const auto message = message_->getText().trim();
     if (message.isEmpty()) {
         showLocalStatus(tr("커밋 메시지를 입력해주세요."));
@@ -903,6 +910,31 @@ void SourceControlPanel::showLocalStatus(const juce::String& message)
     localStatus_ = message;
     localStatusBase_ = controller_.versionStatus();
     refreshState();
+}
+
+// Concludes a pull that stopped for conflicts or for a missing author, recording the merge on the current branch.
+void SourceControlPanel::commitMerge()
+{
+    if (!controller_.mergePreview()->result.project) {
+        showLocalStatus(tr("충돌을 모두 해결한 뒤 병합 커밋을 만들어주세요."));
+        return;
+    }
+    auto message = message_->getText().trim();
+    if (message.isEmpty()) message = tr("Merge remote branch '") + juce::String::fromUTF8(controller_.versionRepository()->branch.c_str()) + "'";
+    const auto body = message.toStdString();
+    const auto conclude = [safe = juce::Component::SafePointer(this), body](const version::Author& author) {
+        if (!safe) return;
+        safe->message_->clear();
+        safe->controller_.commitPullMerge(author, body);
+    };
+    if (const auto& author = controller_.versionAuthor()) {
+        conclude(*author);
+        return;
+    }
+    askForAuthor([safe = juce::Component::SafePointer(this), conclude](version::Author author) {
+        if (!safe) return;
+        safe->controller_.setVersionAuthor(author, [author, conclude](bool saved) { if (saved) conclude(author); });
+    });
 }
 
 void SourceControlPanel::commitWith(const version::Author& author, const std::string& message)
@@ -949,7 +981,7 @@ void SourceControlPanel::showGraphFilter()
         const bool isLocal = name.startsWith("refs/heads/");
         auto& target = isLocal ? local : remote;
         target.addItem(isLocal ? name.substring(11) : refLabel(name.substring(13).toStdString()), available, reference.name == current,
-            [this, reference = reference.name] { controller_.selectVersionGraphReference(reference); });
+            [this, selected = reference.name] { controller_.selectVersionGraphReference(selected); });
     }
     menu.addSubMenu(tr("브랜치"), local, local.getNumItems() > 0);
     menu.addSubMenu(tr("원격 브랜치"), remote, remote.getNumItems() > 0);
@@ -1013,6 +1045,11 @@ void SourceControlPanel::showMoreMenu()
 
     juce::PopupMenu remote;
     remote.addItem(tr("동기화"), available && hasHead && onSync != nullptr, false, [this] { if (onSync) onSync(); });
+    remote.addItem(tr("내려받기"), available && hasHead && onPull != nullptr, false, [this] { if (onPull) onPull(); });
+    remote.addItem(tr("밀어넣기"), available && hasHead && onPush != nullptr, false, [this] { if (onPush) onPush(); });
+    remote.addItem(tr("가져오기"), available && hasHead && onFetch != nullptr, false, [this] { if (onFetch) onFetch(); });
+    if (controller_.pullMergePending())
+        remote.addItem(tr("병합 중단"), available, false, [this] { controller_.abortPullMerge(); });
     remote.addItem(tr("원격 연결·전송…"), available && initialised, false, open([this] { return createRemoteSyncPanel(controller_); }, "원격"));
     remote.addItem(tr("협업 계정…"), true, false, open([] { return createCollaborationPanel(); }, "협업 계정"));
     menu.addSubMenu(tr("원격"), remote, initialised);

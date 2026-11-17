@@ -137,7 +137,11 @@ public:
             for (const auto& item : items) ids.push_back(item.toStdString());
             controller_.resolveVersionMerge({ conflictPath(), std::move(ids) });
         };
-        record_.onClick = [this] { controller_.commitVersionMerge(input(result_), { input(author_), input(email_) }, input(message_)); };
+        record_.onClick = [this] {
+            // A pull merge lands on the current branch, like VS Code concluding a merge; other merges make a new branch.
+            if (controller_.pullMergePending()) controller_.commitPullMerge({ input(author_), input(email_) }, input(message_));
+            else controller_.commitVersionMerge(input(result_), { input(author_), input(email_) }, input(message_));
+        };
         historyBranch_.onClick = [this] { controller_.branchFromVersion(input(result_), input(before_)); };
         open_.onClick = [this] {
             if (const auto& result = controller_.mergeCommit()) controller_.switchBranch(result->branch);
@@ -212,7 +216,11 @@ private:
             const auto found = std::find_if(conflicts.begin(), conflicts.end(), [&](const auto& conflict) { return conflict.path == selectedPath; });
             if (found != conflicts.end()) selected = &*found;
         }
-        const bool resultName = result_.getText().trim().isNotEmpty();
+        const bool pull = controller_.pullMergePending();
+        const bool resultName = pull || result_.getText().trim().isNotEmpty();
+        result_.setEnabled(!pull);
+        record_.setButtonText(pull ? tr("현재 브랜치에 병합 커밋") : tr("병합 버전 기록"));
+        if (pull && message_.isEmpty() && repository) message_.setText(tr("Merge remote branch '") + utf8(repository->branch) + "'", false);
         const bool stopped = available && !controller_.playing() && !controller_.hasPendingMidiBackup();
         compare_.setEnabled(available && before_.getText().length() == 40 && after_.getText().length() == 40);
         preview_.setEnabled(available && source_.getText().trim().isNotEmpty());

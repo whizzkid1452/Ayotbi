@@ -249,6 +249,105 @@ func TestReceiveProtectsSharedVersions(t *testing.T) {
 				t.Fatal("fetch, push or rejected pull overwrote the current workspace")
 			}
 		})
+
+		// Pull into the current branch: fast-forward with media, a merge commit the server accepts, and a conflict that
+		// leaves the workspace alone.
+		t.Run("desktop_pull_into_branch", func(t *testing.T) {
+			workspace := filepath.Join(root, "pull-workspace")
+			type outcome struct {
+				OK      bool   `json:"ok"`
+				Code    string `json:"code"`
+				Outcome string `json:"outcome"`
+				Commit  string `json:"commit"`
+			}
+			runVersion := func(verb, branch string, ok bool) outcome {
+				t.Helper()
+				command := exec.CommandContext(t.Context(), version, verb, workspace, listener.URL, projectID, branch)
+				command.Env = append(os.Environ(), "AYOTBI_REMOTE_TOKEN="+editorToken)
+				output, err := command.Output()
+				var result outcome
+				if jsonErr := json.Unmarshal(output, &result); jsonErr != nil || (err == nil) != ok || result.OK != ok || bytes.Contains(output, []byte(editorToken)) {
+					t.Fatalf("native %s %s: %v, %s", verb, branch, err, output)
+				}
+				return result
+			}
+			head := func() string { return strings.TrimSpace(gitClient(t, git, workspace, "", true, "rev-parse", "HEAD")) }
+			remoteHead := func(branch string) string {
+				return strings.Fields(gitClient(t, git, root, editorToken, true, "ls-remote", remote, "refs/heads/"+branch))[0]
+			}
+			readDocument := func() map[string]any {
+				t.Helper()
+				raw, err := os.ReadFile(filepath.Join(workspace, "project.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var value map[string]any
+				if err := json.Unmarshal(raw, &value); err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+
+			runVersion("remote-pull", "main", true)
+			gitClient(t, git, workspace, "", true, "config", "user.name", "Pull Test")
+			gitClient(t, git, workspace, "", true, "config", "user.email", "pull@example.test")
+
+			forwarded := runVersion("remote-update", "with-media", true)
+			actual, err := os.ReadFile(filepath.Join(workspace, "assets", oid+".wav"))
+			if forwarded.Outcome != "fastForward" || head() != remoteHead("with-media") || err != nil || !bytes.Equal(actual, media) {
+				t.Fatalf("fast-forward pull did not bring the remote commit and its media: %+v", forwarded)
+			}
+
+			beforeMerge := head()
+			merged := runVersion("remote-update", "variation", true)
+			parents := strings.Fields(gitClient(t, git, workspace, "", true, "rev-list", "--parents", "-n", "1", "HEAD"))
+			pulled := readDocument()
+			assets, _ := pulled["assets"].(map[string]any)
+			if merged.Outcome != "merged" || len(parents) != 3 || parents[0] != merged.Commit || parents[1] != beforeMerge ||
+				parents[2] != remoteHead("variation") || pulled["name"] != "changed name" || assets[oid] == nil {
+				t.Fatalf("merging pull did not record both sides on the current branch: %+v %v", merged, parents)
+			}
+			runVersion("remote-push", "pull-result", true)
+			if remoteHead("pull-result") != merged.Commit {
+				t.Fatal("the server did not accept the merge commit")
+			}
+			if again := runVersion("remote-update", "variation", true); again.Outcome != "upToDate" || head() != merged.Commit {
+				t.Fatalf("pulling again changed the branch: %+v", again)
+			}
+
+			conflictClone := filepath.Join(root, "conflict-clone")
+			gitClient(t, git, root, editorToken, true, "clone", remote, conflictClone)
+			raw, err := os.ReadFile(filepath.Join(conflictClone, "project.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var other map[string]any
+			if err := json.Unmarshal(raw, &other); err != nil {
+				t.Fatal(err)
+			}
+			other["name"] = "other name"
+			edited, err := json.Marshal(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(conflictClone, "project.json"), edited, 0600); err != nil {
+				t.Fatal(err)
+			}
+			gitClient(t, git, conflictClone, "", true, "commit", "-am", "other name")
+			gitClient(t, git, conflictClone, editorToken, true, "push", "origin", "HEAD:refs/heads/conflict-name")
+
+			saved, err := os.ReadFile(filepath.Join(workspace, "project.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if conflict := runVersion("remote-update", "conflict-name", false); conflict.Code != "merge_conflicts" {
+				t.Fatalf("conflicting pull was not stopped: %+v", conflict)
+			}
+			after, err := os.ReadFile(filepath.Join(workspace, "project.json"))
+			if err != nil || !bytes.Equal(saved, after) || head() != merged.Commit {
+				t.Fatal("a conflicting pull changed the workspace")
+			}
+		})
 	}
 
 	t.Run("pinned_reviews", func(t *testing.T) {

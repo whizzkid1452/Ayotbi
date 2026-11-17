@@ -17,7 +17,19 @@ std::vector<project::MusicChange> changesBetween(const project::Project& before,
     return std::get<std::vector<project::MusicChange>>(std::move(result));
 }
 
-void materialiseMedia(const project::Project& model, const RepositoryLayout& layout, const fs::path& root,
+}
+
+bool detail::remoteParent(const std::string& name)
+{
+    return name.starts_with("refs/remotes/ayotbi/");
+}
+
+std::string detail::parentRef(const std::string& name)
+{
+    return remoteParent(name) ? name : "refs/heads/" + name;
+}
+
+void detail::materialiseMedia(const project::Project& model, const RepositoryLayout& layout, const fs::path& root,
     const storage::ProjectStore& source, storage::ProjectStore& target, const std::function<bool()>& cancelled)
 {
     using Kind = storage::ContentKind;
@@ -59,8 +71,6 @@ void materialiseMedia(const project::Project& model, const RepositoryLayout& lay
     }
 }
 
-}
-
 MergeCandidate::MergeCandidate(fs::path owner, fs::path folder, MergeRequest request, storage::StoredProject stored)
     : owner_(std::move(owner)), folder_(std::move(folder)), request_(std::move(request)), stored_(std::move(stored)) {}
 
@@ -83,12 +93,12 @@ void GitRepository::createRef(const std::string& name, const std::string& commit
     const auto field = [&](const std::string& value) { transaction += value; transaction += '\0'; };
     field("start");
     for (const auto& source : expected) {
-        validateBranchText(source.name);
-        checked(command({ "check-ref-format", "refs/heads/" + source.name }, root_, info.adminDirectory));
+        if (!remoteParent(source.name)) validateBranchText(source.name);
+        checked(command({ "check-ref-format", parentRef(source.name) }, root_, info.adminDirectory));
         require(refs.insert(source.name).second && oid(source.commit), "git_branch_binding", "서로 다른 브랜치와 정확한 이전 커밋이 필요합니다.");
 
         field("option no-deref");
-        field("verify refs/heads/" + source.name);
+        field("verify " + parentRef(source.name));
         field(source.commit);
     }
     field("option no-deref");
@@ -115,7 +125,7 @@ void GitRepository::createRef(const std::string& name, const std::string& commit
         throw Failure("git_branch_exists", "결과 브랜치가 이미 있습니다. 기존 브랜치는 보존했습니다.");
     }
     for (const auto& source : expected) {
-        const auto current = branchHead(source.name);
+        const auto current = parentHead(source.name);
         if (const auto* value = std::get_if<std::string>(&current); value && *value != source.commit)
             throw Failure("stale_head", "부모 브랜치가 변경되었습니다. 결과를 공개하지 않았습니다.");
     }
@@ -155,7 +165,7 @@ storage::StoreResult<MergePreview> GitRepository::previewMerge(const MergeReques
             "git_merge_same", "서로 다른 커밋을 가리키는 두 브랜치를 선택해주세요.");
         require(oid(request.left.commit) && oid(request.right.commit), "git_oid", "두 부모의 정확한 커밋 식별자가 필요합니다.");
         for (const auto* ref : { &request.left, &request.right })
-            require(stored(branchHead(ref->name)) == ref->commit, "stale_head", "부모 브랜치가 변경되었습니다. 비교를 새로 시작해주세요.");
+            require(stored(parentHead(ref->name)) == ref->commit, "stale_head", "부모 브랜치가 변경되었습니다. 비교를 새로 시작해주세요.");
 
         const auto info = readLayout();
         const auto bases = command({ "merge-base", "--all", request.left.commit, request.right.commit }, root_, info.adminDirectory, {}, cancelled);
@@ -211,7 +221,7 @@ storage::StoreResult<CommitResult> GitRepository::publishMerge(const MergeCandid
         require(candidate.stored_.project.id == info.projectId, "git_project_mismatch", "다른 곡의 병합 후보는 공개할 수 없습니다.");
         checked(command({ "check-ref-format", "refs/heads/" + resultBranch }, root_, info.adminDirectory));
         for (const auto* ref : { &candidate.request_.left, &candidate.request_.right })
-            require(stored(branchHead(ref->name)) == ref->commit, "stale_head", "부모 브랜치가 변경되어 후보를 다시 준비해야 합니다.");
+            require(stored(parentHead(ref->name)) == ref->commit, "stale_head", "부모 브랜치가 변경되어 후보를 다시 준비해야 합니다.");
 
         storage::ProjectStore store(candidate.folder_);
         const auto saved = stored(store.load());

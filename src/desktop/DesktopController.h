@@ -83,8 +83,19 @@ public:
     [[nodiscard]] const std::optional<std::pair<int, int>>& remoteCounts() const { return remoteCounts_; }
     // True when the stored remote link targets the current branch, so push and sync apply to it.
     [[nodiscard]] bool remoteTracksCurrentBranch() const;
-    // VS Code “Sync Changes”: fetch, then push when the remote has nothing new. Stops with a message when it has.
+    // VS Code “Pull”: fetches the remote branch with its media, then moves the current branch forward to it or records a
+    // merge commit on it. Like `git pull` it refuses to run over changes that are not committed. Conflicts stop in the
+    // merge review; commitPullMerge() finishes them and abortPullMerge() drops them.
+    void pullCurrentBranch();
+    // The second half of a pull without contacting the server, like VS Code “Merge Branch…” with the remote branch:
+    // brings the last fetched remote branch into the current branch. Fetch downloads the media this needs.
+    void mergeFetchedBranch();
+    // VS Code “Sync Changes”: pull, then push the current branch.
     void syncRemote();
+    // True while the merge review holds the fetched remote branch being merged into the current branch.
+    [[nodiscard]] bool pullMergePending() const;
+    void commitPullMerge(version::Author, std::string message);
+    void abortPullMerge();
     void pushCurrentBranch();
     // VS Code “Publish Branch”: point the remote link at the current branch and push it.
     void publishCurrentBranch();
@@ -388,7 +399,20 @@ private:
     std::unique_ptr<BranchTransition> branchTransition_;
     std::optional<version::Author> versionAuthor_;
     std::optional<std::string> switchAfterCreate_;
-    enum class RemoteFollowUp { none, pushAfterFetch, pushAfterSave };
+    enum class RemoteFollowUp { none, pushAfterSave };
+    // A received version opened as a session, waiting for the branch to move before it replaces the current one.
+    struct PullTransition {
+        std::unique_ptr<session::ProjectSession> session;
+        std::shared_ptr<const version::MergeCandidate> candidate;
+        version::BranchAdvance advance;
+        std::string commit;
+        version::RemoteLink link;
+        bool push = false;
+    };
+    std::unique_ptr<PullTransition> pullTransition_;
+    void startPull(bool push, bool fetch);
+    [[nodiscard]] bool editorMatchesSaved() const;
+    void applyPull(std::unique_ptr<PullTransition>, version::Author, std::string message);
     RemoteFollowUp remoteFollowUp_ = RemoteFollowUp::none;
     bool remoteLinkLoaded_ = false, remoteCountsLoading_ = false;
     std::optional<std::pair<int, int>> remoteCounts_;

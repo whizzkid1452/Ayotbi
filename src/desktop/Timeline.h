@@ -37,6 +37,19 @@ public:
     std::function<void(project::Id)> onMidiEdit;
     std::function<void(const project::Id&, bool monitor)> onTrackInput;
     [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
+    [[nodiscard]] int trackTop(std::size_t index) const { return rowTop(index); }
+    [[nodiscard]] int trackHeightAt(std::size_t index) const { return rowHeight(index); }
+    [[nodiscard]] const std::map<project::Id, int>& trackHeights() const { return trackHeights_; }
+    void setTrackHeights(std::map<project::Id, int>);
+    void resizeTrack(const project::Id&, int height);
+    void zoomBy(double factor);
+    std::function<void()> onTrackHeightsChanged, onZoomChanged;
+    void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    static constexpr int defaultTrackHeight = 84;
+    static constexpr int minimumTrackHeight = 44;
+    static constexpr int maximumTrackHeight = 240;
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { repaint(); }
@@ -95,6 +108,10 @@ private:
     void paintPlaybackLoop(juce::Graphics&, const project::Project&) const;
     void previewMove(Gesture&, const juce::MouseEvent&, double delta);
     int rowTop(std::size_t index) const;
+    int rowHeight(std::size_t index) const;
+    std::map<project::Id, int> trackHeights_;
+    std::vector<int> rowHeights_;
+    int lastMinimumWidth_ = 0, lastMinimumHeight_ = 0;
     [[nodiscard]] std::optional<std::size_t> trackRowAt(int y, std::size_t trackCount) const;
     DesktopController& controller_;
     AutomationCurveView automationCurve_ { controller_ };
@@ -119,7 +136,6 @@ private:
     static constexpr int rulerHeight = 60;
     static constexpr int timeLabelTop = 18;
     static constexpr int timeLabelHeight = 17;
-    static constexpr int trackHeight = 116;
     static constexpr int automationHeight = 124;
 };
 

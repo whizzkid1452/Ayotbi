@@ -46,6 +46,7 @@ private:
     void showCommitMenu();
     void showMoreMenu();
     void showGraphFilter();
+    void commitMerge();
     void commitWith(const version::Author&, const std::string& message);
     void askForAuthor(std::function<void(version::Author)>);
     [[nodiscard]] bool ready() const;

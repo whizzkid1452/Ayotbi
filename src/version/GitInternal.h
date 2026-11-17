@@ -37,4 +37,10 @@ fs::path temporary(const fs::path& parent, const std::string& prefix);
 std::optional<std::string> fingerprint(const fs::path&);
 void copyContent(const fs::path& source, const fs::path& destination, const std::string& expectedHash, const std::function<bool()>& cancelled);
 std::vector<std::string> split(const std::string&, char separator);
+// A merge parent is a local branch name or the remote-tracking ref a fetch wrote (refs/remotes/ayotbi/…).
+bool remoteParent(const std::string& name);
+std::string parentRef(const std::string& name);
+// Copies the audio and plugin states a project needs into the target store, reading Git LFS storage first.
+void materialiseMedia(const project::Project&, const RepositoryLayout&, const fs::path& root,
+    const storage::ProjectStore& source, storage::ProjectStore& target, const std::function<bool()>& cancelled);
 }

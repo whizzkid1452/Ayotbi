@@ -163,7 +163,8 @@ void DesktopController::startMergePreview(version::MergeRequest request)
             if (const auto* error = std::get_if<storage::StoreError>(&completed)) { self.changedVersionReview(tr(error->message.c_str())); return; }
             self.mergePreview_ = std::get<version::MergePreview>(std::move(completed));
             const auto& preview = self.mergePreview_->result;
-            self.changedVersionReview(preview.project ? tr("병합 문서 검증 완료 · 새 브랜치에 기록할 수 있습니다.")
+            self.changedVersionReview(preview.project ? (self.pullMergePending() ? tr("병합 문서 검증 완료 · 병합 커밋을 만들 수 있습니다.")
+                                                                             : tr("병합 문서 검증 완료 · 새 브랜치에 기록할 수 있습니다."))
                 : tr("충돌 ") + juce::String(preview.conflicts.size()) + tr("개 · 문제 ") + juce::String(preview.issues.size()) + tr("개 · 선택 후 다시 검사"));
         });
     });

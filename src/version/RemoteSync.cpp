@@ -357,6 +357,20 @@ storage::StoreResult<RemoteVersion> fetchRemote(const fs::path& folder, const Re
     } catch (const std::exception& failure) { return detail::error(failure); }
 }
 
+storage::StoreResult<RemoteVersion> fetchRemoteForPull(const fs::path& folder, const RemoteAccess& access, const RemoteTransferOptions& options)
+{
+    try {
+        auto fetched = stored(fetchRemote(folder, access, options));
+        if (fetched.incomingOutgoing && fetched.incomingOutgoing->first > 0) {
+            const auto tools = discoverTools();
+            const auto layout = stored(GitRepository(folder, tools).layout());
+            notifyStage(options, RemoteStage::media);
+            (void) remoteCommand(tools, folder, layout, access, options, { "lfs", "fetch", "ayotbi", fetched.commit }, true);
+        }
+        return fetched;
+    } catch (const std::exception& failure) { return detail::error(failure); }
+}
+
 storage::StoreResult<RemoteVersion> pullRemote(const fs::path& destination, const RemoteAccess& access, const RemoteTransferOptions& options)
 {
     try {

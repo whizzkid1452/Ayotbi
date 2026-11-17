@@ -89,7 +89,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
             controller_.startRemoteTransfer(RemoteOperation::fetch, *link);
         else openRemote();
     };
-    sourceControl_.onPull = openRemote;
+    sourceControl_.onPull = [this, openRemote] { if (controller_.remoteTracksCurrentBranch()) controller_.pullCurrentBranch(); else openRemote(); };
     sourceControl_.onPublish = [this, openRemote] { if (controller_.remoteLink()) controller_.publishCurrentBranch(); else openRemote(); };
     sourceControl_.onShowOutput = [this] { showTool(createGitOutputPanel(controller_), nullptr, tr("Git 출력")); };
     statusBar_.onSync = sourceControl_.onSync;
@@ -524,7 +524,7 @@ void Workspace::openBranchPicker()
         auto description = juce::String(branch.head.substr(0, 8));
         if (current) description = tr("현재 · ") + description;
         else if (branch.workspace && branch.managedWorkspace) description += tr(" · 작업 공간 보존됨");
-        items.push_back({ name, description, {}, [this, name = branch.name] { controller_.switchBranch(name); }, false, !current });
+        items.push_back({ name, description, {}, [this, target = branch.name] { controller_.switchBranch(target); }, false, !current });
     }
     QuickPick::show(*this, tr("전환할 브랜치 선택"), std::move(items));
 }
@@ -554,6 +554,12 @@ void Workspace::openCommandPalette()
     items.push_back({ tr("Git: 새로고침"), {}, {}, [this] { controller_.refreshVersions(); }, false, initialised });
     items.push_back({ tr("Git: 소스 제어 보기"), tr("⌃⇧G"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.focusMessage(); } });
     if (sourceControl_.onSync) items.push_back({ tr("Git: 동기화"), {}, {}, sourceControl_.onSync, false, initialised });
+    if (sourceControl_.onPull) items.push_back({ tr("Git: 내려받기"), {}, {}, sourceControl_.onPull, false, initialised });
+    if (sourceControl_.onPush) items.push_back({ tr("Git: 밀어넣기"), {}, {}, sourceControl_.onPush, false, initialised });
+    if (sourceControl_.onFetch) items.push_back({ tr("Git: 가져오기"), {}, {}, sourceControl_.onFetch, false, initialised });
+    if (controller_.remoteTracksCurrentBranch() && controller_.remoteCounts() && controller_.remoteCounts()->first > 0)
+        items.push_back({ tr("Git: 가져온 원격 브랜치 병합"), {}, {}, [this] { controller_.mergeFetchedBranch(); } });
+    if (controller_.pullMergePending()) items.push_back({ tr("Git: 병합 중단"), {}, {}, [this] { controller_.abortPullMerge(); } });
     if (sourceControl_.onShowOutput) items.push_back({ tr("Git: 출력 보기"), {}, {}, sourceControl_.onShowOutput });
     std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.label.startsWith("Git:") && !b.label.startsWith("Git:"); });
     QuickPick::show(*this, tr("명령 입력"), std::move(items));
@@ -661,7 +667,7 @@ void Workspace::refreshSourceControlStatus()
         statusBar_.setSync(juce::String(counts->first) + juce::String::fromUTF8("↓ ") + juce::String(counts->second) + juce::String::fromUTF8("↑"),
             tr("원격과 동기화 · 받을 커밋 ") + juce::String(counts->first) + tr("개, 보낼 커밋 ") + juce::String(counts->second) + tr("개"), transferring);
     } else {
-        statusBar_.setSync(tr("동기화"), tr("원격에서 가져온 뒤 보낼 커밋을 밀어넣습니다."), transferring);
+        statusBar_.setSync(tr("동기화"), tr("원격 변경을 내려받은 뒤 보낼 커밋을 밀어넣습니다."), transferring);
     }
 
     const bool unrecorded = controller_.dirty() || controller_.storedDocumentHash() != repository->committedSourceHash;

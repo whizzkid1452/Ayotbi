@@ -79,6 +79,11 @@ struct MergePreview {
     project::ProjectMergeResult result;
     std::vector<project::MusicChange> changes;
 };
+// The state a pull expects of the workspace it updates. The saved document must be the version recorded at
+// expectedHead: a pull never mixes the remote version with changes that were not committed.
+struct BranchAdvance {
+    std::string branch, expectedHead, expectedDocumentHash;
+};
 struct VersionComparison {
     std::string beforeCommit, afterCommit;
     std::vector<project::MusicChange> changes;
@@ -136,6 +141,20 @@ public:
     [[nodiscard]] storage::StoreResult<std::shared_ptr<const MergeCandidate>> prepareMerge(const MergeRequest&, const std::function<bool()>& cancelled = {}) const;
     [[nodiscard]] storage::StoreResult<CommitResult> publishMerge(const MergeCandidate&, const std::string& resultBranch,
         const Author&, const std::string& message, const std::function<bool()>& cancelled = {}, const std::function<void(CommitStage)>& observer = {}) const;
+    // The commit a merge parent names: a local branch, or a remote-tracking ref written by a fetch (refs/remotes/ayotbi/…).
+    [[nodiscard]] storage::StoreResult<std::string> parentHead(const std::string& name) const;
+    // Copies the media a project needs into this workspace from Git LFS storage (or a merge candidate), so the project can be
+    // opened here before the branch moves. Content already present is kept; nothing else changes.
+    [[nodiscard]] storage::StoreResult<std::monostate> importMedia(const project::Project&, const MergeCandidate* = nullptr,
+        const std::function<bool()>& cancelled = {}) const;
+    // A fast-forward pull: moves this workspace's branch to a commit that contains its head and replaces the saved project
+    // with the one recorded there, copying its media from Git LFS storage.
+    [[nodiscard]] storage::StoreResult<CommitResult> fastForward(const BranchAdvance&, const std::string& commit,
+        const std::function<bool()>& cancelled = {}) const;
+    // A merging pull: records the candidate as a merge commit on its left parent, this workspace's branch, and replaces the
+    // saved project with the merge result. Unlike publishMerge() the current branch moves; nothing else does.
+    [[nodiscard]] storage::StoreResult<CommitResult> mergeIntoBranch(const BranchAdvance&, const MergeCandidate&, const Author&,
+        const std::string& message, const std::function<bool()>& cancelled = {}) const;
 
 private:
     [[nodiscard]] process::CommandResult command(const std::vector<std::string>&, const std::filesystem::path& worktree,
@@ -147,6 +166,10 @@ private:
         const std::filesystem::path& repository, const Author&, const std::string& message, const std::vector<std::string>& parents,
         const std::function<bool()>&, const std::function<void(CommitStage)>&, bool* preserve) const;
     void createRef(const std::string& name, const std::string& commit, const std::vector<BranchRef>& expected, const std::function<bool()>& cancelled) const;
+    void requireAdvance(const BranchAdvance&) const;
+    void requireProjectTree(const std::string& commit, const project::Project&, const std::function<bool()>& cancelled) const;
+    [[nodiscard]] CommitResult advanceWorkspace(const BranchAdvance&, const std::string& commit, const project::Project&,
+        const std::function<bool()>& cancelled) const;
     [[nodiscard]] RepositoryStatus inspect() const;
     [[nodiscard]] project::Id requireManaged() const;
     [[nodiscard]] RepositoryLayout readLayout() const;

@@ -41,6 +41,28 @@ int execute(const std::vector<std::string>& args)
                 : args[1] == "remote-fetch" ? version::fetchRemote(folder, access) : version::pullRemote(folder, access));
             return output({ { "ok", true }, { "commit", result.commit }, { "folder", utf8(result.folder) } });
         }
+        if (args.size() == 6 && args[1] == "remote-update") {
+            // Pull into the current branch: fetch with media, then fast-forward or record a merge commit.
+            const auto* token = std::getenv("AYOTBI_REMOTE_TOKEN");
+            const version::RemoteAccess access { { args[3], args[4], args[5] }, token ? token : "" };
+            const auto folder = path(args[2]);
+            const auto fetched = success(version::fetchRemoteForPull(folder, access));
+            version::GitRepository repository(folder);
+            const auto current = success(repository.status());
+            if (!current.head || !fetched.incomingOutgoing || fetched.incomingOutgoing->first == 0)
+                return output({ { "ok", true }, { "outcome", "upToDate" }, { "commit", current.head ? Json(*current.head) : Json(nullptr) } });
+
+            const version::BranchAdvance advance { current.branch, *current.head, success(storage::ProjectStore(folder).load()).documentHash };
+            if (fetched.incomingOutgoing->second == 0) {
+                const auto result = success(repository.fastForward(advance, fetched.commit));
+                return output({ { "ok", true }, { "outcome", "fastForward" }, { "commit", result.commit } });
+            }
+            const auto author = success(repository.configuredAuthor());
+            if (!author) return output({ { "ok", false }, { "code", "git_author" }, { "message", "Git 설정에 작성자 이름과 이메일이 필요합니다." } }, 1);
+            const auto candidate = success(repository.prepareMerge({ { current.branch, *current.head }, { version::trackingReference(access.link), fetched.commit }, {} }));
+            const auto result = success(repository.mergeIntoBranch(advance, *candidate, *author, "Merge remote branch '" + args[5] + "'"));
+            return output({ { "ok", true }, { "outcome", "merged" }, { "commit", result.commit } });
+        }
         version::GitRepository repository(path(args[2])); const auto& command = args[1];
         if (args.size() == 3 && command == "init") return output({ { "ok", true }, { "repository", status(success(repository.initialise())) } });
         if (args.size() == 3 && command == "status") return output({ { "ok", true }, { "repository", status(success(repository.status())) } });

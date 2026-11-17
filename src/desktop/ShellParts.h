@@ -51,7 +51,7 @@ public:
     StatusBar();
     ~StatusBar() override;
     void setBranch(const juce::String& label, const juce::String& tooltip);
-    void setSync(const juce::String& label, const juce::String& tooltip, bool busy);
+    void setSync(const juce::String& label, const juce::String& tooltip, bool busy, bool publish = false);
     void setStatus(const juce::String&);
     void setRight(const juce::String&);
     [[nodiscard]] const juce::String& help() const { return help_; }

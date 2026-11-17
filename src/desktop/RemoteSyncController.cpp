@@ -42,11 +42,13 @@ void DesktopController::loadRemoteConnection()
         post(target, [folder, completed = std::move(result)](DesktopController& self) {
             self.busy_ = false;
             if (self.folder_ != folder) return;
+            self.remoteLinkLoaded_ = true;
             if (const auto* error = std::get_if<storage::StoreError>(&completed)) {
                 self.remoteStatus_ = tr(error->message.c_str());
             } else {
                 self.remoteLink_ = std::get<std::optional<version::RemoteLink>>(completed);
                 ++self.remoteLinkRevision_;
+                self.remoteCounts_.reset();
                 self.remoteStatus_ = self.remoteLink_ ? tr("저장한 원격 연결을 읽었습니다.") : tr("저장한 원격 연결이 없습니다.");
             }
 
@@ -140,10 +142,85 @@ void DesktopController::startRemoteTransfer(RemoteOperation operation, version::
                 }
             }
 
+            const auto followUp = std::exchange(self.remoteFollowUp_, RemoteFollowUp::none);
+            if (!error && result && result->incomingOutgoing && operation != RemoteOperation::pull) self.remoteCounts_ = result->incomingOutgoing;
+            if (!error && followUp == RemoteFollowUp::pushAfterFetch && result && result->incomingOutgoing) {
+                const auto [incoming, outgoing] = *result->incomingOutgoing;
+                if (incoming > 0) {
+                    self.remoteStatus_ = tr("원격에 새 커밋 ") + juce::String(incoming)
+                        + tr("개가 있어 밀어넣지 않았습니다. 원격 패널에서 내려받거나 병합한 뒤 다시 동기화하세요.");
+                } else if (outgoing > 0) {
+                    self.changed(self.remoteStatus_);
+                    self.startRemoteTransfer(RemoteOperation::push, settings);
+                    return;
+                } else {
+                    self.remoteStatus_ = tr("원격과 같은 상태입니다.");
+                }
+            }
+            if (!error && followUp == RemoteFollowUp::pushAfterSave && operation == RemoteOperation::save) {
+                self.changed(self.remoteStatus_);
+                self.startRemoteTransfer(RemoteOperation::push, settings);
+                return;
+            }
             self.changed(self.remoteStatus_);
-            if (!error && operation == RemoteOperation::fetch) self.refreshVersions();
+            if (!error && (operation == RemoteOperation::fetch || operation == RemoteOperation::push)) self.refreshVersions();
         });
     });
+}
+
+bool DesktopController::remoteTracksCurrentBranch() const
+{
+    return remoteLink_ && versionRepository_ && versionRepository_->initialised && remoteLink_->branch == versionRepository_->branch;
+}
+
+void DesktopController::refreshRemoteCounts()
+{
+    if (remoteCountsLoading_ || !remoteTracksCurrentBranch() || !versionRepository_->head) return;
+    remoteCountsLoading_ = true;
+    const auto folder = folder_;
+    const auto link = *remoteLink_;
+    scm_.addJob([target = std::weak_ptr(completion_), folder, link] {
+        auto result = version::trackingCounts(path(folder), link);
+        post(target, [folder, link, result = std::move(result)](DesktopController& self) {
+            self.remoteCountsLoading_ = false;
+            if (self.folder_ != folder || self.remoteLink_ != link) return;
+            if (const auto* counts = std::get_if<std::optional<std::pair<int, int>>>(&result)) {
+                if (self.remoteCounts_ == *counts) return;
+                self.remoteCounts_ = *counts;
+                if (self.onChange) self.onChange();
+            }
+        });
+    });
+}
+
+void DesktopController::syncRemote()
+{
+    if (!remoteLink_) { remoteStatus_ = tr("원격 연결을 먼저 설정해주세요."); changed(remoteStatus_); return; }
+    if (!remoteTracksCurrentBranch()) { publishCurrentBranch(); return; }
+    remoteFollowUp_ = RemoteFollowUp::pushAfterFetch;
+    startRemoteTransfer(RemoteOperation::fetch, *remoteLink_);
+    if (!remoteTransferring()) remoteFollowUp_ = RemoteFollowUp::none;
+}
+
+void DesktopController::pushCurrentBranch()
+{
+    if (!remoteLink_) { remoteStatus_ = tr("원격 연결을 먼저 설정해주세요."); changed(remoteStatus_); return; }
+    if (!remoteTracksCurrentBranch()) { publishCurrentBranch(); return; }
+    startRemoteTransfer(RemoteOperation::push, *remoteLink_);
+}
+
+void DesktopController::publishCurrentBranch()
+{
+    if (!remoteLink_ || !versionRepository_ || !versionRepository_->initialised) {
+        remoteStatus_ = tr("원격 연결을 먼저 설정해주세요.");
+        changed(remoteStatus_);
+        return;
+    }
+    auto link = *remoteLink_;
+    link.branch = versionRepository_->branch;
+    remoteFollowUp_ = RemoteFollowUp::pushAfterSave;
+    startRemoteTransfer(RemoteOperation::save, link);
+    if (!remoteTransferring()) remoteFollowUp_ = RemoteFollowUp::none;
 }
 
 void DesktopController::cancelRemoteTransfer()

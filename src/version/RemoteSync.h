@@ -34,6 +34,11 @@ struct RemoteVersion {
 [[nodiscard]] storage::StoreResult<std::monostate> saveRemoteLink(const std::filesystem::path&, const RemoteLink&);
 [[nodiscard]] storage::StoreResult<RemoteVersion> pushRemote(const std::filesystem::path&, const RemoteAccess&, const RemoteTransferOptions& = {});
 [[nodiscard]] storage::StoreResult<RemoteVersion> fetchRemote(const std::filesystem::path&, const RemoteAccess&, const RemoteTransferOptions& = {});
+// The local ref that mirrors the remote branch after a fetch.
+[[nodiscard]] std::string trackingReference(const RemoteLink&);
+// Commits only on the fetched remote branch (incoming) and only on HEAD (outgoing). Empty before the first fetch.
+// Local only: it compares with the last fetched state and never contacts the server.
+[[nodiscard]] storage::StoreResult<std::optional<std::pair<int, int>>> trackingCounts(const std::filesystem::path& folder, const RemoteLink&);
 [[nodiscard]] storage::StoreResult<RemoteVersion> pullRemote(const std::filesystem::path& destination, const RemoteAccess&, const RemoteTransferOptions& = {});
 
 }

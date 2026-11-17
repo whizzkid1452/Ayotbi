@@ -346,6 +346,44 @@ storage::StoreResult<CommitResult> GitRepository::commitSaved(const CommitReques
     }
 }
 
+storage::StoreResult<std::optional<Author>> GitRepository::configuredAuthor() const
+{
+    try {
+        checkTools(tools_);
+        const auto read = [&](const char* key, bool global) -> std::string {
+            if (!global) {
+                const auto result = command({ "config", "--local", "--get", key }, root_, root_ / ".git");
+                return result.succeeded() ? trim(result.output) : std::string {};
+            }
+            // Project commands ignore the global file for reproducibility; identity is the one value read from it.
+            process::Command request;
+            request.workingDirectory = root_;
+            request.environment = environment(tools_);
+            request.environment.erase("GIT_CONFIG_GLOBAL");
+            request.arguments = { utf8(tools_.git), "config", "--global", "--get", key };
+            const auto result = process::run(request);
+            return result.succeeded() ? trim(result.output) : std::string {};
+        };
+        Author author { read("user.name", false), read("user.email", false) };
+        if (author.name.empty()) author.name = read("user.name", true);
+        if (author.email.empty()) author.email = read("user.email", true);
+        if (author.name.empty() || author.email.empty()) return std::optional<Author> {};
+        validateCommitText(author, "identity");
+        return std::optional<Author> { std::move(author) };
+    } catch (const std::exception& value) { return error(value); }
+}
+
+storage::StoreResult<std::monostate> GitRepository::setAuthor(const Author& author) const
+{
+    try {
+        validateCommitText(author, "identity");
+        require(fs::exists(root_ / ".git"), "git_not_initialised", "먼저 프로젝트 버전 저장소를 초기화해주세요.");
+        checked(command({ "config", "--local", "user.name", author.name }, root_, root_ / ".git"));
+        checked(command({ "config", "--local", "user.email", author.email }, root_, root_ / ".git"));
+        return std::monostate {};
+    } catch (const std::exception& value) { return error(value); }
+}
+
 storage::StoreResult<std::vector<HistoryEntry>> GitRepository::history(int limit) const
 {
     try {

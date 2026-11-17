@@ -148,4 +148,98 @@ void DesktopController::startVersionJob(bool initialise, std::optional<version::
     });
 }
 
+void DesktopController::loadVersionAuthor()
+{
+    if (versionAuthorLoading_ || !versionRepository_ || !versionRepository_->initialised) return;
+
+    versionAuthorLoading_ = true;
+    const auto folder = folder_;
+    scm_.addJob([target = std::weak_ptr(completion_), folder] {
+        auto result = [&]() -> storage::StoreResult<std::optional<version::Author>> {
+            try { return version::GitRepository(storage::filePath(folder)).configuredAuthor(); }
+            catch (const std::exception& error) { return storage::StoreError { "git_author", error.what(), {} }; }
+        }();
+        post(target, [folder, result = std::move(result)](DesktopController& self) {
+            self.versionAuthorLoading_ = false;
+            if (self.folder_ != folder) return;
+            self.versionAuthorLoaded_ = true;
+            if (const auto* author = std::get_if<std::optional<version::Author>>(&result)) self.versionAuthor_ = *author;
+            if (self.onChange) self.onChange();
+        });
+    });
+}
+
+void DesktopController::setVersionAuthor(version::Author author, std::function<void(bool)> completion)
+{
+    const auto folder = folder_;
+    scm_.addJob([target = std::weak_ptr(completion_), folder, author, completion = std::move(completion)] {
+        auto result = [&]() -> storage::StoreResult<std::monostate> {
+            try { return version::GitRepository(storage::filePath(folder)).setAuthor(author); }
+            catch (const std::exception& error) { return storage::StoreError { "git_author", error.what(), {} }; }
+        }();
+        post(target, [folder, author, completion, result = std::move(result)](DesktopController& self) {
+            if (self.folder_ != folder) return;
+            const auto* error = std::get_if<storage::StoreError>(&result);
+            if (error) self.versionStatus_ = juce::String::fromUTF8(error->message.c_str());
+            else {
+                self.versionAuthor_ = author;
+                self.versionAuthorLoaded_ = true;
+                self.versionStatus_ = juce::String::fromUTF8("이 저장소의 작성자를 저장했습니다.");
+            }
+            self.changed(self.versionStatus_);
+            if (completion) completion(error == nullptr);
+        });
+    });
+}
+
+std::optional<DesktopController::WorkingKey> DesktopController::workingKey() const
+{
+    if (!versionRepository_ || !versionRepository_->head) return {};
+    const auto source = snapshot();
+    return WorkingKey { source.generation, source.revision, *versionRepository_->head };
+}
+
+bool DesktopController::workingChangesCurrent() const
+{
+    const auto key = workingKey();
+    return key && workingKey_ == key;
+}
+
+void DesktopController::refreshWorkingChanges()
+{
+    const auto key = workingKey();
+    if (!key) {
+        if (!workingChanges_.empty() || workingKey_) {
+            workingChanges_.clear();
+            workingKey_.reset();
+            ++workingChangesRevision_;
+        }
+        return;
+    }
+    if (workingKey_ == key || workingPending_ == key || workingPending_) return;
+
+    workingPending_ = key;
+    const auto folder = folder_;
+    const auto source = snapshot();
+    scm_.addJob([target = std::weak_ptr(completion_), folder, source, key = *key, lifetime = cancelled_] {
+        auto result = [&]() -> storage::StoreResult<version::VersionComparison> {
+            try {
+                return version::GitRepository(storage::filePath(folder)).compareWorkingVersion(key.head, *source.project,
+                    [lifetime] { return lifetime->load(); });
+            } catch (const std::exception& error) { return storage::StoreError { "git_changes", error.what(), {} }; }
+        }();
+        post(target, [folder, key, result = std::move(result)](DesktopController& self) mutable {
+            self.workingPending_.reset();
+            if (self.folder_ != folder) return;
+            if (auto* comparison = std::get_if<version::VersionComparison>(&result)) {
+                self.workingChanges_ = std::move(comparison->changes);
+                self.workingKey_ = key;
+                ++self.workingChangesRevision_;
+                if (self.onChange) self.onChange();
+            }
+            // A newer edit may have arrived while this ran; the next refresh picks it up.
+        });
+    });
+}
+
 }

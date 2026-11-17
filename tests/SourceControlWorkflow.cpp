@@ -1,0 +1,140 @@
+#include "SourceControlWorkflow.h"
+
+#include "desktop/DesktopController.h"
+#include "desktop/ScmChanges.h"
+#include "desktop/SourceControlPanel.h"
+#include "storage/JuceFilePath.h"
+
+namespace ayotbi::desktop::testing {
+namespace {
+
+void require(bool value, const std::string& message) { if (!value) throw std::runtime_error(message); }
+
+// Drives the VS Code style source control view against a real Git repository:
+// author identity from Git settings, the change list, and committing from the message box.
+class Workflow final : public juce::Timer {
+public:
+    explicit Workflow(std::function<void(bool, juce::String)> completion) : completion_(std::move(completion))
+    {
+        controller_ = std::make_unique<DesktopController>(folder_);
+        controller_->createDemo();
+        startTimerHz(50);
+    }
+
+    ~Workflow() override
+    {
+        stopTimer();
+        panel_.reset();
+        controller_.reset();
+        folder_.deleteRecursively();
+    }
+
+private:
+    void timerCallback() override
+    {
+        try {
+            require(juce::Time::getMillisecondCounterHiRes() < deadline_, "Source control workflow timed out at stage " + std::to_string(stage_));
+            if (controller_->busy()) return;
+            switch (stage_) {
+            case 0:
+                if (controller_->snapshot().project->tracks.size() != 2) return;
+                controller_->save();
+                ++stage_;
+                break;
+            case 1:
+                require(!controller_->dirty(), "Demo save failed");
+                controller_->initialiseVersions();
+                ++stage_;
+                break;
+            case 2:
+                require(controller_->versionRepository() && controller_->versionRepository()->initialised, "Initialisation failed");
+                controller_->setVersionAuthor(author_, [this](bool saved) { authorSaved_ = saved; });
+                ++stage_;
+                break;
+            case 3: {
+                if (!authorSaved_) return;
+                require(controller_->versionAuthor() && controller_->versionAuthor()->name == author_.name, "Author was not kept by the controller");
+                const auto configured = version::GitRepository(storage::filePath(folder_)).configuredAuthor();
+                const auto* stored = std::get_if<std::optional<version::Author>>(&configured);
+                require(stored && *stored && (*stored)->name == author_.name && (*stored)->email == author_.email,
+                    "Author was not stored in the repository settings");
+                panel_ = std::make_unique<SourceControlPanel>(*controller_);
+                panel_->setSize(300, 600);
+                panel_->setMessage(juce::String::fromUTF8("첫 버전"));
+                panel_->commit();
+                ++stage_;
+                break;
+            }
+            case 4: {
+                if (!controller_->versionRepository()->head) return;
+                first_ = *controller_->versionRepository()->head;
+                if (panel_->message().isNotEmpty()) return;
+                const auto source = controller_->snapshot();
+                require(controller_->renameTrack(source.project->trackOrder.front(), juce::String::fromUTF8("새 이름"), source), "Rename failed");
+                controller_->refreshWorkingChanges();
+                ++stage_;
+                break;
+            }
+            case 5: {
+                controller_->refreshWorkingChanges();
+                if (!controller_->workingChangesCurrent()) return;
+                const auto rows = summariseChanges(controller_->workingChanges(), *controller_->snapshot().project);
+                require(rows.size() == 1 && rows.front().letter == 'M' && rows.front().label == juce::String::fromUTF8("새 이름")
+                    && rows.front().object.kind == project::MusicObjectKind::track, "Change list did not show the renamed track");
+                panel_->refreshRows();
+                require(panel_->changeCount() == 1, "Source control view did not count the change");
+                panel_->setMessage({});
+                panel_->commit();
+                require(controller_->versionRepository()->head == first_ && !controller_->busy(), "An empty message committed");
+                panel_->setMessage(juce::String::fromUTF8("트랙 이름 변경"));
+                panel_->commit();
+                ++stage_;
+                break;
+            }
+            case 6: {
+                if (controller_->versionRepository()->head == first_) return;
+                require(!controller_->dirty() && controller_->versionHistory().size() == 2
+                    && controller_->versionHistory().front().author.name == author_.name
+                    && controller_->versionHistory().front().message == "트랙 이름 변경", "Commit from the view failed: "
+                        + controller_->versionStatus().toStdString());
+                controller_->refreshWorkingChanges();
+                ++stage_;
+                break;
+            }
+            case 7:
+                controller_->refreshWorkingChanges();
+                if (!controller_->workingChangesCurrent()) return;
+                require(controller_->workingChanges().empty(), "Changes remained after committing");
+                panel_->refreshRows();
+                require(panel_->changeCount() == 0, "Source control view kept committed changes");
+                stopTimer();
+                completion_(true, "Source control view passed: Git author settings, change list, empty message rejection and commit from the message box");
+                break;
+            default:
+                throw std::runtime_error("Invalid stage");
+            }
+        } catch (const std::exception& error) {
+            stopTimer();
+            completion_(false, juce::String::fromUTF8(error.what()));
+        }
+    }
+
+    std::function<void(bool, juce::String)> completion_;
+    juce::File folder_ { juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-scm-" + juce::Uuid().toString()) };
+    std::unique_ptr<DesktopController> controller_;
+    std::unique_ptr<SourceControlPanel> panel_;
+    version::Author author_ { "검증 사용자", "test@example.invalid" };
+    bool authorSaved_ = false;
+    std::string first_;
+    int stage_ = 0;
+    const double deadline_ = juce::Time::getMillisecondCounterHiRes() + 90000.0;
+};
+
+}
+
+std::unique_ptr<juce::Timer> startSourceControlWorkflow(std::function<void(bool, juce::String)> completion)
+{
+    return std::make_unique<Workflow>(std::move(completion));
+}
+
+}

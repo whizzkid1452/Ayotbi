@@ -16,6 +16,8 @@ public:
           folder_(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-ui-snapshot-" + juce::Uuid().toString()))
     {
         output_.createDirectory();
+        Workspace::settingsFolder = "Ayotbi UI Snapshot";
+        juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support/Ayotbi UI Snapshot").deleteRecursively();
         workspace_ = std::make_unique<Workspace>(folder_, true);
         workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
         workspace_->setTopLeftPosition(40, 40);

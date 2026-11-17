@@ -339,8 +339,8 @@ private:
 
         Timeline timeline(controller_);
         timeline.refresh(1100, 450);
-        const auto index = source.project->trackOrder.size();
-        const auto row = static_cast<float>(timeline.trackTop(index) + timeline.trackHeightAt(index) / 2);
+        const auto trimRow = source.project->trackOrder.size();
+        const auto row = static_cast<float>(timeline.trackTop(trimRow) + timeline.trackHeightAt(trimRow) / 2);
         const auto event = [&](float x) {
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, row },
                 juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,

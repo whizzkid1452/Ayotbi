@@ -593,6 +593,42 @@ std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce
     return DesktopController::ImportPlacement { track, *position };
 }
 
+bool Timeline::isInterestedInDragSource(const SourceDetails& details)
+{
+    return details.description.toString().startsWith("ayotbi-sound:") && !controller_.inputActive() && !controller_.editingLocked();
+}
+
+void Timeline::itemDragEnter(const SourceDetails& details) { itemDragMove(details); }
+
+void Timeline::itemDragMove(const SourceDetails& details)
+{
+    dropPoint_ = details.localPosition;
+    repaint();
+}
+
+void Timeline::itemDragExit(const SourceDetails&)
+{
+    dropPoint_.reset();
+    repaint();
+}
+
+void Timeline::itemDropped(const SourceDetails& details)
+{
+    dropPoint_.reset();
+    repaint();
+    const auto file = juce::File(details.description.toString().fromFirstOccurrenceOf("ayotbi-sound:", false, false));
+    if (!file.existsAsFile()) return;
+
+    auto placement = importPlacement(details.localPosition);
+    if (placement) {
+        const auto source = controller_.snapshot();
+        const auto track = source.project->tracks.find(placement->track);
+        if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio) placement->track.clear();
+    }
+    if (onSoundDropped) onSoundDropped(file);
+    controller_.importFile(file, placement);
+}
+
 void Timeline::selectClip(project::Id id)
 {
     if (id.empty()) selectClips({});
@@ -937,6 +973,17 @@ void Timeline::paint(juce::Graphics& g)
         g.drawText(juce::String::fromUTF8("첫 오디오 트랙을 만들어보세요"), area.removeFromTop(60), juce::Justification::centred);
         g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(14.0f));
         g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
+    }
+    if (dropPoint_ && dropPoint_->x >= headerWidth) {
+        if (const auto row = trackRowAt(dropPoint_->y, project.trackOrder.size())) {
+            g.setColour(accent.withAlpha(0.12f));
+            g.fillRect(headerWidth, rowTop(*row), getWidth() - headerWidth, rowHeight(*row));
+        }
+        if (const auto ticks = tickAtRuler(project, static_cast<float>(dropPoint_->x), controller_.gridDivision())) {
+            const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, *ticks) * pixelsPerSecond_);
+            g.setColour(accent);
+            g.fillRect(x - 1, rulerHeight, 2, getHeight() - rulerHeight);
+        }
     }
     const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * pixelsPerSecond_);
     g.setColour(accent); g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));

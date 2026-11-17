@@ -1,12 +1,17 @@
 #pragma once
 
 #include "DesktopController.h"
+#include "Icons.h"
 
 namespace ayotbi::desktop {
 
-// Sidebar view for finding audio files on disk, auditioning them and placing them in the arrangement.
+// Sidebar view for finding audio files. Places (favourites, recent imports and user folders) sit above a searchable
+// file list. Files can be auditioned, auditioned automatically on selection, double-clicked in, or dragged onto the
+// arrangement.
 class BrowserPanel final : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener, private juce::Timer {
 public:
+    static constexpr const char* dragPrefix = "ayotbi-sound:";
+
     BrowserPanel(DesktopController&, juce::PropertiesFile& settings);
     ~BrowserPanel() override;
 
@@ -17,8 +22,13 @@ public:
     void resized() override;
     void visibilityChanged() override;
     void chooseAudio();
+    // Records a file that reached the project so it appears under recent imports.
+    void noteImported(const juce::File&);
 
 private:
+    class Places;
+    enum class Source { favourites, recent, folder };
+
     void timerCallback() override;
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
     int getNumRows() override;
@@ -26,21 +36,30 @@ private:
     juce::String getNameForRow(int row) override;
     void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
     void returnKeyPressed(int row) override;
+    void selectedRowsChanged(int lastRowSelected) override;
+    juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override;
     void insertSound(int row);
     void previewSound();
-    void chooseSoundFolder();
+    void addFolder();
+    void removeFolder(int place);
+    void selectPlace(int place);
     void refreshSounds();
     void refreshState();
+    void storePlaces();
+    [[nodiscard]] Source sourceOf(int place) const;
 
     DesktopController& controller_;
     juce::PropertiesFile& settings_;
-    juce::StringArray favourites_;
-    juce::Label title_, soundFolder_, soundEmpty_;
+    juce::StringArray favourites_, recent_, folders_;
+    int place_ = 0;
+    std::unique_ptr<Places> placesModel_;
+    juce::ListBox places_;
+    juce::Label title_, placesTitle_, soundEmpty_;
+    IconButton addFolder_ { Icon::plus, juce::String::fromUTF8("폴더 추가") };
     juce::TextEditor soundSearch_;
-    juce::TextButton chooseSoundFolder_ { juce::String::fromUTF8("폴더 열기") };
-    juce::TextButton favouritesOnly_ { juce::String::fromUTF8("즐겨찾기만") };
     juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };
     juce::TextButton favourite_ { juce::String::fromUTF8("즐겨찾기") };
+    juce::TextButton autoPreview_ { juce::String::fromUTF8("자동") };
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") };
     juce::TimeSliceThread soundScan_ { "Sound library" };
     juce::WildcardFileFilter soundFilter_ { "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", "*", "Audio" };

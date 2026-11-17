@@ -37,7 +37,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     juce::PropertiesFile::Options preferences;
     preferences.applicationName = "Ayotbi";
     preferences.filenameSuffix = "settings";
-    preferences.folderName = "Ayotbi";
+    preferences.folderName = settingsFolder;
     preferences.osxLibrarySubFolder = "Application Support";
     preferences_.setStorageParameters(preferences);
     auto* settings = preferences_.getUserSettings();
@@ -136,6 +136,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
     timeline_.onTrackHeightsChanged = [this] { storeProjectPreferences(); };
+    timeline_.onSoundDropped = [this](const juce::File& file) { browser_->noteImported(file); };
     timeline_.onZoomChanged = [this] { storeProjectPreferences(); };
     timeline_.onSelection = [this] {
         if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : isDetailTab(activeTab_)))
@@ -774,6 +775,7 @@ void Workspace::filesDropped(const juce::StringArray& files, int x, int y)
         const auto point = juce::Point<int> { x, y };
         const auto placement = viewport_.getBounds().contains(point)
             ? timeline_.importPlacement(timeline_.getLocalPoint(this, point)) : std::nullopt;
+        browser_->noteImported(juce::File(files[0]));
         controller_.importFile(juce::File(files[0]), placement);
     }
     else juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, juce::String::fromUTF8("오디오 가져오기"), juce::String::fromUTF8("파일을 하나씩 가져와주세요."));

@@ -12,6 +12,7 @@
 #include "TakePanel.h"
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
+#include "ClipDetail.h"
 #include "ReviewListPanel.h"
 #include "GitHubReviews.h"
 
@@ -26,26 +27,6 @@ juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
 
 constexpr int menuBarHeight = 28;
 constexpr int transportHeight = 40;
-
-void placeControls(juce::Rectangle<int> area, std::initializer_list<std::pair<juce::Component*, int>> controls)
-{
-    int total = 0;
-    for (const auto& [control, width] : controls)
-        if (control->isVisible()) total += width;
-
-    if (total == 0) return;
-
-    const auto width = std::min(total, area.getWidth());
-    int offset = 0;
-    for (const auto& [control, preferred] : controls) {
-        if (!control->isVisible()) continue;
-
-        const auto left = offset * width / total;
-        offset += preferred;
-        const auto right = offset * width / total;
-        control->setBounds(area.getX() + left, area.getY(), std::max(0, right - left - 6), area.getHeight());
-    }
-}
 
 }
 
@@ -94,8 +75,13 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 
     const auto bindTool = [this](juce::TextButton& button, auto create) {
         button.onClick = [this, &button, create] {
-            if (activeTab_ == &button) closeTool();
-            else showTool(create(), &button);
+            const bool tab = isDetailTab(&button);
+            if (activeTab_ == &button) {
+                if (!tab) closeTool();
+                return;
+            }
+            detailDismissed_ = false;
+            showTool(create(), &button);
         };
     };
 
@@ -117,19 +103,22 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     bindTool(takes_, [this] { return createTakePanel(controller_, timeline_); });
     bindTool(render_, [this] { return createRenderPanel(controller_); });
     bindTool(recovery_, [this] { return createRecoveryPanel(controller_); });
+    bindTool(clipTab_, [this] { return std::make_unique<ClipDetail>(controller_, timeline_); });
+    for (auto* tab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
+        addChildComponent(tab);
+        tab->setRadioGroupId(4101);
+        tab->setClickingTogglesState(false);
+        tab->setLookAndFeel(&tabLook_);
+    }
+    clipTab_.setTooltip(tr("클립 · 선택한 클립의 게인·페이드 또는 피아노롤 (Shift+Tab으로 장치와 전환)"));
+    plugins_.setTooltip(tr("장치 · 선택한 트랙의 플러그인 체인과 지연 (Shift+Tab으로 클립과 전환)"));
+    mixer_.setTooltip(tr("믹서 · 트랙별 볼륨·팬·음소거·솔로와 레벨"));
+    automation_.setTooltip(tr("자동화 · 오토메이션 레인 편집과 기록"));
 
     addChildComponent(toolViewport_);
     toolViewport_.setScrollBarsShown(true, true);
     addChildComponent(closeTool_);
-    closeTool_.onClick = [this] { closeTool(); timeline_.grabKeyboardFocus(); };
-    clipTab_.onClick = [this] {
-        if (tool_) closeTool();
-        if (!timeline_.selectedClips().empty()) return;
-
-        choosingClip_ = !choosingClip_;
-        refreshDockVisibility();
-        if (choosingClip_ && clipSelector_.isShowing()) clipSelector_.grabKeyboardFocus();
-    };
+    closeTool_.onClick = [this] { detailDismissed_ = true; closeTool(); timeline_.grabKeyboardFocus(); };
     addAndMakeVisible(controlBar_);
     controlBar_.onRecord = [this] { toggleRecord(); };
     controlBar_.onStatus = [this](const juce::String& message) { showStatus(message); };
@@ -141,43 +130,16 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
     viewport_.setScrollBarsShown(true, true);
     viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
-    for (auto* button : { &split_, &fades_, &erase_, &setClipGain_, &crossfade_ }) addChildComponent(button);
-    split_.onClick = [this] { timeline_.splitSelected(); };
-    erase_.onClick = [this] { timeline_.deleteSelected(); };
-    fades_.onClick = [this] { applyFades(); };
-    setClipGain_.onClick = [this] { applyClipGain(); };
-    crossfade_.onClick = [this] { applyCrossfade(); };
-    crossfade_.setTooltip(juce::String::fromUTF8("같은 트랙에서 겹치는 오디오 클립 두 개를 Shift+클릭으로 선택합니다."));
-    addChildComponent(clipGain_);
-    clipGain_.setTitle(juce::String::fromUTF8("클립 게인 dB"));
-    clipGain_.setInputRestrictions(10, "-0123456789.");
-    clipGain_.onReturnKey = [this] { applyClipGain(); };
-    for (auto* field : { &fadeIn_, &fadeOut_ }) {
-        addChildComponent(field);
-        field->setInputRestrictions(10, "0123456789.");
-        field->onReturnKey = [this] { applyFades(); };
-    }
-    fadeIn_.setTitle(juce::String::fromUTF8("페이드 인 밀리초")); fadeOut_.setTitle(juce::String::fromUTF8("페이드 아웃 밀리초"));
-    for (auto* label : { &clipInfo_, &fadeInLabel_, &fadeOutLabel_, &clipGainLabel_ }) {
-        addChildComponent(label);
-        label->setColour(juce::Label::textColourId, secondary);
-        label->setFont(juce::Font(juce::FontOptions(12.0f)));
-    }
-    clipGainLabel_.setText(juce::String::fromUTF8("클립 dB"), juce::dontSendNotification);
-    fadeInLabel_.setText(juce::String::fromUTF8("인 (ms)"), juce::dontSendNotification);
-    fadeOutLabel_.setText(juce::String::fromUTF8("아웃 (ms)"), juce::dontSendNotification);
-    addChildComponent(clipSelector_);
-    clipSelector_.setTitle(tr("편집할 클립"));
-    clipSelector_.setTextWhenNothingSelected(juce::String::fromUTF8("편집할 클립 선택"));
-    clipSelector_.onChange = [this] {
-        const int index = clipSelector_.getSelectedItemIndex();
-        if (index >= 0 && index < static_cast<int>(clipOptions_.size())) timeline_.selectClip(clipOptions_[static_cast<std::size_t>(index)]);
-    };
     timeline_.onMidiEdit = [this](project::Id id) {
-        showTool(createPianoRollPanel(controller_, std::move(id)), &piano_);
+        timeline_.selectClip(std::move(id));
+        showDetail(clipTab_);
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
-    timeline_.onSelection = [this] { refreshClipInspector(); };
+    timeline_.onSelection = [this] {
+        if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : isDetailTab(activeTab_)))
+            showDetail(clipTab_);
+        else if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
+    };
     addAndMakeVisible(projectTitle_);
     projectTitle_.setFont(strongFont(labelSize));
     projectTitle_.setJustificationType(juce::Justification::centredRight);
@@ -243,6 +205,7 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
     toolViewport_.setViewedComponent(nullptr, false);
 
     activeTab_ = tab;
+    if (isDetailTab(tab)) lastDetailTab_ = tab;
 
     tool_ = std::move(component);
     toolGeneration_ = controller_.snapshot().generation;
@@ -252,8 +215,11 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
     closeTool_.setVisible(true);
     detailHandle_.setVisible(true);
     detailTitle_.setVisible(true);
-    detailTitle_.setText((tab != nullptr ? tab->getButtonText() : title).toUpperCase(), juce::dontSendNotification);
-    refreshDockVisibility();
+    detailTitle_.setText(isDetailTab(tab) ? juce::String() : (tab != nullptr ? tab->getButtonText() : title), juce::dontSendNotification);
+    for (auto* detailTab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
+        detailTab->setVisible(true);
+        detailTab->setToggleState(detailTab == tab, juce::dontSendNotification);
+    }
     resized();
     repaint();
 }
@@ -273,7 +239,7 @@ void Workspace::closeTool()
     closeTool_.setVisible(false);
     detailHandle_.setVisible(false);
     detailTitle_.setVisible(false);
-    refreshDockVisibility();
+    for (auto* detailTab : { &clipTab_, &plugins_, &mixer_, &automation_ }) detailTab->setVisible(false);
     resized();
     repaint();
 }
@@ -386,7 +352,7 @@ void Workspace::refresh()
     projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다. ⌘S로 저장합니다.") : controller_.folder().getFullPathName());
     refreshSourceControlStatus();
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
-    refreshClipInspector();
+    if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
     repaint();
 }
 
@@ -436,12 +402,6 @@ void Workspace::paint(juce::Graphics& g)
         g.fillRect(area);
         g.setColour(separator);
         g.fillRect(area.getX(), area.getY(), area.getWidth(), 1);
-    } else if (clipSelector_.isVisible()) {
-        const auto area = getLocalBounds().withTrimmedLeft(viewport_.getX()).withTop(viewport_.getBottom()).withTrimmedBottom(StatusBar::height);
-        g.setColour(surface);
-        g.fillRect(area);
-        g.setColour(separator);
-        g.fillRect(area.getX(), area.getY(), area.getWidth(), 1);
     }
 }
 
@@ -480,139 +440,59 @@ void Workspace::layoutTransport(juce::Rectangle<int> area)
 
 void Workspace::layoutDock(juce::Rectangle<int>& area)
 {
+    if (!tool_) return;
+
+    const auto height = juce::jlimit(140, juce::jmax(140, area.getHeight() - 200), detailHeight_);
+    auto detail = area.removeFromBottom(height);
+    detailHandle_.setBounds(detail.getX(), detail.getY() - 3, detail.getWidth(), 6);
+    auto header = detail.removeFromTop(30).reduced(8, 3);
+    closeTool_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
+    for (auto* tab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
+        tab->setBounds(header.removeFromLeft(64));
+        header.removeFromLeft(2);
+    }
+    header.removeFromLeft(10);
+    detailTitle_.setBounds(header);
+    toolViewport_.setBounds(detail);
+    if (static_cast<bool>(tool_->getProperties().getWithDefault("detailFlexible", false))) {
+        const int minimum = tool_->getProperties().getWithDefault("detailMinimumHeight", 160);
+        const auto width = toolViewport_.getWidth();
+        const auto contentHeight = juce::jmax(minimum, toolViewport_.getHeight());
+        const auto scrollbar = contentHeight > toolViewport_.getHeight() ? toolViewport_.getScrollBarThickness() : 0;
+        tool_->setSize(width - scrollbar, contentHeight);
+    }
+    detailHandle_.toFront(false);
+}
+
+bool Workspace::isDetailTab(const juce::TextButton* button) const
+{
+    return button == &clipTab_ || button == &plugins_ || button == &mixer_ || button == &automation_;
+}
+
+void Workspace::showDetail(juce::TextButton& tab)
+{
+    if (activeTab_ == &tab) {
+        if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
+        return;
+    }
+    if (tab.onClick) tab.onClick();
+}
+
+void Workspace::openDetail(DetailTab tab)
+{
+    detailDismissed_ = false;
+    showDetail(tab == DetailTab::clip ? clipTab_ : tab == DetailTab::device ? plugins_ : tab == DetailTab::mixer ? mixer_ : automation_);
+}
+
+void Workspace::toggleDetail()
+{
     if (tool_) {
-        const auto height = juce::jlimit(140, juce::jmax(140, area.getHeight() - 120), detailHeight_);
-        auto detail = area.removeFromBottom(height);
-        detailHandle_.setBounds(detail.getX(), detail.getY() - 3, detail.getWidth(), 6);
-        auto header = detail.removeFromTop(28).reduced(12, 0);
-        closeTool_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
-        detailTitle_.setBounds(header);
-        toolViewport_.setBounds(detail);
-        detailHandle_.toFront(false);
-    } else if (clipSelector_.isVisible()) {
-        if (clipGain_.isVisible()) {
-            placeControls(area.removeFromBottom(34).reduced(12, 3), { { &clipGainLabel_, 63 }, { &clipGain_, 66 },
-                { &setClipGain_, 90 }, { &fadeInLabel_, 61 }, { &fadeIn_, 68 }, { &fadeOutLabel_, 65 }, { &fadeOut_, 68 },
-                { &fades_, 100 } });
-        }
-        placeControls(area.removeFromBottom(34).reduced(12, 3), { { &clipSelector_, 215 }, { &clipInfo_, 195 },
-            { &split_, 127 }, { &crossfade_, 106 }, { &erase_, 84 } });
-    }
-}
-
-void Workspace::refreshClipInspector()
-{
-    const auto snapshot = controller_.snapshot();
-    const auto& project = *snapshot.project;
-    clipSelector_.clear(juce::dontSendNotification);
-    clipOptions_.clear();
-    const auto addClipOption = [&](const project::Id& id, const auto& clip) {
-        clipOptions_.push_back(id);
-        const int option = static_cast<int>(clipOptions_.size());
-        clipSelector_.addItem(juce::String(project.tracks.at(clip.trackId).name) + " @ "
-            + juce::String(project::secondsAtTicks(project, clip.position), 3) + " s", option);
-        if (id == timeline_.selectedClip()) clipSelector_.setSelectedId(option, juce::dontSendNotification);
-    };
-    for (const auto& [id, clip] : project.audioClips) addClipOption(id, clip);
-    for (const auto& [id, clip] : project.midiClips) addClipOption(id, clip);
-
-    const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
-    const auto& selectedClips = timeline_.selectedClips();
-    if (clipOptions_.empty() || !selectedClips.empty()) choosingClip_ = false;
-    clipTab_.setEnabled(!clipOptions_.empty());
-    refreshDockVisibility();
-    crossfade_.setEnabled(editable && selectedClips.size() == 2 && std::all_of(selectedClips.begin(), selectedClips.end(),
-        [&](const auto& id) { return project.audioClips.contains(id); }));
-    const bool gainEditable = editable && selectedClips.size() == 1 && project.audioClips.contains(timeline_.selectedClip());
-    clipGain_.setEnabled(gainEditable);
-    setClipGain_.setEnabled(gainEditable);
-
-    if (selectedClips.size() > 1) {
-        clipGain_.clear();
-        clipInfo_.setText(juce::String(static_cast<int>(timeline_.selectedClips().size()))
-            + juce::String::fromUTF8("개 클립 선택 · 오른쪽 클릭으로 편집"), juce::dontSendNotification);
-        split_.setEnabled(false);
-        erase_.setEnabled(editable);
-        fades_.setEnabled(false);
-        fadeIn_.setEnabled(false);
-        fadeOut_.setEnabled(false);
-        shownClip_.reset();
-        shownId_.clear();
+        detailDismissed_ = true;
+        closeTool();
         return;
     }
-
-    const auto selected = project.audioClips.find(timeline_.selectedClip());
-    const bool enabled = selected != project.audioClips.end();
-    const auto midi = project.midiClips.find(timeline_.selectedClip());
-    const bool hasSelection = enabled || midi != project.midiClips.end();
-    split_.setEnabled(editable && hasSelection);
-    erase_.setEnabled(editable && hasSelection);
-    fades_.setEnabled(editable && enabled);
-    fadeIn_.setEnabled(editable && enabled);
-    fadeOut_.setEnabled(editable && enabled);
-    if (!enabled) {
-        clipGain_.clear();
-        const auto hint = midi != project.midiClips.end()
-            ? juce::String::fromUTF8("미디 클립 · 길이 ") + juce::String(static_cast<double>(midi->second.length.value) / project.ticksPerQuarter, 2)
-                + juce::String::fromUTF8("박 · 양쪽 끝 드래그로 트림")
-            : juce::String::fromUTF8("눈금 클릭으로 재생 위치 이동 · 클립 드래그로 편집");
-        clipInfo_.setText(hint, juce::dontSendNotification);
-        shownClip_.reset();
-        shownId_.clear();
-        return;
-    }
-    const auto& clip = selected->second;
-    const auto& asset = snapshot.project->assets.at(clip.assetHash);
-    clipInfo_.setText(juce::String::fromUTF8("시작 ") + juce::String(project::secondsAtTicks(*snapshot.project, clip.position), 3)
-        + juce::String::fromUTF8("초 · 길이 ") + juce::String(static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz, 3)
-        + juce::String::fromUTF8("초"), juce::dontSendNotification);
-    if (!shownClip_ || *shownClip_ != clip || shownId_ != selected->first) {
-        clipGain_.setText(juce::String(clip.gainDb, 2), false);
-        fadeIn_.setText(juce::String(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * 1000, 2), false);
-        fadeOut_.setText(juce::String(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * 1000, 2), false);
-        shownClip_ = clip; shownId_ = selected->first;
-    }
-}
-
-void Workspace::refreshDockVisibility()
-{
-    const auto& selection = timeline_.selectedClips();
-    const auto source = controller_.snapshot();
-    const bool showInspector = !tool_ && !selection.empty();
-    const bool showSelector = !tool_ && (showInspector || choosingClip_);
-    const bool showAudioControls = showInspector && selection.size() == 1
-        && source.project->audioClips.contains(timeline_.selectedClip());
-    const bool showCrossfade = showInspector && selection.size() == 2
-        && std::all_of(selection.begin(), selection.end(), [&](const auto& id) { return source.project->audioClips.contains(id); });
-    const bool changed = clipSelector_.isVisible() != showSelector || clipGain_.isVisible() != showAudioControls
-        || split_.isVisible() != (showInspector && selection.size() == 1) || crossfade_.isVisible() != showCrossfade;
-
-    clipSelector_.setVisible(showSelector);
-    for (auto* control : std::initializer_list<juce::Component*> { &clipInfo_, &erase_ })
-        control->setVisible(showInspector);
-    split_.setVisible(showInspector && selection.size() == 1);
-    crossfade_.setVisible(showCrossfade);
-    for (auto* control : std::initializer_list<juce::Component*> { &clipGainLabel_, &clipGain_, &setClipGain_,
-        &fadeInLabel_, &fadeIn_, &fadeOutLabel_, &fadeOut_, &fades_ })
-        control->setVisible(showAudioControls);
-
-    if (changed) {
-        resized();
-        repaint();
-    }
-}
-
-void Workspace::applyClipGain()
-{
-    const auto input = clipGain_.getText().trim();
-    const auto digits = input.startsWithChar('-') ? input.substring(1) : input;
-    if (digits.removeCharacters(".").isEmpty() || !digits.containsOnly("0123456789.")
-        || digits.indexOfChar('.') != digits.lastIndexOfChar('.')) {
-        showStatus(tr("클립 게인은 -60~+6 dB로 입력해주세요."));
-        return;
-    }
-
-    controller_.editClip(project::GainAudioClip { timeline_.selectedClip(), input.getDoubleValue() }, controller_.snapshot());
+    detailDismissed_ = false;
+    showDetail(lastDetailTab_ != nullptr ? *lastDetailTab_ : clipTab_);
 }
 
 void Workspace::applyCrossfade()
@@ -622,25 +502,6 @@ void Workspace::applyCrossfade()
 
     const auto source = controller_.snapshot();
     controller_.applyClipCommands(project::planAudioCrossfade(*source.project, *selected.begin(), *selected.rbegin()), source);
-}
-
-void Workspace::applyFades()
-{
-    const auto snapshot = controller_.snapshot();
-    const auto found = snapshot.project->audioClips.find(timeline_.selectedClip());
-    if (found == snapshot.project->audioClips.end()) return;
-    const auto valid = [](const juce::String& value) {
-        return !value.removeCharacters(".").isEmpty() && value.containsOnly("0123456789.")
-            && value.indexOfChar('.') == value.lastIndexOfChar('.');
-    };
-    if (!valid(fadeIn_.getText()) || !valid(fadeOut_.getText())) {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, juce::String::fromUTF8("페이드 길이"), juce::String::fromUTF8("0 이상의 밀리초 숫자를 입력해주세요."));
-        return;
-    }
-    const auto rate = snapshot.project->assets.at(found->second.assetHash).sampleRateHz;
-    controller_.editClip(project::FadeAudioClip { found->first,
-        { static_cast<std::int64_t>(std::llround(fadeIn_.getText().getDoubleValue() / 1000 * rate)) },
-        { static_cast<std::int64_t>(std::llround(fadeOut_.getText().getDoubleValue() / 1000 * rate)) } }, snapshot);
 }
 
 juce::StringArray Workspace::getMenuBarNames()
@@ -688,10 +549,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             addButton(undo_);
             addButton(redo_);
             menu.addSeparator();
-            addButton(clipTab_, clipSelector_.isVisible());
-            addButton(split_);
-            addButton(crossfade_);
-            addButton(erase_);
+            add(tr("재생 위치에서 분할"), [](Workspace& w) { w.timeline_.splitSelected(); }, available && !timeline_.selectedClips().empty());
+            add(tr("크로스페이드"), [](Workspace& w) { w.applyCrossfade(); }, available && timeline_.selectedClips().size() == 2);
+            add(tr("클립 삭제"), [](Workspace& w) { w.timeline_.deleteSelected(); }, available && !timeline_.selectedClips().empty());
             break;
         case 2: {
             add(tr("처음으로 이동"), [](Workspace& w) { w.controller_.seek(0); }, !controller_.inputActive());
@@ -746,7 +606,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                 true, sidebarView_ == SidebarView::reviews);
             add(tr("사이드바 표시\t⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::none ? w.lastSidebarView_ : SidebarView::none); },
                 true, sidebarView_ != SidebarView::none);
-            add(tr("패널 닫기"), [](Workspace& w) { w.closeTool(); }, tool_ != nullptr);
+            menu.addSeparator();
+            addButton(clipTab_, activeTab_ == &clipTab_);
+            addButton(plugins_, activeTab_ == &plugins_);
+            addButton(mixer_, activeTab_ == &mixer_);
+            addButton(automation_, activeTab_ == &automation_);
+            add(tr("디테일 뷰 표시\t⌥⌘L"), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
             menu.addSeparator();
             add(tr("확대"), [](Workspace& w) { w.timeline_.setZoom(w.timeline_.zoom() * 1.25); w.refresh(); });
             add(tr("축소"), [](Workspace& w) { w.timeline_.setZoom(w.timeline_.zoom() / 1.25); w.refresh(); });
@@ -758,11 +623,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             menu.addSeparator();
             addButton(input_, activeTab_ == &input_);
             addButton(midi_, activeTab_ == &midi_);
-            addButton(routing_, activeTab_ == &routing_);
             addButton(takes_, activeTab_ == &takes_);
             break;
         case 5:
-            for (auto* panel : { &mixer_, &plugins_, &piano_, &automation_, &markers_ }) addButton(*panel, activeTab_ == panel);
+            for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
             break;
         default: break;
     }
@@ -872,12 +736,12 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
     if (const auto* focused = juce::Component::getCurrentlyFocusedComponent();
         dynamic_cast<const juce::TextEditor*>(focused) != nullptr) return false;
 
-    if (key == juce::KeyPress::escapeKey && tool_) { closeTool(); return true; }
-    if (key == juce::KeyPress::escapeKey && choosingClip_) {
-        choosingClip_ = false;
-        refreshDockVisibility();
+    if (key == juce::KeyPress::escapeKey && tool_) { detailDismissed_ = true; closeTool(); return true; }
+    if (key.getKeyCode() == juce::KeyPress::tabKey && key.getModifiers().isShiftDown() && !key.getModifiers().isCommandDown()) {
+        showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_);
         return true;
     }
+    if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'l') { toggleDetail(); return true; }
     if (key == juce::KeyPress::spaceKey) { controller_.playPause(); return true; }
     if (key.getModifiers().isCommandDown()) {
         if (key.getKeyCode() == 'S') { controller_.save(); return true; }

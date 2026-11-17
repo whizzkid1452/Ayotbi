@@ -1,0 +1,232 @@
+#include "ClipDetail.h"
+#include "PianoRollPanel.h"
+
+#include <cmath>
+
+namespace ayotbi::desktop {
+namespace {
+
+using namespace workspaceColours;
+
+juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
+
+}
+
+ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : controller_(controller), timeline_(timeline)
+{
+    setSize(1000, 360);
+    getProperties().set("detailFlexible", true);
+    getProperties().set("detailMinimumHeight", 160);
+    for (auto* component : std::initializer_list<juce::Component*> { &heading_, &info_, &gainLabel_, &fadeInLabel_, &fadeOutLabel_,
+             &hint_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &chooser_ })
+        addChildComponent(component);
+
+    heading_.setFont(strongFont(labelSize));
+    info_.setFont(bodyFont());
+    info_.setColour(juce::Label::textColourId, secondary);
+    hint_.setFont(bodyFont());
+    hint_.setColour(juce::Label::textColourId, secondary);
+    hint_.setJustificationType(juce::Justification::centredLeft);
+    for (auto* label : { &gainLabel_, &fadeInLabel_, &fadeOutLabel_ }) {
+        label->setFont(captionFont());
+        label->setColour(juce::Label::textColourId, secondary);
+    }
+    gainLabel_.setText(tr("게인 dB"), juce::dontSendNotification);
+    fadeInLabel_.setText(tr("페이드 인 ms"), juce::dontSendNotification);
+    fadeOutLabel_.setText(tr("페이드 아웃 ms"), juce::dontSendNotification);
+
+    gain_.setRange(-60.0, 6.0);
+    gain_.valuePerPixel = 0.25;
+    gain_.fineValuePerPixel = 0.01;
+    gain_.keyStep = 0.5;
+    gain_.format = [](double value) { return (value > 0 ? "+" : "") + juce::String(value, 2); };
+    gain_.setTooltip(tr("클립 게인 · 드래그하면 놓을 때 적용됩니다. Shift로 세밀하게, 더블클릭으로 직접 입력합니다."));
+    gain_.onCommit = [this](double value) { applyGain(value); };
+    for (auto* field : { &fadeIn_, &fadeOut_ }) {
+        field->setRange(0.0, 600000.0);
+        field->valuePerPixel = 5.0;
+        field->fineValuePerPixel = 0.5;
+        field->keyStep = 10.0;
+        field->format = [](double value) { return juce::String(value, value < 100 ? 1 : 0); };
+        field->onCommit = [this](double) { applyFades(); };
+    }
+    fadeIn_.setTooltip(tr("페이드 인 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
+    fadeOut_.setTooltip(tr("페이드 아웃 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
+
+    split_.onClick = [this] { timeline_.splitSelected(); };
+    erase_.onClick = [this] { timeline_.deleteSelected(); };
+    crossfade_.onClick = [this] {
+        const auto& selected = timeline_.selectedClips();
+        if (selected.size() != 2) return;
+        const auto source = controller_.snapshot();
+        controller_.applyClipCommands(project::planAudioCrossfade(*source.project, *selected.begin(), *selected.rbegin()), source);
+    };
+    split_.setTooltip(tr("선택한 클립을 재생 위치에서 둘로 나눕니다."));
+    erase_.setTooltip(tr("선택한 클립을 삭제합니다 · Delete"));
+    crossfade_.setTooltip(tr("같은 트랙에서 겹치는 오디오 클립 두 개 사이에 크로스페이드를 만듭니다."));
+
+    chooser_.setTitle(tr("편집할 클립"));
+    chooser_.setTextWhenNothingSelected(tr("편집할 클립 선택"));
+    chooser_.onChange = [this] {
+        const int index = chooser_.getSelectedItemIndex();
+        if (index >= 0 && index < static_cast<int>(choices_.size())) timeline_.selectClip(choices_[static_cast<std::size_t>(index)]);
+    };
+    refresh();
+}
+
+void ClipDetail::refresh()
+{
+    const auto snapshot = controller_.snapshot();
+    const auto& project = *snapshot.project;
+    const auto& selected = timeline_.selectedClips();
+    const auto primary = timeline_.selectedClip();
+    const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
+
+    Mode mode = Mode::none;
+    if (selected.size() > 1) mode = Mode::multiple;
+    else if (project.audioClips.contains(primary)) mode = Mode::audio;
+    else if (project.midiClips.contains(primary)) mode = Mode::midi;
+
+    if (mode != Mode::midi && pianoRoll_) {
+        pianoRoll_.reset();
+        shownMidi_.clear();
+    }
+    mode_ = mode;
+    const bool audio = mode == Mode::audio, multiple = mode == Mode::multiple, none = mode == Mode::none;
+    heading_.setVisible(!none && mode != Mode::midi);
+    info_.setVisible(audio || multiple);
+    for (auto* component : std::initializer_list<juce::Component*> { &gainLabel_, &fadeInLabel_, &fadeOutLabel_, &gain_, &fadeIn_, &fadeOut_, &split_ })
+        component->setVisible(audio);
+    erase_.setVisible(audio || multiple);
+    crossfade_.setVisible(multiple);
+    hint_.setVisible(none);
+    chooser_.setVisible(none);
+
+    if (mode == Mode::midi) {
+        showMidi(primary);
+        resized();
+        return;
+    }
+
+    if (none) {
+        chooser_.clear(juce::dontSendNotification);
+        choices_.clear();
+        const auto add = [&](const project::Id& id, const project::Id& track, project::Ticks position) {
+            choices_.push_back(id);
+            chooser_.addItem(juce::String::fromUTF8(project.tracks.at(track).name.c_str()) + " @ "
+                + juce::String(project::secondsAtTicks(project, position), 3) + tr("초"), static_cast<int>(choices_.size()));
+        };
+        for (const auto& [id, clip] : project.audioClips) add(id, clip.trackId, clip.position);
+        for (const auto& [id, clip] : project.midiClips) add(id, clip.trackId, clip.position);
+        chooser_.setEnabled(!choices_.empty());
+        hint_.setText(choices_.empty() ? tr("오디오를 가져오거나 MIDI 클립을 만들면 여기에서 편집합니다.")
+                                       : tr("편곡에서 클립을 클릭하거나 목록에서 고르세요. 클립을 더블클릭하면 MIDI는 피아노롤로 엽니다."),
+            juce::dontSendNotification);
+        resized();
+        repaint();
+        return;
+    }
+
+    if (multiple) {
+        heading_.setText(juce::String(static_cast<int>(selected.size())) + tr("개 클립 선택"), juce::dontSendNotification);
+        info_.setText(tr("오른쪽 클릭으로 복사·잘라내기·복제를 고릅니다."), juce::dontSendNotification);
+        erase_.setEnabled(editable);
+        crossfade_.setEnabled(editable && selected.size() == 2 && std::all_of(selected.begin(), selected.end(),
+            [&](const auto& id) { return project.audioClips.contains(id); }));
+        colour_ = accent;
+        resized();
+        repaint();
+        return;
+    }
+
+    const auto& clip = project.audioClips.at(primary);
+    const auto& asset = project.assets.at(clip.assetHash);
+    const auto& order = project.trackOrder;
+    const auto index = static_cast<std::size_t>(std::distance(order.begin(), std::find(order.begin(), order.end(), clip.trackId)));
+    colour_ = trackColour(index);
+    heading_.setText(juce::String::fromUTF8(project.tracks.at(clip.trackId).name.c_str()), juce::dontSendNotification);
+    info_.setText(tr("시작 ") + juce::String(project::secondsAtTicks(project, clip.position), 3) + tr("초 · 길이 ")
+        + juce::String(static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz, 3) + tr("초 · ")
+        + juce::String(asset.sampleRateHz / 1000.0, 1) + " kHz", juce::dontSendNotification);
+    gain_.setValue(clip.gainDb);
+    fadeIn_.setValue(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * 1000.0);
+    fadeOut_.setValue(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * 1000.0);
+    for (auto* component : std::initializer_list<juce::Component*> { &gain_, &fadeIn_, &fadeOut_, &split_, &erase_ })
+        component->setEnabled(editable);
+    resized();
+    repaint();
+}
+
+void ClipDetail::showMidi(const project::Id& clip)
+{
+    if (pianoRoll_ && shownMidi_ == clip) return;
+    shownMidi_ = clip;
+    pianoRoll_ = createPianoRollPanel(controller_, clip);
+    addAndMakeVisible(*pianoRoll_);
+}
+
+void ClipDetail::applyGain(double value)
+{
+    const auto primary = timeline_.selectedClip();
+    controller_.editClip(project::GainAudioClip { primary, std::round(value * 100.0) / 100.0 }, controller_.snapshot());
+}
+
+void ClipDetail::applyFades()
+{
+    const auto snapshot = controller_.snapshot();
+    const auto found = snapshot.project->audioClips.find(timeline_.selectedClip());
+    if (found == snapshot.project->audioClips.end()) return;
+    const auto rate = snapshot.project->assets.at(found->second.assetHash).sampleRateHz;
+    controller_.editClip(project::FadeAudioClip { found->first,
+        { static_cast<std::int64_t>(std::llround(fadeIn_.value() / 1000.0 * rate)) },
+        { static_cast<std::int64_t>(std::llround(fadeOut_.value() / 1000.0 * rate)) } }, snapshot);
+}
+
+void ClipDetail::paint(juce::Graphics& g)
+{
+    g.fillAll(surface);
+    if (mode_ == Mode::audio || mode_ == Mode::multiple) {
+        g.setColour(colour_);
+        g.fillRect(12, 10, 4, 22);
+    }
+}
+
+void ClipDetail::resized()
+{
+    if (pianoRoll_) {
+        pianoRoll_->setBounds(getLocalBounds());
+        return;
+    }
+
+    auto area = getLocalBounds().reduced(12, 8);
+    auto top = area.removeFromTop(26);
+    top.removeFromLeft(10);
+    heading_.setBounds(top.removeFromLeft(220));
+    info_.setBounds(top);
+    area.removeFromTop(8);
+
+    if (mode_ == Mode::none) {
+        chooser_.setBounds(area.removeFromTop(controlHeight).removeFromLeft(320));
+        area.removeFromTop(8);
+        hint_.setBounds(area.removeFromTop(22));
+        return;
+    }
+
+    auto labels = area.removeFromTop(16);
+    auto fields = area.removeFromTop(controlHeight + 4);
+    for (const auto& [label, field] : { std::pair { &gainLabel_, &gain_ }, std::pair { &fadeInLabel_, &fadeIn_ }, std::pair { &fadeOutLabel_, &fadeOut_ } }) {
+        label->setBounds(labels.removeFromLeft(96));
+        labels.removeFromLeft(8);
+        field->setBounds(fields.removeFromLeft(96));
+        fields.removeFromLeft(8);
+    }
+    area.removeFromTop(12);
+    auto actions = area.removeFromTop(controlHeight);
+    for (auto* button : { &split_, &crossfade_, &erase_ }) {
+        if (!button->isVisible()) continue;
+        button->setBounds(actions.removeFromLeft(button == &split_ ? 136 : 96));
+        actions.removeFromLeft(6);
+    }
+}
+
+}

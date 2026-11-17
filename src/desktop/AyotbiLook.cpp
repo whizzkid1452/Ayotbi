@@ -190,4 +190,28 @@ void AyotbiLook::drawTooltip(juce::Graphics& g, const juce::String& tip, int wid
     layout.draw(g, bounds.reduced(8.0f, 5.0f));
 }
 
+void TabLook::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&, bool highlighted, bool)
+{
+    if (highlighted && !button.getToggleState()) {
+        g.setColour(hoverFill.withAlpha(0.6f));
+        g.fillRoundedRectangle(button.getLocalBounds().toFloat().reduced(1.0f), 3.0f);
+    }
+    if (button.getToggleState()) {
+        g.setColour(accent);
+        g.fillRect(button.getLocalBounds().removeFromBottom(2).reduced(6, 0));
+    }
+    if (button.hasKeyboardFocus(false)) {
+        g.setColour(focusRing);
+        g.drawRoundedRectangle(button.getLocalBounds().toFloat().reduced(1.0f), 3.0f, 1.0f);
+    }
+}
+
+void TabLook::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool highlighted, bool)
+{
+    const auto active = button.getToggleState();
+    g.setColour(!button.isEnabled() ? disabled : active || highlighted ? workspaceColours::text : secondary);
+    g.setFont(active ? strongFont(bodySize) : bodyFont());
+    g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, false);
+}
+
 }

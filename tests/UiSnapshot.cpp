@@ -84,6 +84,14 @@ private:
                     { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
                     { "source-control", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); } },
                     { "sidebar-closed", [](Workspace& w) { w.showSidebar(SidebarView::none); } },
+                    { "detail-clip", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        const auto source = w.controller().snapshot();
+                        if (!source.project->audioClips.empty()) w.timeline().selectClip(source.project->audioClips.begin()->first);
+                        w.openDetail(Workspace::DetailTab::clip);
+                    } },
+                    { "detail-mixer", [](Workspace& w) { w.openDetail(Workspace::DetailTab::mixer); } },
+                    { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
                 };
                 phase_ = Phase::capturing;
                 return;

@@ -81,7 +81,9 @@ private:
             case Phase::edited:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
-                    { "arrangement", [](Workspace&) {} },
+                    { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
+                    { "source-control", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); } },
+                    { "sidebar-closed", [](Workspace& w) { w.showSidebar(SidebarView::none); } },
                 };
                 phase_ = Phase::capturing;
                 return;
@@ -106,7 +108,7 @@ private:
             shot.prepare(*workspace_);
             prepared_ = true;
             workspace_->setSize(sizes[0].first, sizes[0].second);
-            waitTicks_ = 8;
+            waitTicks_ = 15;
             return;
         }
 

@@ -1,6 +1,7 @@
 #include "project/Editor.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
+#include "project/TrackFolderEdit.h"
 
 #include <algorithm>
 #include <iostream>
@@ -269,6 +270,77 @@ void testMusicalKey()
     expectIssue(invalid, "invalid_scale");
 }
 
+void testTrackFolders()
+{
+    auto original = fixture();
+    original.midiClips.at("synth-clip").position = { 960 };
+    Editor editor(original, "arrangement");
+    const auto apply = [&](EditAction action) {
+        const auto revision = editor.snapshot().revision;
+        return editor.execute({ "folder-" + std::to_string(revision), "arrangement", revision, std::move(action) }).accepted;
+    };
+
+    auto vocal = original.tracks.at("vocal");
+    auto synth = original.tracks.at("synth");
+    vocal.folderId = "production";
+    synth.folderId = "instruments";
+    require(apply(Apply { {
+        Put<TrackFolder> { "production", { "Production", {}, false, true } },
+        Put<TrackFolder> { "instruments", { "Instruments", "production" } },
+        Put<Track> { "vocal", vocal, PutMode::replace },
+        Put<Track> { "synth", synth, PutMode::replace }
+    } }), "Folder hierarchy failed to commit");
+    const auto grouped = editor.snapshot().project;
+    require(grouped->schemaVersion == trackFolderProjectSchema && grouped->routes == original.routes
+        && std::get<Project>(readProjectJson(serialise(*grouped))) == *grouped, "Saved folders changed signal routing");
+    const auto rows = arrangementTrackRows(*grouped);
+    require(rows.size() == 5 && rows[0].id == "production" && rows[1].id == "vocal" && rows[1].depth == 1
+        && rows[2].id == "instruments" && rows[3].id == "synth" && rows[3].depth == 2 && rows[4].id == "mix",
+        "Arrangement did not project the nested folder in track order");
+
+    auto collapsed = grouped->trackFolders.at("instruments");
+    collapsed.collapsed = true;
+    require(apply(Apply { { Put<TrackFolder> { "instruments", collapsed, PutMode::replace } } }),
+        "Nested folder did not collapse");
+    require(arrangementTrackRows(*editor.snapshot().project).size() == 4, "Collapsed tracks are still visible");
+    const auto selected = linkedClips(*editor.snapshot().project, "vocal-clip");
+    require(selected == std::set<Id> { "vocal-clip", "synth-clip" }
+        && selected == linkedClips(*editor.snapshot().project, "synth-clip"), "Folder link should include aligned tracks regardless of visibility");
+    int nextId = 0;
+    const auto newId = [&] { return "split-" + std::to_string(++nextId); };
+    require(std::holds_alternative<ValidationIssues>(splitClipsAt(*editor.snapshot().project, selected, { 960 }, newId)),
+        "Split on the starting edge must fail before changing either track");
+    const auto beforeSplit = editor.snapshot().project;
+    require(apply(std::get<Apply>(splitClipsAt(*beforeSplit, selected, { 1440 }, newId)))
+        && editor.snapshot().project->midiClips.size() == 2 && editor.snapshot().project->audioClips.size() == 2,
+        "Linked clips were not split together");
+    require(apply(Undo {}) && *editor.snapshot().project == *beforeSplit, "One Undo did not restore both split clips");
+
+    const auto diff = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *grouped));
+    require(std::ranges::any_of(diff, [](const MusicChange& change) {
+        return change.object.kind == MusicObjectKind::trackFolder && change.object.id == "production"
+            && change.after.context->trackIds == std::vector<Id> { "vocal", "synth" };
+    }), "Music diff did not retain folder and member track identity");
+    auto alternative = original;
+    alternative.schemaVersion = trackFolderProjectSchema;
+    alternative.trackFolders.emplace("reference", TrackFolder { "Reference" });
+    const auto merged = mergeProjects(original, *grouped, alternative);
+    require(merged.project && merged.conflicts.empty() && merged.project->trackFolders.size() == 3,
+        "Merging independent folders lost the folder added by one branch");
+    auto invalid = *grouped;
+    invalid.trackFolders.at("production").parentId = "instruments";
+    expectIssue(invalid, "invalid_folder_nesting");
+    invalid = *grouped;
+    invalid.trackFolders.erase("instruments");
+    expectIssue(invalid, "missing_folder");
+
+    require(apply(std::get<Apply>(removeTrackFolder(*beforeSplit, "production"))), "Dissolving a folder failed");
+    const auto lifted = editor.snapshot().project;
+    require(!lifted->tracks.at("vocal").folderId && !lifted->trackFolders.at("instruments").parentId
+        && lifted->audioClips == original.audioClips && lifted->midiClips == original.midiClips && lifted->routes == original.routes,
+        "Dissolving a parent lost tracks, clips or routes");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -296,6 +368,7 @@ int main()
         testInvalidJson();
         testMarkers();
         testMusicalKey();
+        testTrackFolders();
         testDeepRouting();
         std::cout << checks << " project checks passed\n";
         return 0;

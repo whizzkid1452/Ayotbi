@@ -52,6 +52,7 @@ private:
                     verifyMidiClipTrimSplit();
                     verifyMidiFileExchange();
                     verifyClipSelection();
+                    verifyLinkedTrackEditing();
                     verifyPlaybackLoop();
                     verifyMixerControls();
                     verifyRoutingControls();
@@ -489,6 +490,60 @@ private:
         for (int index = 0; index < 5; ++index)
             require(controller_.execute(project::Undo {}), "MIDI clip gesture Undo failed");
         require(*controller_.snapshot().project == *source.project, "MIDI clip gestures did not undo to the original project");
+    }
+
+    void verifyLinkedTrackEditing()
+    {
+        const auto original = controller_.snapshot();
+        const auto& tracks = original.project->trackOrder;
+        const auto first = std::ranges::find_if(original.project->audioClips, [&](const auto& entry) {
+            return entry.second.trackId == tracks[0];
+        });
+        const auto second = std::ranges::find_if(original.project->audioClips, [&](const auto& entry) {
+            return entry.second.trackId == tracks[1];
+        });
+        require(first != original.project->audioClips.end() && second != original.project->audioClips.end(),
+            "Linked track fixture needs clips on two audio tracks");
+        auto left = original.project->tracks.at(tracks[0]);
+        auto right = original.project->tracks.at(tracks[1]);
+        auto companion = second->second;
+        companion.position = first->second.position;
+        left.folderId = right.folderId = "linked-tracks";
+        require(controller_.execute(project::Apply { {
+            project::Put<project::TrackFolder> { "linked-tracks", { "Linked", {}, false, true } },
+            project::Put<project::Track> { tracks[0], std::move(left), project::PutMode::replace },
+            project::Put<project::Track> { tracks[1], std::move(right), project::PutMode::replace },
+            project::Put<project::AudioClip> { second->first, std::move(companion), project::PutMode::replace }
+        } }), "Cannot prepare linked audio tracks");
+        const auto grouped = controller_.snapshot();
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 520);
+        const auto event = [&](float x, std::size_t row) {
+            const auto y = static_cast<float>(timeline.trackTop(row) + timeline.trackHeightAt(row) / 2);
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, y },
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline, now, { x, y }, now, 1, false);
+        };
+        timeline.mouseDown(event(350, 1));
+        require(timeline.selectedClips() == std::set<project::Id> { first->first, second->first },
+            "Clicking one aligned clip did not select the linked clips");
+        timeline.mouseDrag(event(395, 2));
+        timeline.mouseUp(event(395, 2));
+        const auto moved = controller_.snapshot();
+        const auto& movedFirst = moved.project->audioClips.at(first->first);
+        const auto& movedSecond = moved.project->audioClips.at(second->first);
+        require(moved.revision == grouped.revision + 1 && movedFirst.position > first->second.position
+            && movedFirst.position == movedSecond.position && movedFirst.trackId == tracks[0] && movedSecond.trackId == tracks[1],
+            "Linked drag did not move both clips while keeping their tracks");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *grouped.project,
+            "One Undo did not restore the linked drag");
+        timeline.refresh(1100, 520);
+        timeline.deleteSelected();
+        require(controller_.snapshot().project->audioClips.empty(), "Delete missed a linked clip");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *grouped.project
+            && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project,
+            "Undo lost the linked clips or folder fixture");
     }
 
     void verifyClipSelection()

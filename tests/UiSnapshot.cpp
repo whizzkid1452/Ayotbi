@@ -123,7 +123,44 @@ private:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
                     { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
-                    { "source-control", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); } },
+                    { "track-folders-expanded", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto& order = source.project->trackOrder;
+                        if (order.size() < 2) return;
+
+                        auto audio = source.project->tracks.at(order[0]);
+                        auto texture = source.project->tracks.at(order[1]);
+                        audio.folderId = "snapshot-vocal-folder";
+                        texture.folderId = "snapshot-layer-folder";
+                        controller.execute(project::Apply { {
+                            project::Put<project::TrackFolder> { "snapshot-vocal-folder", { tr("보컬 편곡").toStdString(), {}, false, true } },
+                            project::Put<project::TrackFolder> { "snapshot-layer-folder", { tr("레이어").toStdString(), "snapshot-vocal-folder" } },
+                            project::Put<project::Track> { order[0], std::move(audio), project::PutMode::replace },
+                            project::Put<project::Track> { order[1], std::move(texture), project::PutMode::replace }
+                        } });
+                    } },
+                    { "track-folders-collapsed", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto found = source.project->trackFolders.find("snapshot-vocal-folder");
+                        if (found == source.project->trackFolders.end()) return;
+
+                        auto folder = found->second;
+                        folder.collapsed = true;
+                        controller.execute(project::Apply { {
+                            project::Put<project::TrackFolder> { found->first, std::move(folder), project::PutMode::replace }
+                        } });
+                    } },
+                    { "source-control", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        if (controller.snapshot().project->trackFolders.contains("snapshot-vocal-folder")) {
+                            controller.execute(project::Undo {});
+                            controller.execute(project::Undo {});
+                        }
+                        w.showSidebar(SidebarView::sourceControl);
+                    } },
                     { "sidebar-closed", [](Workspace& w) { w.showSidebar(SidebarView::none); } },
                     { "detail-clip", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
@@ -136,6 +173,7 @@ private:
                     { "branch-picker", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showBranchPicker(); } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
+
                 };
                 phase_ = Phase::capturing;
                 return;

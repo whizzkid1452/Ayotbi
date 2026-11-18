@@ -442,7 +442,8 @@ private:
         if (equal(values.base, values.right)) return copy(values.left);
 
         constexpr std::string_view controls = "/controls";
-        if (path == "/markers" || path == "/takeGroups" || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
+        if (path == "/markers" || path == "/takeGroups" || path == "/trackFolders"
+            || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
             const auto empty = Json::object();
             return object(path, { values.base ? values.base : &empty,
                 values.left ? values.left : &empty, values.right ? values.right : &empty });

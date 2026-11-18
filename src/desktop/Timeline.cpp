@@ -250,6 +250,42 @@ private:
     juce::Slider gain_, pan_;
 };
 
+class Timeline::FolderHeader final : public juce::Component {
+public:
+    FolderHeader(Timeline& timeline, project::Id id) : timeline_(timeline), id_(std::move(id))
+    {
+        addAndMakeVisible(collapse_);
+        addAndMakeVisible(menu_);
+        collapse_.onClick = [this] { timeline_.toggleFolder(id_); };
+        menu_.setTitle(juce::String::fromUTF8("트랙 폴더 메뉴"));
+        menu_.onClick = [this] { timeline_.showFolderMenu(id_, menu_.getScreenBounds()); };
+    }
+
+    void sync(const project::TrackFolder& folder)
+    {
+        const auto label = juce::String::fromUTF8(folder.collapsed ? "▸  " : "▾  ") + juce::String::fromUTF8(folder.name.c_str());
+        collapse_.setButtonText(label);
+        collapse_.setTooltip(juce::String::fromUTF8(folder.collapsed ? "하위 트랙 펼치기" : "하위 트랙 접기"));
+        menu_.setButtonText(juce::String::fromUTF8(folder.linkedEditing ? "연결 · …" : "…"));
+        const bool available = !timeline_.controller_.inputActive() && !timeline_.controller_.editingLocked() && !timeline_.controller_.busy();
+        collapse_.setEnabled(available);
+        menu_.setEnabled(available);
+    }
+
+private:
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(5, 6);
+        menu_.setBounds(area.removeFromRight(57));
+        area.removeFromRight(3);
+        collapse_.setBounds(area);
+    }
+
+    Timeline& timeline_;
+    project::Id id_;
+    juce::TextButton collapse_, menu_;
+};
+
 Timeline::Timeline(DesktopController& controller) : controller_(controller)
 {
     formats_.registerBasicFormats();
@@ -287,14 +323,17 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         generation_ = snapshot.generation;
     }
 
+    rows_ = project::arrangementTrackRows(project);
     if (!project.tracks.contains(selectedTrack_)) selectedTrack_.clear();
     selectClips(std::move(valid), primary_);
     automationTrack_.reset();
     const auto lane = project.automation.find(automationLane_);
     if (lane != project.automation.end()) {
         const auto& target = lane->second;
-        for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
-            const auto& track = project.trackOrder[index];
+        for (std::size_t index = 0; index < rows_.size(); ++index) {
+            if (rows_[index].folder) continue;
+
+            const auto& track = rows_[index].id;
             const auto& chain = project.tracks.at(track).pluginChain;
             const bool ownsLane = target.target == project::AutomationTarget::pluginParameter
                 ? std::find(chain.begin(), chain.end(), target.targetId) != chain.end() : track == target.targetId;
@@ -306,9 +345,9 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     }
 
     rowHeights_.clear();
-    for (const auto& id : project.trackOrder) {
-        const auto stored = trackHeights_.find(id);
-        rowHeights_.push_back(stored == trackHeights_.end() ? defaultTrackHeight : stored->second);
+    for (const auto& row : rows_) {
+        const auto stored = trackHeights_.find(row.id);
+        rowHeights_.push_back(row.folder ? minimumTrackHeight : stored == trackHeights_.end() ? defaultTrackHeight : stored->second);
     }
     refreshTrackHeaders(snapshot);
     if (compSource_ != snapshot.project) {
@@ -349,7 +388,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         }
 
     setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * zoom())),
-        std::max(minimumHeight, rowTop(project.trackOrder.size())));
+        std::max(minimumHeight, rowTop(rows_.size())));
     automationCurve_.setVisible(automationTrack_.has_value());
     if (automationTrack_) {
         automationCurve_.setLane(automationLane_);
@@ -416,7 +455,15 @@ void Timeline::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWh
     Component::mouseWheelMove(event, wheel);
 }
 
-std::optional<std::size_t> Timeline::trackRowAt(int y, std::size_t trackCount) const
+std::optional<std::size_t> Timeline::rowFor(const project::Id& id) const
+{
+    const auto found = std::ranges::find(rows_, id, &project::TrackRow::id);
+    if (found == rows_.end()) return {};
+
+    return static_cast<std::size_t>(found - rows_.begin());
+}
+
+std::optional<std::size_t> Timeline::trackRowAt(int y) const
 {
     if (y < rulerHeight) return {};
 
@@ -427,9 +474,9 @@ std::optional<std::size_t> Timeline::trackRowAt(int y, std::size_t trackCount) c
     }
 
     int top = rulerHeight;
-    for (std::size_t row = 0; row < trackCount; ++row) {
+    for (std::size_t row = 0; row < rows_.size(); ++row) {
         top += rowHeight(row);
-        if (y < top) return row;
+        if (y < top) return rows_[row].folder ? std::nullopt : std::optional { row };
     }
     return std::nullopt;
 }
@@ -447,16 +494,34 @@ void Timeline::refreshTrackHeaders(const project::ProjectSnapshot& source)
 {
     const auto& project = *source.project;
     std::erase_if(trackHeaders_, [&](const auto& entry) { return !project.tracks.contains(entry.first); });
-    for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
-        const auto& id = project.trackOrder[index];
-        auto& header = trackHeaders_[id];
+    std::erase_if(folderHeaders_, [&](const auto& entry) { return !project.trackFolders.contains(entry.first); });
+    for (auto& [id, header] : trackHeaders_) header->setVisible(rowFor(id).has_value());
+    for (auto& [id, header] : folderHeaders_) header->setVisible(rowFor(id).has_value());
+
+    for (std::size_t index = 0; index < rows_.size(); ++index) {
+        const auto& row = rows_[index];
+        const auto indent = row.depth * 10;
+        const juce::Rectangle<int> bounds { indent, rowTop(index), headerWidth - indent, rowHeight(index) };
+        if (row.folder) {
+            auto& header = folderHeaders_[row.id];
+            if (!header) {
+                header = std::make_unique<FolderHeader>(*this, row.id);
+                addAndMakeVisible(*header);
+            }
+            header->setBounds(bounds);
+            header->sync(project.trackFolders.at(row.id));
+            continue;
+        }
+
+        auto& header = trackHeaders_[row.id];
         if (!header) {
-            header = std::make_unique<TrackHeader>(*this, id);
+            header = std::make_unique<TrackHeader>(*this, row.id);
             addAndMakeVisible(*header);
         }
 
-        header->setBounds(0, rowTop(index), headerWidth, rowHeight(index));
-        header->sync(source, index);
+        header->setBounds(bounds);
+        const auto trackIndex = std::ranges::find(project.trackOrder, row.id) - project.trackOrder.begin();
+        header->sync(source, static_cast<std::size_t>(trackIndex));
     }
 }
 
@@ -478,12 +543,38 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
     colours.addSeparator();
     colours.addItem(99, juce::String::fromUTF8("위치에 따른 색"), source.project->tracks.at(id).colour.has_value());
     menu.addSubMenu(juce::String::fromUTF8("색"), colours);
-    menu.addItem(2, juce::String::fromUTF8("위로 이동"), position > 0);
-    menu.addItem(3, juce::String::fromUTF8("아래로 이동"), position + 1 < order.size());
+    juce::PopupMenu folders;
+    const auto currentFolder = source.project->tracks.at(id).folderId;
+    const auto safe = juce::Component::SafePointer<Timeline>(this);
+    folders.addItem(juce::String::fromUTF8("새 폴더…"), true, false, [safe, id] {
+        if (safe) safe->showFolderNameEditor({}, id);
+    });
+    const auto placeTrack = [safe, source, id](std::optional<project::Id> folder) {
+        if (safe) safe->controller_.applyClipCommands(project::setTrackFolder(*source.project, id, std::move(folder)), source);
+    };
+    folders.addItem(juce::String::fromUTF8("최상위"), currentFolder.has_value(), !currentFolder,
+        [placeTrack] { placeTrack({}); });
+    for (const auto& [folderId, folder] : source.project->trackFolders)
+        folders.addItem(juce::String::fromUTF8(folder.name.c_str()), currentFolder != folderId, currentFolder == folderId,
+            [placeTrack, folderId] { placeTrack(folderId); });
+    menu.addSubMenu(juce::String::fromUTF8("트랙 폴더"), folders);
+
+    std::optional<std::size_t> previous, next;
+    for (std::size_t index = 0; index < order.size(); ++index) {
+        if (index == position || source.project->tracks.at(order[index]).folderId != currentFolder) continue;
+
+        if (index < position) previous = index;
+        else {
+            next = index;
+            break;
+        }
+    }
+    menu.addItem(2, juce::String::fromUTF8("위로 이동"), previous.has_value());
+    menu.addItem(3, juce::String::fromUTF8("아래로 이동"), next.has_value());
     menu.addSeparator();
     menu.addItem(4, juce::String::fromUTF8("트랙 삭제…"));
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor).withParentComponent(this),
-        [safe = juce::Component::SafePointer<Timeline>(this), source, id, position](int choice) {
+        [safe, source, id, previous, next](int choice) {
             if (!safe) return;
 
             if (choice == 1) safe->showRenameTrack(id, source);
@@ -494,8 +585,8 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
                 track.colour = choice == 99 ? std::optional<int> {} : std::optional<int> { choice - 100 };
                 safe->controller_.execute(project::Apply { { project::Put<project::Track> { id, std::move(track), project::PutMode::replace } } });
             }
-            if (choice == 2) safe->controller_.moveTrack(id, position - 1, source);
-            if (choice == 3) safe->controller_.moveTrack(id, position + 1, source);
+            if (choice == 2 && previous) safe->controller_.moveTrack(id, *previous, source);
+            if (choice == 3 && next) safe->controller_.moveTrack(id, *next, source);
             if (choice == 4) {
                 juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
                     .withIconType(juce::MessageBoxIconType::WarningIcon)
@@ -507,6 +598,93 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
                     });
             }
         });
+}
+
+void Timeline::toggleFolder(const project::Id& id)
+{
+    const auto source = controller_.snapshot();
+    const auto found = source.project->trackFolders.find(id);
+    if (found == source.project->trackFolders.end()) return;
+
+    auto folder = found->second;
+    folder.collapsed = !folder.collapsed;
+    controller_.applyClipCommands(project::Apply { { project::Put<project::TrackFolder> { id, std::move(folder), project::PutMode::replace } } }, source);
+}
+
+void Timeline::showFolderMenu(const project::Id& id, juce::Rectangle<int> anchor)
+{
+    const auto source = controller_.snapshot();
+    const auto found = source.project->trackFolders.find(id);
+    if (found == source.project->trackFolders.end()) return;
+
+    const auto safe = juce::Component::SafePointer<Timeline>(this);
+    const auto update = [safe, source, id](project::TrackFolder folder) {
+        if (safe)
+            safe->controller_.applyClipCommands(project::Apply { { project::Put<project::TrackFolder> { id, std::move(folder), project::PutMode::replace } } }, source);
+    };
+    const auto& folder = found->second;
+    juce::PopupMenu menu, parents;
+    menu.addItem(juce::String::fromUTF8("이름 바꾸기…"), [safe, id] {
+        if (safe) safe->showFolderNameEditor(id, {});
+    });
+    menu.addItem(juce::String::fromUTF8("동일 시작 위치 클립 연결 편집"), true, folder.linkedEditing, [update, folder] {
+        auto edited = folder;
+        edited.linkedEditing = !edited.linkedEditing;
+        update(std::move(edited));
+    });
+    const auto place = [folder, update](std::optional<project::Id> parent) {
+        auto edited = folder;
+        edited.parentId = std::move(parent);
+        update(std::move(edited));
+    };
+    parents.addItem(juce::String::fromUTF8("최상위"), folder.parentId.has_value(), !folder.parentId,
+        [place] { place({}); });
+    for (const auto& [parentId, parent] : source.project->trackFolders) {
+        if (parentId == id) continue;
+
+        parents.addItem(juce::String::fromUTF8(parent.name.c_str()), folder.parentId != parentId, folder.parentId == parentId,
+            [place, parentId] { place(parentId); });
+    }
+    menu.addSubMenu(juce::String::fromUTF8("상위 폴더"), parents);
+    menu.addItem(juce::String::fromUTF8("폴더 풀기"), [safe, source, id] {
+        if (safe) safe->controller_.applyClipCommands(project::removeTrackFolder(*source.project, id), source);
+    });
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor).withParentComponent(this));
+}
+
+void Timeline::showFolderNameEditor(std::optional<project::Id> folder, std::optional<project::Id> track)
+{
+    const auto source = controller_.snapshot();
+    if (track && !source.project->tracks.contains(*track)) return;
+    if (folder && !source.project->trackFolders.contains(*folder)) return;
+
+    juce::String currentName;
+    if (folder) currentName = juce::String::fromUTF8(source.project->trackFolders.at(*folder).name.c_str());
+    auto* dialog = new juce::AlertWindow(juce::String::fromUTF8(folder ? "폴더 이름 바꾸기" : "새 트랙 폴더"),
+        {}, juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("folder-name", currentName, juce::String::fromUTF8("폴더 이름"));
+    dialog->addButton(juce::String::fromUTF8("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<Timeline>(this), source, folder, track, dialog](int choice) {
+            if (!safe || choice != 1) return;
+
+            const auto name = dialog->getTextEditorContents("folder-name").trim().toStdString();
+            const auto id = folder.value_or(juce::Uuid().toString().toStdString());
+            project::Apply edit;
+            if (folder) {
+                auto existing = source.project->trackFolders.at(id);
+                existing.name = name;
+                edit.commands.emplace_back(project::Put<project::TrackFolder> { id, std::move(existing), project::PutMode::replace });
+            } else if (track) {
+                auto child = source.project->tracks.at(*track);
+                edit.commands.emplace_back(project::Put<project::TrackFolder> { id, { name, child.folderId } });
+                child.folderId = id;
+                edit.commands.emplace_back(project::Put<project::Track> { *track, std::move(child), project::PutMode::replace });
+            }
+
+            safe->controller_.applyClipCommands(std::move(edit), source);
+        }), true);
 }
 
 void Timeline::showRenameTrack(const project::Id& id, const project::ProjectSnapshot& source)
@@ -532,30 +710,27 @@ void Timeline::showRenameTrack(const project::Id& id, const project::ProjectSnap
 
 void Timeline::setZoom(double pixelsPerSecond) { controller_.setTimelineZoom(pixelsPerSecond); }
 
-juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::Id& trackId,
-    double startSeconds, double lengthSeconds) const
+juce::Rectangle<int> Timeline::clipBounds(const project::Id& trackId, double startSeconds, double lengthSeconds) const
 {
-    const auto track = std::find(project.trackOrder.begin(), project.trackOrder.end(), trackId);
-    if (track == project.trackOrder.end()) return {};
+    const auto row = rowFor(trackId);
+    if (!row) return {};
 
-    const auto row = static_cast<int>(std::distance(project.trackOrder.begin(), track));
-    return { headerWidth + static_cast<int>(startSeconds * zoom()),
-        rowTop(static_cast<std::size_t>(row)) + 4,
-        std::max(2, static_cast<int>(lengthSeconds * zoom())), rowHeight(static_cast<std::size_t>(row)) - 8 };
+    return { headerWidth + static_cast<int>(startSeconds * zoom()), rowTop(*row) + 4,
+        std::max(2, static_cast<int>(lengthSeconds * zoom())), rowHeight(*row) - 8 };
 }
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::AudioClip& clip) const
 {
     const auto start = project::secondsAtTicks(project, clip.position);
     const auto end = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
-    return clipBounds(project, clip.trackId, start, end - start);
+    return clipBounds(clip.trackId, start, end - start);
 }
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::MidiClip& clip) const
 {
     const auto start = project::secondsAtTicks(project, clip.position);
     const auto end = project::secondsAtTicks(project, { clip.position.value + clip.playbackLength().value });
-    return clipBounds(project, clip.trackId, start, end - start);
+    return clipBounds(clip.trackId, start, end - start);
 }
 
 template <typename Clips>
@@ -588,8 +763,8 @@ std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce
     const auto position = tickAtRuler(*source.project, static_cast<float>(point.x), controller_.gridDivision());
     if (!position) return {};
 
-    const auto row = trackRowAt(point.y, source.project->trackOrder.size());
-    const auto track = row ? source.project->trackOrder[*row] : project::Id {};
+    const auto row = trackRowAt(point.y);
+    const auto track = row ? rows_[*row].id : project::Id {};
     return DesktopController::ImportPlacement { track, *position };
 }
 
@@ -945,11 +1120,19 @@ void Timeline::paint(juce::Graphics& g)
         g.drawText(juce::String(marker.name), x + 5, 36, 135, 20, juce::Justification::centredLeft, true);
     }
 
-    for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
+    for (std::size_t index = 0; index < rows_.size(); ++index) {
         const int y = rowTop(index);
         const int trackHeight = rowHeight(index);
         if (y + trackHeight < visible.getY() || y > visible.getBottom()) continue;
-        const auto& trackId = project.trackOrder[index];
+        const auto& row = rows_[index];
+        if (row.folder) {
+            g.setColour(raised.withAlpha(0.88f));
+            g.fillRect(0, y, getWidth(), trackHeight);
+            g.setColour(grid);
+            g.drawHorizontalLine(y + trackHeight, 0, static_cast<float>(getWidth()));
+            continue;
+        }
+        const auto& trackId = row.id;
         const auto& track = project.tracks.at(trackId);
         const auto colour = trackColourOf(project, trackId);
         g.setColour(selectedTrack_ == trackId ? colour.interpolatedWith(surface, 0.63f) : surface);
@@ -1006,7 +1189,7 @@ void Timeline::paint(juce::Graphics& g)
             const auto& asset = project.assets.at(clip.assetHash);
             const auto start = project::secondsAtTicks(project, clip.position);
             const auto end = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
-            const auto bounds = clipBounds(project, clip.trackId, start, end - start);
+            const auto bounds = clipBounds(clip.trackId, start, end - start);
             if (!bounds.intersects(visible)) return;
             paintClipSurface(g, bounds, colour, selected_.contains(id));
             g.setColour(background);
@@ -1095,7 +1278,7 @@ void Timeline::paint(juce::Graphics& g)
         g.setColour(grid);
         g.drawHorizontalLine(y + automationHeight, 0, static_cast<float>(getWidth()));
     }
-    if (project.trackOrder.empty()) {
+    if (rows_.empty()) {
         auto area = getLocalBounds().withTrimmedLeft(headerWidth).withTrimmedTop(rulerHeight).reduced(40);
         g.setColour(text); g.setFont(juce::FontOptions(22.0f));
         g.drawText(juce::String::fromUTF8("첫 오디오 트랙을 만들어보세요"), area.removeFromTop(60), juce::Justification::centred);
@@ -1103,8 +1286,8 @@ void Timeline::paint(juce::Graphics& g)
         g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
     }
     const auto markColour = [](char letter) { return letter == 'A' ? gitAdded : gitModified; };
-    for (std::size_t index = 0; index < project.trackOrder.size(); ++index) {
-        const auto found = changeMarks_.tracks.find(project.trackOrder[index]);
+    for (std::size_t index = 0; index < rows_.size(); ++index) {
+        const auto found = changeMarks_.tracks.find(rows_[index].id);
         if (found == changeMarks_.tracks.end()) continue;
         g.setColour(markColour(found->second));
         g.fillRect(headerWidth - 4, rowTop(index) + 3, 3, rowHeight(index) - 6);
@@ -1122,9 +1305,10 @@ void Timeline::paint(juce::Graphics& g)
     for (const auto& [id, clip] : project.audioClips) markClip(id, clipBounds(project, clip));
     for (const auto& [id, clip] : project.midiClips) markClip(id, clipBounds(project, clip));
     for (const auto& [trackId, position] : changeMarks_.deleted) {
-        const auto row = std::find(project.trackOrder.begin(), project.trackOrder.end(), trackId);
-        if (row == project.trackOrder.end()) continue;
-        const auto index = static_cast<std::size_t>(std::distance(project.trackOrder.begin(), row));
+        const auto row = rowFor(trackId);
+        if (!row) continue;
+
+        const auto index = *row;
         const auto x = static_cast<float>(headerWidth) + static_cast<float>(project::secondsAtTicks(project, position) * zoom());
         const auto y = static_cast<float>(rowTop(index) + rowHeight(index) / 2);
         juce::Path marker;
@@ -1134,7 +1318,7 @@ void Timeline::paint(juce::Graphics& g)
     }
 
     if (dropPoint_ && dropPoint_->x >= headerWidth) {
-        if (const auto row = trackRowAt(dropPoint_->y, project.trackOrder.size())) {
+        if (const auto row = trackRowAt(dropPoint_->y)) {
             g.setColour(accent.withAlpha(0.12f));
             g.fillRect(headerWidth, rowTop(*row), getWidth() - headerWidth, rowHeight(*row));
         }
@@ -1250,15 +1434,15 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
     if (popup && event.x < headerWidth && event.y >= rulerHeight) {
-        const auto row = trackRowAt(event.y, project.trackOrder.size());
+        const auto row = trackRowAt(event.y);
         if (row) {
             const auto screen = event.getScreenPosition();
-            showTrackMenu(project.trackOrder[*row], { screen.x, screen.y, 1, 1 });
+            showTrackMenu(rows_[*row].id, { screen.x, screen.y, 1, 1 });
             return;
         }
     }
     if (!popup && event.x < headerWidth) {
-        if (const auto row = trackRowAt(event.y, project.trackOrder.size())) selectTrack(project.trackOrder[*row]);
+        if (const auto row = trackRowAt(event.y)) selectTrack(rows_[*row].id);
         if (event.y >= rulerHeight) return;
     }
     if (event.y < rulerHeight) {
@@ -1277,15 +1461,17 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         if (!hit) return false;
 
         auto selection = selected_;
+        const auto linked = project::linkedClips(project, hit->first);
         if (event.mods.isShiftDown() && !popup) {
-            if (selection.erase(hit->first) != 0) {
+            if (selection.contains(hit->first)) {
+                for (const auto& id : linked) selection.erase(id);
                 selectClips(std::move(selection), primary_);
                 return true;
             }
-            selection.insert(hit->first);
         } else if (!selection.contains(hit->first)) {
-            selection = { hit->first };
+            selection.clear();
         }
+        selection.insert(linked.begin(), linked.end());
 
         const auto bounds = clipBounds(project, hit->second);
         const auto left = event.x - bounds.getX();
@@ -1298,7 +1484,7 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         selectClips(std::move(selection), hit->first);
         if (!popup) {
             gesture_ = Gesture { source, hit->first, hit->second, hit->second, mode,
-                event.position.x, controller_.gridDivision(), selected_, {} };
+                event.position.x, controller_.gridDivision(), selected_, {}, linked.size() > 1 };
         }
         return true;
     };
@@ -1307,7 +1493,7 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         || beginDrag(clipAt(project, project.midiClips, event.getPosition()));
     if (popup) showEditMenu(event.getScreenPosition());
     else if (!hit && !event.mods.isShiftDown()) {
-        if (const auto row = trackRowAt(event.y, project.trackOrder.size())) selectTrack(project.trackOrder[*row]);
+        if (const auto row = trackRowAt(event.y)) selectTrack(rows_[*row].id);
         selectClips({});
     }
 }
@@ -1320,26 +1506,31 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
         if (audio != project.audioClips.end()) return audio->second;
         return project.midiClips.at(id);
     };
-    const auto rowOf = [&](const project::Id& track) {
-        return std::distance(project.trackOrder.begin(), std::find(project.trackOrder.begin(), project.trackOrder.end(), track));
-    };
-
     const auto anchor = std::visit([](const auto& clip) { return clip.position; }, gesture.original);
-    const auto anchorRow = std::visit([&](const auto& clip) { return rowOf(clip.trackId); }, gesture.original);
+    const auto anchorRow = std::visit([&](const auto& clip) { return rowFor(clip.trackId); }, gesture.original);
     const auto seconds = project::secondsAtTicks(project, anchor);
     const auto target = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
     if (!target) return;
 
     auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTimelineTicks(project, *target, gesture.gridDivision, zoom()).value - anchor.value;
-    const auto row = trackRowAt(event.y, project.trackOrder.size());
-    auto vertical = row ? static_cast<std::ptrdiff_t>(*row) - anchorRow : 0;
+    const auto row = trackRowAt(event.y);
+    auto vertical = row && anchorRow && !gesture.keepTrack
+        ? static_cast<std::ptrdiff_t>(*row) - static_cast<std::ptrdiff_t>(*anchorRow) : 0;
     for (const auto& id : gesture.moving) {
         std::visit([&](const auto& clip) {
             horizontal = std::max(horizontal, -clip.position.value);
             horizontal = std::min(horizontal, std::numeric_limits<std::int64_t>::max() - clip.position.value);
-            const auto destination = rowOf(clip.trackId) + vertical;
-            if (destination < 0 || static_cast<std::size_t>(destination) >= project.trackOrder.size()
-                || project.tracks.at(project.trackOrder[static_cast<std::size_t>(destination)]).kind != project.tracks.at(clip.trackId).kind)
+            if (vertical == 0) return;
+
+            const auto from = rowFor(clip.trackId);
+            const auto destination = from ? static_cast<std::ptrdiff_t>(*from) + vertical : -1;
+            if (destination < 0 || static_cast<std::size_t>(destination) >= rows_.size()) {
+                vertical = 0;
+                return;
+            }
+
+            const auto& target = rows_[static_cast<std::size_t>(destination)];
+            if (target.folder || project.tracks.at(target.id).kind != project.tracks.at(clip.trackId).kind)
                 vertical = 0;
         }, clipAtId(id));
     }
@@ -1349,8 +1540,10 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
         auto clip = clipAtId(id);
         std::visit([&](auto& item) {
             item.position.value += horizontal;
-            const auto index = static_cast<std::size_t>(rowOf(item.trackId) + vertical);
-            item.trackId = project.trackOrder[index];
+            if (vertical != 0) {
+                const auto index = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(*rowFor(item.trackId)) + vertical);
+                item.trackId = rows_[index].id;
+            }
         }, clip);
         gesture.moved.emplace(id, std::move(clip));
     }
@@ -1513,17 +1706,16 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
 
 void Timeline::splitSelected()
 {
-    if (selected_.size() != 1) return;
+    if (selected_.empty()) return;
 
     const auto snapshot = controller_.snapshot();
+    if (selected_.size() > 1 && selected_ != project::linkedClips(*snapshot.project, primary_)) return;
+
     const auto position = project::ticksAtSeconds(*snapshot.project, controller_.positionSeconds());
     if (!position) return;
 
     const auto newId = [] { return juce::Uuid().toString().toStdString(); };
-    if (snapshot.project->audioClips.contains(primary_))
-        controller_.editClip(project::SplitAudioClip { primary_, newId(), *position }, snapshot);
-    else if (snapshot.project->midiClips.contains(primary_))
-        controller_.editMidi(project::SplitMidiClip { primary_, newId(), newId(), newId(), *position }, snapshot);
+    controller_.applyClipCommands(project::splitClipsAt(*snapshot.project, selected_, *position, newId), snapshot);
 }
 
 void Timeline::deleteSelected()

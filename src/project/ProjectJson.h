@@ -10,6 +10,7 @@ namespace detail {
 }
 
 void to_json(nlohmann::json&, const Track&);
+void to_json(nlohmann::json&, const TrackFolder&);
 void to_json(nlohmann::json&, const AudioAsset&);
 void to_json(nlohmann::json&, const AudioClip&);
 void to_json(nlohmann::json&, const Pattern&);

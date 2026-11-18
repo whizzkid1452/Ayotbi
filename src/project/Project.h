@@ -41,8 +41,19 @@ struct Track {
     bool enabled = true;
     // Index into the desktop track palette. Empty means the colour follows the track position.
     std::optional<int> colour;
+    std::optional<Id> folderId;
     bool operator==(const Track&) const = default;
 };
+
+struct TrackFolder {
+    std::string name;
+    std::optional<Id> parentId;
+    bool collapsed = false;
+    bool linkedEditing = false;
+    bool operator==(const TrackFolder&) const = default;
+};
+
+inline constexpr int maxTrackFolderDepth = 6;
 
 struct AudioAsset {
     int sampleRateHz = 48000;
@@ -199,7 +210,8 @@ struct MusicalKey {
 inline constexpr int musicalKeyProjectSchema = 5;
 inline constexpr int audioSampleProjectSchema = 6;
 inline constexpr int clipLoopProjectSchema = 7;
-inline constexpr int latestProjectSchema = clipLoopProjectSchema;
+inline constexpr int trackFolderProjectSchema = 8;
+inline constexpr int latestProjectSchema = trackFolderProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 
@@ -224,6 +236,7 @@ struct Project {
     std::map<Id, TimelineMarker> markers;
     std::map<Id, TakeGroup> takeGroups;
     std::optional<MusicalKey> musicalKey;
+    std::map<Id, TrackFolder> trackFolders;
     bool operator==(const Project&) const = default;
 };
 

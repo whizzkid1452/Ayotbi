@@ -27,5 +27,5 @@ struct AutomationSample { Id pointId, holdPointId; Ticks position; double value 
 [[nodiscard]] AutomationAddress automationAddress(const AutomationLane&);
 [[nodiscard]] AutomationEditResult planAutomationEdit(const Project&, const AutomationEdit&);
 [[nodiscard]] ValidationIssues recordAutomationSample(AutomationTake&, const AutomationSample&);
-[[nodiscard]] AutomationEditResult planAutomationTake(const Project&, const AutomationTake&);
+[[nodiscard]] AutomationEditResult planAutomationTake(const Project&, const AutomationTake&, const std::function<Id()>& boundaryId = {});
 }

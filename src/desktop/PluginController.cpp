@@ -154,7 +154,7 @@ void DesktopController::setPluginParameter(const project::Id& id, const std::str
 
 bool DesktopController::openPluginEditor(const project::Id& id, const project::ProjectSnapshot& expected)
 {
-    if (editingLocked() || busy() || inputActive()) return false;
+    if (editingLocked() || inputActive() || (busy() && !canEditAutomationPlugin(id))) return false;
 
     const auto current = snapshot();
     if (expected.generation != current.generation || !current.project->plugins.contains(id)) {
@@ -199,13 +199,23 @@ void DesktopController::restorePluginEditors(const std::vector<OpenPluginEditor>
     }
 }
 
+bool DesktopController::canEditAutomationPlugin(const project::Id& id) const
+{
+    return automationWriting() && automationArm_ && !busy_ && !inputActive() && !editingLocked()
+        && automationArm_->address.target == project::AutomationTarget::pluginParameter && automationArm_->address.targetId == id;
+}
+
 void DesktopController::refreshPluginEditorAvailability()
 {
     if (!session_) return;
 
     const bool available = !busy() && !editingLocked() && !inputActive();
     for (auto* window : te::PluginWindowState::getAllWindows(runtime().edit())) {
-        if (window->pluginWindow) window->pluginWindow->setEnabled(available);
+        if (!window->pluginWindow) continue;
+
+        const auto* state = dynamic_cast<const te::Plugin::WindowState*>(window);
+        const auto pluginId = state ? state->plugin.state.getProperty("ayotbiId").toString().toStdString() : project::Id {};
+        window->pluginWindow->setEnabled(available || canEditAutomationPlugin(pluginId));
     }
     if (available) schedulePluginParameterEdits();
 }
@@ -229,6 +239,15 @@ void DesktopController::queuePluginParameter(const te::Edit& edit, const project
 
     const auto source = snapshot();
     if (!source.project->plugins.contains(id)) return;
+
+    const project::AutomationAddress address { project::AutomationTarget::pluginParameter, id, parameterId };
+    if (automationArm_ && automationArm_->generation == source.generation && automationArm_->address == address && playing()) {
+        if (undoGroup) {
+            recordAutomationControl(address, value, *undoGroup);
+            return;
+        }
+        if (automationWriting()) return;
+    }
 
     if (!pluginParameterEdits_.empty()) {
         auto& previous = pluginParameterEdits_.back();

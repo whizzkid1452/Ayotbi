@@ -260,6 +260,20 @@ private:
                         w.openDetail(Workspace::DetailTab::device);
                         projectController.scanInstrument(plugins::bundledSine(), track);
                     } },
+                    { "automation-modes", [](Workspace& w) {
+                        w.openDetail(Workspace::DetailTab::automation);
+                        const auto selectTouch = [&](const auto& self, juce::Component& parent) -> bool {
+                            if (auto* combo = dynamic_cast<juce::ComboBox*>(&parent); combo && combo->getTitle() == tr("오토메이션 기록 모드")) {
+                                combo->setSelectedId(static_cast<int>(AutomationRecordMode::touch), juce::sendNotificationSync);
+                                return true;
+                            }
+                            for (auto* child : parent.getChildren())
+                                if (self(self, *child)) return true;
+
+                            return false;
+                        };
+                        selectTouch(selectTouch, w);
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };

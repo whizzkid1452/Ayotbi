@@ -412,6 +412,7 @@ void DesktopController::activateProject(std::unique_ptr<session::ProjectSession>
     stop();
     session_ = std::move(session);
     store_ = std::move(store);
+    automationArm_.reset();
     folder_ = std::move(folder);
     renderListening_ = false;
     renderedPlayback_.reset();
@@ -613,6 +614,7 @@ void DesktopController::stop()
     playbackRequest_.reset();
     if (automationRecording()) { finishAutomationRecording(); return; }
     if (inputActive()) { stopInput(); return; }
+    automationArm_.reset();
     runtime().stop(); changed(juce::String::fromUTF8("정지됨"));
 }
 void DesktopController::seek(double seconds)

@@ -1,4 +1,5 @@
 #include "project/AutomationEdit.h"
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -70,6 +71,16 @@ void run()
     require(!recordAutomationSample(take, { "invalid id", "held-invalid", { 2200 }, -5 }).empty() && !recordAutomationSample(take, { "record-b", "held-duplicate", { 2200 }, -5 }).empty(), "Invalid/duplicate recording ID accepted");
     auto takePlan = planAutomationTake(original, take); require(std::holds_alternative<Apply>(takePlan), "Completed take rejected"); execute(std::get<Apply>(std::move(takePlan)));
     require(editor.snapshot().project->automation.at("lane").points.at("a") == original.automation.at("lane").points.at("a") && editor.snapshot().project->automation.at("lane").points.at("record-b").value == -20, "Take did not preserve outside IDs"); undo();
+    int boundary = 0;
+    auto touched = planAutomationTake(original, take, [&] { return "guard-" + std::to_string(++boundary); });
+    require(std::holds_alternative<Apply>(touched), "Touch boundary planning failed");
+    execute(std::get<Apply>(std::move(touched)));
+    const auto& guarded = editor.snapshot().project->automation.at("lane").points;
+    require(guarded.at("guard-1").position == Ticks { 959 } && guarded.at("guard-2").position == Ticks { 1921 }
+        && std::abs(guarded.at("guard-1").value - (-6.0 - 6.0 * 959.0 / 960.0)) < 0.0001
+        && std::abs(guarded.at("guard-2").value - (-3.0 + 3.0 / 960.0)) < 0.0001,
+        "Touch did not meet the previous curve just outside the gesture");
+    undo();
     take.laneId = "new-pan"; take.address.target = AutomationTarget::trackPan; take.points = { { "pan-a", { { 960 }, -1 } }, { "pan-b", { { 1920 }, 1 } } };
     auto newTake = planAutomationTake(original, take); require(std::holds_alternative<Apply>(newTake), "New lane recording rejected"); execute(std::get<Apply>(std::move(newTake))); undo();
     take.laneId = "lane"; require(std::holds_alternative<ValidationIssues>(planAutomationTake(original, take)), "Changed recording target accepted");

@@ -282,10 +282,72 @@ private:
                 controller_->startMidiInput("unavailable", "a", true); require(!controller_->inputActive(), "Render listening opened MIDI input");
                 controller_->open(root_.getChildFile("plain")); ++stage_; return;
             }
-            require(!controller_->renderListening() && controller_->snapshot().project->id == "plain", "Normal open retained render mode: " + controller_->status().toStdString());
-            stopTimer(); completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, 16/24/32 WAV, ranges, source isolation, cancellation/timeout, corruption and plugin-free listening/normal reopen");
+            const auto sampleSong = root_.getChildFile("sample-timing-song");
+            if (stage_ == 2) {
+                require(!controller_->renderListening() && controller_->snapshot().project->id == "plain",
+                    "Normal open retained render mode: " + controller_->status().toStdString());
+                controller_->open(sampleSong);
+                ++stage_;
+                return;
+            }
+            if (stage_ == 3) {
+                beforeConsolidation_ = controller_->snapshot().project;
+                require(beforeConsolidation_->id == "sample-timing", "Could not open song for consolidation");
+                controller_->consolidateClips({ "sample" }, [this](project::Id id) { consolidatedClip_ = std::move(id); });
+                deadline_ = juce::Time::getMillisecondCounterHiRes() + 15000;
+                ++stage_;
+                return;
+            }
+            if (stage_ == 4) {
+                const auto result = controller_->snapshot().project;
+                require(!consolidatedClip_.empty() && result->audioClips.size() == 1 && !result->audioClips.contains("sample"),
+                    "Clip consolidation failed to publish: " + controller_->status().toStdString());
+                const auto& replacement = result->audioClips.at(consolidatedClip_);
+                require(replacement.position == project::Ticks { 3840 } && !replacement.loop && !replacement.sourceBpm
+                    && replacement.sourceLength == project::Samples { 84000 },
+                    "Consolidated clip did not preserve its timeline span");
+                const auto output = controller_->audioFile(replacement.assetHash);
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(output.createInputStream().release(), true));
+                require(reader && reader->usesFloatingPointData, "Consolidation did not publish a floating-point WAV");
+                sample(output, 0.25 / std::sqrt(2.0), 1.2);
+
+                require(controller_->execute(project::Undo {}) && *controller_->snapshot().project == *beforeConsolidation_
+                    && controller_->execute(project::Redo {}) && *controller_->snapshot().project == *result,
+                    "Consolidation Undo/Redo did not preserve editable clips and audio");
+                consolidatedProject_ = result;
+                controller_->save();
+                ++stage_;
+                return;
+            }
+            if (stage_ == 5) {
+                storage::ProjectStore store(sampleSong.getFullPathName().toStdString());
+                require(stored(store.load()).project == *consolidatedProject_, "Saved document lost the consolidated clip");
+                controller_->open(sampleSong);
+                ++stage_;
+                return;
+            }
+            if (stage_ == 6) {
+                require(*controller_->snapshot().project == *consolidatedProject_, "Reopening changed the consolidated project");
+                controller_->consolidateClips({ consolidatedClip_ }, [this](project::Id) { cancelledClipApplied_ = true; });
+                require(controller_->busy() && !controller_->execute(project::Apply {
+                    { project::SetSettings { "concurrent edit", consolidatedProject_->ticksPerQuarter,
+                        consolidatedProject_->sampleRateHz, consolidatedProject_->masterGainDb } } }),
+                    "Consolidation accepted a concurrent arrangement edit");
+                controller_->cancelRender();
+                deadline_ = juce::Time::getMillisecondCounterHiRes() + 15000;
+                ++stage_;
+                return;
+            }
+            require(!cancelledClipApplied_ && *controller_->snapshot().project == *consolidatedProject_,
+                "Cancelled consolidation changed the project");
+            stopTimer();
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, 16/24/32 WAV, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
+    std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;
+    project::Id consolidatedClip_;
+    bool cancelledClipApplied_ = false;
     juce::File plugin_; std::function<void(bool, juce::String)> completion_;
     juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-render-" + juce::Uuid().toString());
     juce::File song_ = root_.getChildFile("song");

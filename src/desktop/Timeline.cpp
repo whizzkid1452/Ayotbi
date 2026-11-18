@@ -774,6 +774,8 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
     menu.addItem(4, juce::String::fromUTF8("복제"), hasSelection);
     menu.addItem(7, juce::String::fromUTF8("MIDI 연결 복제"), midiOnly);
     menu.addItem(8, juce::String::fromUTF8("클립 반복…"), selected_.size() == 1);
+    menu.addItem(9, juce::String::fromUTF8("선택 클립 통합"), hasSelection && !controller_.busy() && !controller_.inputActive()
+        && !controller_.automationRecording() && !controller_.editingLocked());
     menu.addItem(5, juce::String::fromUTF8("삭제"), hasSelection);
     menu.addSeparator();
     menu.addItem(6, juce::String::fromUTF8("모든 클립 선택"));
@@ -790,6 +792,11 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
                 case 6: safe->selectAll(); break;
                 case 7: safe->duplicateSelected(project::MidiPasteMode::linkPattern); break;
                 case 8: safe->editClipRepetitions(); break;
+                case 9:
+                    safe->controller_.consolidateClips(safe->selected_, [safe](project::Id clip) {
+                        if (safe) safe->selectClip(std::move(clip));
+                    });
+                    break;
                 default: break;
             }
         });

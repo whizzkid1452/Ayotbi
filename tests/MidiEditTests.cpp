@@ -1,5 +1,6 @@
 #include "project/MidiEdit.h"
 #include "project/ClipSelection.h"
+#include "project/ClipConsolidation.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
 #include "project/TakeEdit.h"
@@ -30,6 +31,38 @@ void reject(const Project& project, MidiEdit operation)
 {
     require(std::holds_alternative<ValidationIssues>(planMidiEdit(project, operation)), "Invalid MIDI edit accepted");
 }
+void testMidiConsolidation()
+{
+    auto source = fixture();
+    source.schemaVersion = clipLoopProjectSchema;
+    source.patterns.at("pattern").controls.emplace("pedal", MidiControl { { 0 }, 64, 127, 0 });
+    source.midiClips.at("clip").length = { 960 };
+    source.midiClips.at("clip").loop = ClipLoop<Ticks> { {}, { 1920 } };
+    source.midiClips.emplace("keep", MidiClip { "midi", "pattern", { 9600 }, {}, { 960 } });
+    int nextId = 0;
+    const auto plan = std::get<MidiConsolidation>(planClipConsolidation(source, { "clip", "linked" },
+        [&] { return "consolidated-" + std::to_string(++nextId); }));
+
+    Editor editor(source, "consolidation");
+    require(editor.execute({ "commit", "consolidation", 0, plan.edit }).accepted, "MIDI consolidation edit failed");
+    const auto output = editor.snapshot().project;
+    const auto& clip = output->midiClips.at(plan.resultClip);
+    const auto& pattern = output->patterns.at(clip.patternId);
+    require(output->midiClips.size() == 2 && output->patterns.size() == 2 && output->midiClips.at("keep").patternId == "pattern"
+        && clip.length.value == 5760 && !clip.loop && pattern.notes.size() == 5 && pattern.controls.size() == 3,
+        "MIDI consolidation lost repeats, expression, clip extent or the existing alias pattern");
+    bool retainedRepeat = false;
+    bool retainedLaterTrim = false;
+    for (const auto& [id, note] : pattern.notes) {
+        (void)id;
+        retainedRepeat |= note.position.value == 1081 && note.length.value == 480;
+        retainedLaterTrim |= note.position.value == 3840 && note.length.value == 600;
+    }
+    require(retainedRepeat && retainedLaterTrim, "Joined MIDI no longer matches the audible source windows");
+    require(editor.execute({ "undo", "consolidation", 1, Undo {} }).accepted && *editor.snapshot().project == source,
+        "MIDI consolidation could not undo as one transaction");
+}
+
 void testMidiLoopAndAlias()
 {
     const auto original = fixture();
@@ -286,6 +319,6 @@ void run()
 }
 int main()
 {
-    try { run(); testMidiCapture(); testMidiLoopAndAlias(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
+    try { run(); testMidiCapture(); testMidiLoopAndAlias(); testMidiConsolidation(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

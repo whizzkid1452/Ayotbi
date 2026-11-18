@@ -125,6 +125,84 @@ std::vector<MidiControl> sliceMidiControls(const Pattern& pattern, Ticks start, 
     return result;
 }
 
+MidiEditResult planMidiCapture(const Project& project, Apply recording, const MidiCaptureOptions& options)
+{
+    if (options.inputGrid.value == 0 && !options.overdubClip) return recording;
+    if (options.inputGrid.value < 0)
+        return failure({}, "invalid_input_grid", "MIDI input quantization grid must be nonnegative");
+
+    const MidiClip* target = nullptr;
+    Pattern overdub;
+    if (options.overdubClip) {
+        const auto found = project.midiClips.find(*options.overdubClip);
+        if (found == project.midiClips.end() || found->second.length.value > std::numeric_limits<std::int64_t>::max() - found->second.position.value)
+            return failure(*options.overdubClip, "invalid_overdub_target", "Choose an existing MIDI clip with a valid edit range");
+
+        target = &found->second;
+        overdub = project.patterns.at(target->patternId);
+    }
+
+    std::map<Id, Pattern*> capturedPatterns;
+    for (auto& command : recording.commands)
+        if (auto* pattern = std::get_if<Put<Pattern>>(&command))
+            capturedPatterns.emplace(pattern->id, &pattern->value);
+
+    for (auto& command : recording.commands) {
+        const auto* put = std::get_if<Put<MidiClip>>(&command);
+        if (!put) continue;
+
+        const auto& clip = put->value;
+        const auto source = capturedPatterns.find(clip.patternId);
+        if (source == capturedPatterns.end() || clip.sourceOffset.value != 0 || clip.length != source->second->length
+            || clip.position.value < 0 || clip.length.value <= 0
+            || clip.length.value > std::numeric_limits<std::int64_t>::max() - clip.position.value)
+            return failure(put->id, "invalid_capture_range", "Recorded MIDI must have a valid clip and pattern range");
+        if (target && clip.trackId != target->trackId)
+            return failure(put->id, "wrong_overdub_track", "Recorded MIDI must use the overdub clip's track");
+
+        const auto clipEnd = clip.position.value + clip.length.value;
+        for (auto& [id, note] : source->second->notes) {
+            if (!validMidiNote(note, clip.length))
+                return failure(put->id, "invalid_capture_note", "Recorded MIDI note exceeds its clip range");
+
+            if (options.inputGrid.value > 0) {
+                const auto absolute = project::snapTicks({ clip.position.value + note.position.value }, options.inputGrid).value;
+                note.position.value = std::clamp(absolute, clip.position.value, clipEnd - note.length.value) - clip.position.value;
+            }
+            if (!target) continue;
+
+            const auto begin = clip.position.value + note.position.value;
+            const auto first = std::max(begin, target->position.value);
+            const auto last = std::min(begin + note.length.value, target->position.value + target->length.value);
+            if (first >= last) continue;
+
+            auto edited = note;
+            edited.position.value = target->sourceOffset.value + (first - target->position.value);
+            edited.length.value = last - first;
+            if (!overdub.notes.emplace(id, edited).second)
+                return failure(put->id, "duplicate_capture_note", "Recorded MIDI note ID already exists in the overdub pattern");
+        }
+        if (!target) continue;
+
+        for (const auto& [id, event] : source->second->controls) {
+            if (!validMidiControl(event, clip.length))
+                return failure(put->id, "invalid_capture_control", "Recorded MIDI controller event exceeds its clip range");
+
+            const auto offset = clip.position.value + event.position.value - target->position.value;
+            if (offset < 0 || offset >= target->length.value) continue;
+
+            auto edited = event;
+            edited.position.value = target->sourceOffset.value + offset;
+            if (!overdub.controls.emplace(id, edited).second)
+                return failure(put->id, "duplicate_capture_control", "Recorded MIDI controller ID already exists in the overdub pattern");
+        }
+    }
+    if (!target) return recording;
+    if (overdub == project.patterns.at(target->patternId)) return Apply {};
+
+    return Apply { { Put<Pattern> { target->patternId, std::move(overdub), PutMode::replace } } };
+}
+
 MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
 {
     return std::visit([&](const auto& operation) -> MidiEditResult {

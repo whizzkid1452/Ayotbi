@@ -180,6 +180,9 @@ public:
         addAndMakeVisible(grid_);
         addAndMakeVisible(musicalKey_);
         addAndMakeVisible(fold_);
+        addAndMakeVisible(stepInput_);
+        stepInput_.setTooltip(juce::String::fromUTF8("정지 상태에서 왼쪽 음이름을 클릭해 현재 위치에 노트를 넣고 다음 격자로 이동합니다."));
+        stepInput_.onClick = [this] { roll_.setStepInput(stepInput_.getToggleState()); };
         musicalKey_.setTooltip(juce::String::fromUTF8("프로젝트에 저장할 기준음과 음계를 고릅니다."));
         fold_.setTooltip(juce::String::fromUTF8("음계와 클립에서 사용 중인 음높이만 표시합니다."));
         musicalKey_.onClick = [this] { showMusicalKey(); };
@@ -248,7 +251,7 @@ public:
             { &exportMidi0_, 90 }, { &exportMidi1_, 90 } });
         area.removeFromTop(6);
         auto scale = area.removeFromTop(workspaceColours::controlHeight);
-        row(scale, { { &musicalKey_, 185 }, { &fold_, 75 } });
+        row(scale, { { &musicalKey_, 185 }, { &fold_, 75 }, { &stepInput_, 114 } });
         shared_.setBounds(scale);
         area.removeFromTop(6);
 
@@ -451,6 +454,7 @@ private:
         exportMidi1_.setEnabled(exportMidi0_.isEnabled());
         controls_.refresh(source, roll_.clipId(), available);
         const bool hasClip = source.project->midiClips.contains(roll_.clipId());
+        stepInput_.setEnabled(available && hasClip && !controller_.playing() && !controller_.automationRecording());
         track_.setEnabled(available);
         newClip_.setEnabled(available && !isComparing(*source.project));
         for (auto* button : { &add_, &all_ }) button->setEnabled(available && hasClip);
@@ -472,7 +476,7 @@ private:
     juce::ComboBox target_, clips_;
     GridSelector grid_ { controller_ };
     juce::TextButton musicalKey_ { juce::String::fromUTF8("프로젝트 조성…") };
-    juce::ToggleButton fold_ { "Fold" };
+    juce::ToggleButton fold_ { "Fold" }, stepInput_ { juce::String::fromUTF8("스텝 입력") };
     juce::TextEditor fields_[4]; juce::Label labels_[4], shared_, status_;
     juce::TextButton track_ { juce::String::fromUTF8("트랙 추가") }, newClip_ { juce::String::fromUTF8("현재 위치에 4마디") },
         all_ { juce::String::fromUTF8("전체 선택") }, quantize_ { juce::String::fromUTF8("퀀타이즈…") }, erase_ { juce::String::fromUTF8("선택 삭제") },

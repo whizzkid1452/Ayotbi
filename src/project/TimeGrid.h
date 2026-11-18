@@ -6,7 +6,11 @@
 
 namespace ayotbi::project {
 
-enum class GridDivision { off = 1, bar, quarter, eighth, sixteenth, thirtySecond };
+// Existing values are persisted in workspace preferences.
+enum class GridDivision {
+    off = 1, bar, quarter, eighth, sixteenth, thirtySecond,
+    quarterTriplet, eighthTriplet, sixteenthTriplet, thirtySecondTriplet, adaptive
+};
 
 inline constexpr double minEditableBpm = 20.0;
 inline constexpr double maxEditableBpm = 300.0;
@@ -24,7 +28,9 @@ struct BarPosition {
 enum class TimeMapKind { tempo, meter };
 
 [[nodiscard]] std::optional<BarPosition> barAt(const Project&, Ticks);
-[[nodiscard]] Ticks snapTimelineTicks(const Project&, Ticks, GridDivision);
+[[nodiscard]] GridDivision adaptiveGridDivision(const Project&, double pixelsPerQuarter);
+[[nodiscard]] GridDivision timelineGridDivision(const Project&, const BarPosition&, GridDivision, double pixelsPerSecond);
+[[nodiscard]] Ticks snapTimelineTicks(const Project&, Ticks, GridDivision, double pixelsPerSecond = 0);
 [[nodiscard]] std::variant<Apply, ValidationIssues> planMeterEdit(
     const Project&, int numerator, int denominator, Ticks position = {}, Id newId = {});
 [[nodiscard]] std::variant<Apply, ValidationIssues> planRemoveTimePoint(const Project&, TimeMapKind, Ticks);

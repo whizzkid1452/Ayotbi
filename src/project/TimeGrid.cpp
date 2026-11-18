@@ -100,17 +100,56 @@ std::optional<BarPosition> barAt(const Project& project, Ticks position)
     return {};
 }
 
-Ticks snapTimelineTicks(const Project& project, Ticks position, GridDivision division)
+GridDivision adaptiveGridDivision(const Project& project, double pixelsPerQuarter)
 {
-    if (division != GridDivision::bar)
-        return snapTicks(position, gridStep(project, division).value_or(Ticks {}));
+    constexpr double minimumGridPixels = 16.0;
+    constexpr std::array choices { GridDivision::thirtySecond, GridDivision::sixteenth,
+        GridDivision::eighth, GridDivision::quarter };
+    if (!std::isfinite(pixelsPerQuarter) || pixelsPerQuarter <= 0) return GridDivision::bar;
+
+    for (const auto division : choices) {
+        const auto step = gridStep(project, division);
+        if (step && pixelsPerQuarter * static_cast<double>(step->value) / project.ticksPerQuarter >= minimumGridPixels)
+            return division;
+    }
+    return GridDivision::bar;
+}
+
+GridDivision timelineGridDivision(const Project& project, const BarPosition& bar, GridDivision division,
+    double pixelsPerSecond)
+{
+    if (division != GridDivision::adaptive) return division;
+    if (project.tempoMap.empty() || bar.start.value > std::numeric_limits<std::int64_t>::max() - bar.length.value)
+        return GridDivision::bar;
+
+    const Ticks end { bar.start.value + bar.length.value };
+    auto next = std::ranges::upper_bound(project.tempoMap, bar.start, {}, &TempoPoint::position);
+    auto fastest = next == project.tempoMap.begin() ? next->bpm : std::prev(next)->bpm;
+    for (; next != project.tempoMap.end() && next->position < end; ++next)
+        fastest = std::max(fastest, next->bpm);
+
+    // Keep every displayed subdivision legible even when BPM changes inside the bar.
+    return adaptiveGridDivision(project, pixelsPerSecond * 60.0 / fastest);
+}
+
+Ticks snapTimelineTicks(const Project& project, Ticks position, GridDivision division, double pixelsPerSecond)
+{
+    if (division == GridDivision::off) return position;
 
     const auto bar = barAt(project, position);
     if (!bar) return position;
 
-    const auto offset = snapTicks({ position.value - bar->start.value }, bar->length);
-    if (offset.value > std::numeric_limits<std::int64_t>::max() - bar->start.value) return bar->start;
-    return { bar->start.value + offset.value };
+    const auto resolved = timelineGridDivision(project, *bar, division, pixelsPerSecond);
+    const auto step = resolved == GridDivision::bar ? bar->length : gridStep(project, resolved).value_or(Ticks {});
+    if (step.value <= 0) return position;
+
+    const auto offset = position.value - bar->start.value;
+    auto nearest = snapTicks({ offset }, step).value;
+    // The next bar line is a snap point even when the subdivision does not divide this bar evenly.
+    if (nearest >= bar->length.value || bar->length.value - offset <= std::abs(nearest - offset))
+        nearest = bar->length.value;
+    if (nearest > std::numeric_limits<std::int64_t>::max() - bar->start.value) return position;
+    return { bar->start.value + nearest };
 }
 
 std::variant<Apply, ValidationIssues> planMeterEdit(
@@ -140,20 +179,26 @@ std::optional<Ticks> gridStep(const Project& project, GridDivision division)
     const auto resolution = static_cast<std::int64_t>(project.ticksPerQuarter);
     if (resolution <= 0) return {};
 
-    int divisor = 1;
+    int multiplier = 1, divisor = 1;
     switch (division) {
         case GridDivision::off: return Ticks {};
         case GridDivision::bar:
+        case GridDivision::adaptive:
             return project.timeSignatures.empty() ? std::nullopt : barLength(project, project.timeSignatures.front());
         case GridDivision::quarter: break;
         case GridDivision::eighth: divisor = 2; break;
         case GridDivision::sixteenth: divisor = 4; break;
         case GridDivision::thirtySecond: divisor = 8; break;
+        case GridDivision::quarterTriplet: multiplier = 2; divisor = 3; break;
+        case GridDivision::eighthTriplet: divisor = 3; break;
+        case GridDivision::sixteenthTriplet: divisor = 6; break;
+        case GridDivision::thirtySecondTriplet: divisor = 12; break;
         default: return {};
     }
 
-    if (resolution % divisor != 0) return {};
-    return Ticks { resolution / divisor };
+    const auto numerator = resolution * multiplier;
+    if (numerator % divisor != 0) return {};
+    return Ticks { numerator / divisor };
 }
 
 Ticks snapTicks(Ticks value, Ticks step)

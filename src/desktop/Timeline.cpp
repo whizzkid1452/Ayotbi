@@ -349,12 +349,12 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
             duration = std::max(duration, std::min(86400.0, project::secondsAtTicks(project, point.position)) + 4);
         }
 
-    setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * pixelsPerSecond_)),
+    setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * zoom())),
         std::max(minimumHeight, rowTop(project.trackOrder.size())));
     automationCurve_.setVisible(automationTrack_.has_value());
     if (automationTrack_) {
         automationCurve_.setLane(automationLane_);
-        automationCurve_.setTimelineScale(pixelsPerSecond_);
+        automationCurve_.setTimelineScale(zoom());
         automationCurve_.setBounds(headerWidth, rowTop(*automationTrack_) + rowHeight(*automationTrack_), getWidth() - headerWidth, automationHeight);
     }
     repaint();
@@ -398,7 +398,7 @@ void Timeline::resizeTrack(const project::Id& id, int height)
 
 void Timeline::zoomBy(double factor)
 {
-    setZoom(pixelsPerSecond_ * factor);
+    setZoom(zoom() * factor);
     refresh(lastMinimumWidth_, lastMinimumHeight_);
     if (onZoomChanged) onZoomChanged();
 }
@@ -531,7 +531,7 @@ void Timeline::showRenameTrack(const project::Id& id, const project::ProjectSnap
     }
 }
 
-void Timeline::setZoom(double pixelsPerSecond) { pixelsPerSecond_ = juce::jlimit(24.0, 240.0, pixelsPerSecond); }
+void Timeline::setZoom(double pixelsPerSecond) { controller_.setTimelineZoom(pixelsPerSecond); }
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::Id& trackId,
     double startSeconds, double lengthSeconds) const
@@ -540,9 +540,9 @@ juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const
     if (track == project.trackOrder.end()) return {};
 
     const auto row = static_cast<int>(std::distance(project.trackOrder.begin(), track));
-    return { headerWidth + static_cast<int>(startSeconds * pixelsPerSecond_),
+    return { headerWidth + static_cast<int>(startSeconds * zoom()),
         rowTop(static_cast<std::size_t>(row)) + 4,
-        std::max(2, static_cast<int>(lengthSeconds * pixelsPerSecond_)), rowHeight(static_cast<std::size_t>(row)) - 8 };
+        std::max(2, static_cast<int>(lengthSeconds * zoom())), rowHeight(static_cast<std::size_t>(row)) - 8 };
 }
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::AudioClip& clip) const
@@ -710,7 +710,7 @@ void Timeline::pasteCopied()
 
     const auto source = controller_.snapshot();
     const auto position = project::ticksAtSeconds(*source.project, controller_.positionSeconds());
-    if (position) paste(*clipboard_, project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()), source);
+    if (position) paste(*clipboard_, controller_.snapArrangementPosition(*source.project, *position), source);
 }
 
 void Timeline::duplicateSelected()
@@ -769,8 +769,8 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     }
     if (!loop || loop->begin == loop->end) return;
 
-    const auto left = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->begin) * pixelsPerSecond_);
-    const auto right = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->end) * pixelsPerSecond_);
+    const auto left = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->begin) * zoom());
+    const auto right = headerWidth + static_cast<int>(project::secondsAtTicks(project, loop->end) * zoom());
     if (right <= left) return;
 
     const bool punch = controller_.punchRange().has_value();
@@ -786,9 +786,9 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
 
 std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& project, float x, project::GridDivision division) const
 {
-    const auto seconds = juce::jlimit(0.0, 86400.0, (static_cast<double>(x) - headerWidth) / pixelsPerSecond_);
+    const auto seconds = juce::jlimit(0.0, 86400.0, (static_cast<double>(x) - headerWidth) / zoom());
     if (const auto ticks = project::ticksAtSeconds(project, seconds))
-        return project::snapTimelineTicks(project, *ticks, division);
+        return project::snapTimelineTicks(project, *ticks, division, zoom());
     return {};
 }
 
@@ -805,7 +805,7 @@ void Timeline::refreshTimeLabels(const project::Project& project)
 
     timeLabels_.clear();
     for (const auto& [position, label] : labels) {
-        const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, position) * pixelsPerSecond_);
+        const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, position) * zoom());
         if (!timeLabels_.empty()) {
             auto& previous = timeLabels_.back().bounds;
             previous.setWidth(std::clamp(x - previous.getX() - 3, 0, previous.getWidth()));
@@ -823,9 +823,9 @@ void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project)
     if (!from || !to) return;
 
     const auto xAt = [&](project::Ticks tick) {
-        return headerWidth + static_cast<int>(project::secondsAtTicks(project, tick) * pixelsPerSecond_);
+        return headerWidth + static_cast<int>(project::secondsAtTicks(project, tick) * zoom());
     };
-    const auto subdivision = controller_.gridDivision() == project::GridDivision::bar ? project::Ticks {} : controller_.snapStep();
+    const auto gridChoice = controller_.gridDivision();
     for (auto bar = project::barAt(project, *from); bar && bar->start <= *to;) {
         if (bar->start.value > std::numeric_limits<std::int64_t>::max() - bar->length.value) break;
         const auto startX = xAt(bar->start);
@@ -837,6 +837,9 @@ void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project)
         g.drawText(juce::String(static_cast<juce::int64>(bar->index + 1)), startX + 6, 0,
             std::max(0, endX - startX - 8), timeLabelTop, juce::Justification::centredLeft);
 
+        const auto division = project::timelineGridDivision(project, *bar, gridChoice, zoom());
+        const auto subdivision = division == project::GridDivision::bar
+            ? bar->length : project::gridStep(project, division).value_or(project::Ticks {});
         if (subdivision.value > 0 && subdivision < bar->length) {
             g.setColour(grid.withMultipliedAlpha(0.55f));
             auto lastX = startX;
@@ -880,7 +883,7 @@ void Timeline::paint(juce::Graphics& g)
         const auto seconds = project::secondsAtTicks(project, marker.position);
         if (seconds > 86400.0) continue;
 
-        const int x = headerWidth + static_cast<int>(seconds * pixelsPerSecond_);
+        const int x = headerWidth + static_cast<int>(seconds * zoom());
         if (x < visible.getX() - 140 || x > visible.getRight()) continue;
 
         g.setColour(workspaceColours::markerColour);
@@ -918,8 +921,8 @@ void Timeline::paint(juce::Graphics& g)
                 if (begin >= finish) continue;
                 const auto left = project::secondsAtTicks(project, { clip.position.value + begin - clip.sourceOffset.value });
                 const auto right = project::secondsAtTicks(project, { clip.position.value + finish - clip.sourceOffset.value });
-                g.fillRect(headerWidth + static_cast<int>(left * pixelsPerSecond_), bounds.getBottom() - 6 - note.pitch * std::max(4, bounds.getHeight() - 30) / 127,
-                    std::max(2, static_cast<int>((right - left) * pixelsPerSecond_)), 3);
+                g.fillRect(headerWidth + static_cast<int>(left * zoom()), bounds.getBottom() - 6 - note.pitch * std::max(4, bounds.getHeight() - 30) / 127,
+                    std::max(2, static_cast<int>((right - left) * zoom())), 3);
             }
         };
         for (const auto& [id, clip] : project.midiClips) paintMidi(id, clip, false);
@@ -946,8 +949,8 @@ void Timeline::paint(juce::Graphics& g)
                 const double to = offset + length * (drawn.getRight() - wave.getX()) / wave.getWidth();
                 thumbnail(clip.assetHash).drawChannels(g, drawn, from, to, 1.0f);
             }
-            const float fadeIn = static_cast<float>(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * pixelsPerSecond_);
-            const float fadeOut = static_cast<float>(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * pixelsPerSecond_);
+            const float fadeIn = static_cast<float>(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * zoom());
+            const float fadeOut = static_cast<float>(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * zoom());
             g.setColour(colour.withAlpha(0.75f));
             const auto waveTop = static_cast<float>(bounds.getY() + 21);
             if (fadeIn > 0) g.drawLine(static_cast<float>(bounds.getX()), static_cast<float>(bounds.getBottom()),
@@ -1005,7 +1008,7 @@ void Timeline::paint(juce::Graphics& g)
         const auto row = std::find(project.trackOrder.begin(), project.trackOrder.end(), trackId);
         if (row == project.trackOrder.end()) continue;
         const auto index = static_cast<std::size_t>(std::distance(project.trackOrder.begin(), row));
-        const auto x = static_cast<float>(headerWidth) + static_cast<float>(project::secondsAtTicks(project, position) * pixelsPerSecond_);
+        const auto x = static_cast<float>(headerWidth) + static_cast<float>(project::secondsAtTicks(project, position) * zoom());
         const auto y = static_cast<float>(rowTop(index) + rowHeight(index) / 2);
         juce::Path marker;
         marker.addTriangle(x - 5.0f, y - 5.0f, x - 5.0f, y + 5.0f, x + 3.0f, y);
@@ -1019,12 +1022,12 @@ void Timeline::paint(juce::Graphics& g)
             g.fillRect(headerWidth, rowTop(*row), getWidth() - headerWidth, rowHeight(*row));
         }
         if (const auto ticks = tickAtRuler(project, static_cast<float>(dropPoint_->x), controller_.gridDivision())) {
-            const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, *ticks) * pixelsPerSecond_);
+            const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, *ticks) * zoom());
             g.setColour(accent);
             g.fillRect(x - 1, rulerHeight, 2, getHeight() - rulerHeight);
         }
     }
-    const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * pixelsPerSecond_);
+    const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * zoom());
     g.setColour(accent); g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
     g.fillEllipse(static_cast<float>(playhead - 4), 8, 8, 8);
 }
@@ -1069,7 +1072,7 @@ void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::Projec
     if (!bar) return;
 
     const auto tempoPosition = hit == timeLabels_.end()
-        ? project::snapTimelineTicks(model, *cursor, controller_.gridDivision()) : *cursor;
+        ? controller_.snapArrangementPosition(model, *cursor) : *cursor;
     const auto tempo = std::ranges::find(model.tempoMap, tempoPosition, &project::TempoPoint::position);
     const auto meter = std::ranges::find(model.timeSignatures, meterPosition, &project::TimeSignature::position);
     const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
@@ -1210,7 +1213,7 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
     const auto target = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
     if (!target) return;
 
-    auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTimelineTicks(project, *target, gesture.gridDivision).value - anchor.value;
+    auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTimelineTicks(project, *target, gesture.gridDivision, zoom()).value - anchor.value;
     const auto row = trackRowAt(event.y, project.trackOrder.size());
     auto vertical = row ? static_cast<std::ptrdiff_t>(*row) - anchorRow : 0;
     for (const auto& id : gesture.moving) {
@@ -1248,7 +1251,7 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     if (!gesture_) return;
     auto& gesture = *gesture_;
     const auto& project = *gesture.source.project;
-    const double delta = juce::jlimit(-86400.0, 86400.0, (event.position.x - gesture.originX) / pixelsPerSecond_);
+    const double delta = juce::jlimit(-86400.0, 86400.0, (event.position.x - gesture.originX) / zoom());
     if (gesture.mode == DragMode::move) {
         previewMove(gesture, event, delta);
         repaint();
@@ -1263,7 +1266,7 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
         if (!position) return;
 
-        const auto adjusted = delta == 0.0 ? edge : project::snapTimelineTicks(project, *position, gesture.gridDivision);
+        const auto adjusted = delta == 0.0 ? edge : project::snapTimelineTicks(project, *position, gesture.gridDivision, zoom());
         if (trimLeft) {
             const auto earliest = -std::min(midi->position.value, midi->sourceOffset.value);
             const auto distance = std::clamp(adjusted.value - edge.value, earliest, midi->length.value - 1);
@@ -1289,7 +1292,7 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         if (gesture.gridDivision == project::GridDivision::off || delta == 0.0) return delta;
         const auto ticks = project::ticksAtSeconds(project, std::max(0.0, edge + delta));
         if (!ticks) return delta;
-        return project::secondsAtTicks(project, project::snapTimelineTicks(project, *ticks, gesture.gridDivision)) - edge;
+        return project::secondsAtTicks(project, project::snapTimelineTicks(project, *ticks, gesture.gridDivision, zoom())) - edge;
     };
 
     if (gesture.mode == DragMode::fadeIn || gesture.mode == DragMode::fadeOut) {
@@ -1335,7 +1338,7 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
         const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight };
         if (event.mods.isLeftButtonDown() && event.mouseWasClicked()
             && ruler.contains(event.getMouseDownPosition()) && ruler.contains(event.getPosition())) {
-            controller_.seek((event.x - headerWidth) / pixelsPerSecond_);
+            controller_.seek((event.x - headerWidth) / zoom());
             repaint();
         }
         return;

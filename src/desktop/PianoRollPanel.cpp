@@ -289,7 +289,7 @@ private:
         const auto source = controller_.snapshot(); const auto position = project::ticksAtSeconds(*source.project, controller_.positionSeconds());
         if (!position) return;
         const auto id = juce::Uuid().toString().toStdString();
-        if (controller_.editMidi(project::CreateMidiClip { id, juce::Uuid().toString().toStdString(), trackIds_[static_cast<std::size_t>(index)], project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()),
+        if (controller_.editMidi(project::CreateMidiClip { id, juce::Uuid().toString().toStdString(), trackIds_[static_cast<std::size_t>(index)], controller_.snapArrangementPosition(*source.project, *position),
             { static_cast<std::int64_t>(source.project->ticksPerQuarter) * 16 } }, source)) { roll_.setClip(id); refreshLists(false); }
     }
     void refreshInspector()
@@ -352,7 +352,7 @@ private:
         for (auto* button : { &add_, &all_ }) button->setEnabled(available && hasClip);
         const bool hasSelection = !roll_.selectedNotes().empty();
         erase_.setEnabled(available && hasSelection);
-        quantize_.setEnabled(available && hasSelection && controller_.snapStep().value > 0);
+        quantize_.setEnabled(available && hasSelection && roll_.snapStep(*source.project).value > 0);
         apply_.setEnabled(available && shown_.has_value());
         undo_.setEnabled(!controller_.inputActive() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && controller_.canRedo());
         roll_.setEnabled(!controller_.inputActive());

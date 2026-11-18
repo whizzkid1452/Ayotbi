@@ -215,8 +215,10 @@ public:
     bool editMeter(int numerator, int denominator, const project::ProjectSnapshot& expected, project::Ticks position = {});
     bool removeTimePoint(project::TimeMapKind, project::Ticks position, const project::ProjectSnapshot& expected);
     [[nodiscard]] project::GridDivision gridDivision() const;
-    [[nodiscard]] project::Ticks snapStep() const;
     void setGridDivision(project::GridDivision);
+    [[nodiscard]] double timelineZoom() const { return timelineZoom_; }
+    void setTimelineZoom(double pixelsPerSecond);
+    [[nodiscard]] project::Ticks snapArrangementPosition(const project::Project&, project::Ticks) const;
     bool applyClipCommands(project::ClipEditPlan, const project::ProjectSnapshot& expected);
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
@@ -358,6 +360,7 @@ private:
     bool busy_ = false;
     bool pristine_ = true;
     project::GridDivision gridDivision_ = project::GridDivision::sixteenth;
+    double timelineZoom_ = 90.0;
     bool devicesReady_ = false;
     std::optional<project::Id> playbackRequest_;
     storage::RecoveryListing recoveries_;

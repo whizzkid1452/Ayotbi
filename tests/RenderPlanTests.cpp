@@ -75,6 +75,21 @@ void run()
     const auto followingBar = barAt(*irregular.project, { 7200 });
     require(followingBar && followingBar->index == 2 && followingBar->start == Ticks { 7200 }
         && followingBar->length == Ticks { 3360 }, "7/8 bar numbering collapsed");
+    const auto& oddMeter = *irregular.project;
+    require(gridStep(oddMeter, GridDivision::quarterTriplet) == Ticks { 640 }
+        && gridStep(oddMeter, GridDivision::eighthTriplet) == Ticks { 320 }
+        && gridStep(oddMeter, GridDivision::sixteenthTriplet) == Ticks { 160 }
+        && gridStep(oddMeter, GridDivision::thirtySecondTriplet) == Ticks { 80 }, "Triplet duration differs");
+    require(snapTimelineTicks(oddMeter, { 7310 }, GridDivision::eighthTriplet) == Ticks { 7200 }
+        && snapTimelineTicks(oddMeter, { 10485 }, GridDivision::quarterTriplet) == Ticks { 10560 },
+        "Triplets did not restart at the irregular bar or snap to its next boundary");
+    require(snapTimelineTicks(oddMeter, { 7450 }, GridDivision::adaptive, 30) == Ticks { 7200 }
+        && snapTimelineTicks(oddMeter, { 7450 }, GridDivision::adaptive, 240) == Ticks { 7440 },
+        "Adaptive snapping did not follow zoom in the same bar");
+    const auto slowFastBar = barAt(oddMeter, { 3840 });
+    require(slowFastBar && timelineGridDivision(oddMeter, *slowFastBar, GridDivision::adaptive, 64) == GridDivision::eighth,
+        "Adaptive division must stay legible on the fast side of a mid-bar tempo point");
+
     require(std::holds_alternative<ValidationIssues>(planMeterEdit(*irregular.project, 5, 4)),
         "Changing the first meter orphaned an existing bar boundary");
     require(std::holds_alternative<Apply>(planMeterEdit(original, 5, 4))

@@ -274,6 +274,10 @@ private:
     {
         auto source = *controller_.snapshot().project;
         source.schemaVersion = 2;
+        source.timeSignatures.front().numerator = 5;
+        source.timeSignatures.push_back({ "smf-meter", { 4800 }, 7, 8 });
+        source.tempoMap.push_back({ "smf-tempo", { 4800 }, 90.0 });
+
         for (int i = 0; i < 2; ++i) {
             const auto id = "smf-track-" + std::to_string(i);
             source.tracks.emplace(id, project::Track { "SMF " + std::to_string(i + 1), project::TrackKind::midi });
@@ -302,7 +306,9 @@ private:
             destination.ticksPerQuarter = 480;
             destination.tempoMap.front().bpm = 90;
             auto loaded = std::get<MidiFileImport>(readMidiFile(file, destination, { 480 }));
-            require(loaded.trackCount == 2 && loaded.skipped == 2, "SMF import lost channels or did not report tempo/meter");
+            require(loaded.trackCount == 2 && loaded.skipped == 4 && loaded.timeEvents == 4,
+                "SMF import lost channels or did not report tempo/meter");
+            auto withTimeMap = loaded;
             project::Editor editor(destination, "exchange");
             require(editor.execute({ "import", "exchange", 0, std::move(loaded.edit) }).accepted, "SMF import was invalid");
             const auto result = editor.snapshot().project;
@@ -323,7 +329,33 @@ private:
             }
             require(editor.execute({ "undo", "exchange", 1, project::Undo {} }).accepted && *editor.snapshot().project == destination,
                 "SMF import did not undo in one step");
+
+            auto replacement = std::move(withTimeMap).takeEdit(true);
+            require(std::holds_alternative<project::Apply>(replacement)
+                && editor.execute({ "import-map", "exchange", 2, std::get<project::Apply>(std::move(replacement)) }).accepted,
+                "SMF time map did not import with the tracks");
+            const auto replaced = editor.snapshot().project;
+            require(replaced->tempoMap.size() == 2 && replaced->timeSignatures.size() == 2
+                && std::abs(replaced->tempoMap.front().bpm - 120.0) < 0.001 && replaced->timeSignatures.front().numerator == 5
+                && replaced->tempoMap.back().position == project::Ticks { 2400 }
+                && std::abs(replaced->tempoMap.back().bpm - 90.0) < 0.001
+                && replaced->timeSignatures.back().position == project::Ticks { 2400 }
+                && replaced->timeSignatures.back().numerator == 7 && replaced->timeSignatures.back().denominator == 8,
+                "SMF time map lost PPQ scaling, BPM or the meter change");
+            require(std::ranges::all_of(replaced->midiClips, [](const auto& entry) { return entry.second.position.value == 0; }),
+                "SMF time map import did not align tracks to the song start");
+            require(editor.execute({ "undo-map", "exchange", 3, project::Undo {} }).accepted
+                && *editor.snapshot().project == destination, "SMF time map did not undo with the imported tracks");
         }
+        auto offBar = source;
+        offBar.timeSignatures.back().position.value++;
+        const auto offBarFile = folder_.getChildFile("off-bar.mid");
+        require(std::holds_alternative<std::size_t>(writeMidiFile(offBarFile, offBar, 1)), "Cannot write off-bar SMF fixture");
+        auto withInvalidTimeMap = std::get<MidiFileImport>(readMidiFile(offBarFile, source, {}));
+        const auto& invalidTimeMap = std::get<storage::StoreError>(withInvalidTimeMap.timeMap);
+        require(invalidTimeMap.code == "meter_off_bar" && withInvalidTimeMap.trackCount == 2,
+            "An off-bar meter should only block timing replacement");
+
         const auto malformed = folder_.getChildFile("malformed.mid");
         require(malformed.replaceWithText("Invalid MIDI file"), "Cannot create invalid SMF fixture");
         require(std::holds_alternative<storage::StoreError>(readMidiFile(malformed, source, {})), "Invalid SMF header accepted");

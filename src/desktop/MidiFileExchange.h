@@ -11,6 +11,10 @@ struct MidiFileImport {
     project::Apply edit;
     std::size_t trackCount = 0;
     std::size_t skipped = 0;
+    std::size_t timeEvents = 0;
+    std::variant<std::monostate, project::SetTimeMap, storage::StoreError> timeMap;
+
+    [[nodiscard]] storage::StoreResult<project::Apply> takeEdit(bool replaceTimeMap) &&;
 };
 
 [[nodiscard]] storage::StoreResult<MidiFileImport> readMidiFile(

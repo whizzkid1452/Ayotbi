@@ -1,6 +1,8 @@
 #include "BrowserPanel.h"
 #include "WorkspaceColours.h"
 
+#include <algorithm>
+
 namespace ayotbi::desktop {
 namespace {
 
@@ -10,6 +12,24 @@ juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
 constexpr int fixedPlaces = 2;
 constexpr int recentLimit = 30;
+
+template<typename Read, typename Apply>
+void showSampleDialog(juce::AlertWindow& dialog, std::initializer_list<const char*> fields, Read read, Apply apply)
+{
+    auto* window = &dialog;
+    const auto submit = tr("적용");
+    window->addButton(submit, 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton(tr("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    const auto validate = [window, submit, read] { window->getButton(submit)->setEnabled(read().has_value()); };
+    for (const auto* field : fields) window->getTextEditor(field)->onTextChange = validate;
+
+    validate();
+    window->enterModalState(true, juce::ModalCallbackFunction::create([read, apply](int choice) {
+        if (choice != 1) return;
+
+        if (auto value = read()) apply(std::move(*value));
+    }), true);
+}
 
 }
 
@@ -68,7 +88,7 @@ private:
 };
 
 BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& settings)
-    : controller_(controller), settings_(settings), placesModel_(std::make_unique<Places>(*this)), places_(tr("장소"), placesModel_.get())
+    : controller_(controller), settings_(settings), sampleLibrary_(readSampleLibrary(settings)), placesModel_(std::make_unique<Places>(*this)), places_(tr("장소"), placesModel_.get())
 {
     favourites_.addLines(settings_.getValue("favouriteSounds"));
     recent_.addLines(settings_.getValue("recentSounds"));
@@ -77,7 +97,7 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
     place_ = juce::jlimit(0, fixedPlaces + folders_.size() - 1, settings_.getIntValue("soundPlace", folders_.isEmpty() ? 0 : fixedPlaces));
 
     for (auto* component : std::initializer_list<juce::Component*> { &title_, &placesTitle_, &places_, &addFolder_, &import_,
-             &soundSearch_, &soundList_, &audition_, &favourite_, &autoPreview_, &soundEmpty_ })
+             &soundSearch_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &soundEmpty_ })
         addAndMakeVisible(component);
 
     for (auto* label : { &title_, &placesTitle_ }) {
@@ -115,12 +135,16 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
         refreshSounds();
     };
     favourite_.setTooltip(tr("선택한 파일을 즐겨찾기에 추가하거나 뺍니다."));
-    soundList_.setRowHeight(22);
+    soundList_.setRowHeight(38);
     soundList_.setColour(juce::ListBox::backgroundColourId, sidebar);
     soundList_.setTooltip(tr("더블클릭하면 재생 위치에 가져오고, 편곡으로 끌어 놓으면 놓은 위치에 가져옵니다."));
-    soundSearch_.setTitle(tr("소리 이름 검색"));
-    soundSearch_.setTextToShowWhenEmpty(tr("파일 이름 검색"), disabled);
+    soundSearch_.setTitle(tr("파일 이름 또는 태그 검색"));
+    soundSearch_.setTextToShowWhenEmpty(tr("파일 이름 또는 태그 검색"), disabled);
     soundSearch_.onTextChange = [this] { refreshSounds(); };
+    filter_.setTooltip(tr("태그, BPM 범위, 조성을 함께 적용해 현재 장소의 파일을 거릅니다."));
+    filter_.onClick = [this] { editSampleFilter(); };
+    editMetadata_.setTooltip(tr("선택한 파일의 태그, BPM, 조성을 기록합니다."));
+    editMetadata_.onClick = [this] { editSampleMetadata(); };
     import_.onClick = [this] { chooseAudio(); };
     import_.setTooltip(tr("오디오 파일을 골라 재생 위치에 가져옵니다."));
     soundFiles_.addChangeListener(this);
@@ -163,6 +187,11 @@ void BrowserPanel::resized()
     area.removeFromTop(12);
     soundSearch_.setBounds(area.removeFromTop(controlHeight + 2));
     area.removeFromTop(6);
+    auto metadata = area.removeFromTop(controlHeight);
+    filter_.setBounds(metadata.removeFromLeft(metadata.getWidth() / 2 - 3));
+    metadata.removeFromLeft(6);
+    editMetadata_.setBounds(metadata);
+    area.removeFromTop(6);
 
     import_.setBounds(area.removeFromBottom(controlHeight + 4));
     area.removeFromBottom(6);
@@ -183,6 +212,7 @@ void BrowserPanel::timerCallback()
     const bool soundSelected = soundList_.getSelectedRow() >= 0;
     audition_.setEnabled(soundSelected || controller_.previewing());
     favourite_.setEnabled(soundSelected);
+    editMetadata_.setEnabled(soundSelected);
     import_.setEnabled(!controller_.busy() && !controller_.inputActive() && !controller_.editingLocked());
 }
 
@@ -256,24 +286,98 @@ void BrowserPanel::chooseAudio()
         });
 }
 
+const SampleMetadata& BrowserPanel::metadata(const juce::File& file) const
+{
+    static const SampleMetadata empty;
+    const auto found = sampleLibrary_.find(file.getFullPathName());
+    return found == sampleLibrary_.end() ? empty : found->second;
+}
+
+void BrowserPanel::editSampleMetadata()
+{
+    const auto row = soundList_.getSelectedRow();
+    if (row < 0 || row >= getNumRows()) return;
+
+    const auto file = soundResults_[static_cast<std::size_t>(row)];
+    const auto& existing = metadata(file);
+    auto* dialog = new juce::AlertWindow(tr("샘플 태그·BPM·키"), file.getFileName(), juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("tags", existing.tags.joinIntoString(", "), tr("태그 (쉼표로 구분)"));
+    dialog->addTextEditor("bpm", existing.bpm ? juce::String(*existing.bpm) : juce::String(), tr("BPM (20~300)"));
+    dialog->getTextEditor("bpm")->setInputRestrictions(12, "0123456789.");
+    dialog->addComboBox("key", sampleKeyChoices(), tr("조성"));
+    dialog->getComboBoxComponent("key")->setSelectedItemIndex(sampleKeyIndex(existing.key), juce::dontSendNotification);
+    const auto read = [dialog]() -> std::optional<SampleMetadata> {
+        const auto text = dialog->getTextEditorContents("bpm").trim();
+        const auto bpm = sampleBpm(text);
+        if (text.isNotEmpty() && !bpm) return {};
+
+        const auto key = sampleKeyAt(dialog->getComboBoxComponent("key")->getSelectedItemIndex());
+        return SampleMetadata { sampleTags(dialog->getTextEditorContents("tags")), bpm, key };
+    };
+    showSampleDialog(*dialog, { "bpm" }, read, [safe = juce::Component::SafePointer(this), file](SampleMetadata sample) {
+        if (!safe) return;
+
+        const auto path = file.getFullPathName();
+        if (sample.empty()) safe->sampleLibrary_.erase(path);
+        else safe->sampleLibrary_.insert_or_assign(path, std::move(sample));
+        if (!writeSampleLibrary(safe->settings_, safe->sampleLibrary_))
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, tr("샘플 정보 저장"), tr("설정 파일에 저장하지 못했습니다."));
+        safe->refreshSounds();
+    });
+}
+
+void BrowserPanel::editSampleFilter()
+{
+    auto* dialog = new juce::AlertWindow(tr("샘플 필터"), tr("비운 조건은 적용하지 않습니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("tags", sampleFilter_.tags.joinIntoString(", "), tr("모두 포함할 태그 (쉼표로 구분)"));
+    dialog->addTextEditor("minimum", sampleFilter_.minimumBpm ? juce::String(*sampleFilter_.minimumBpm) : juce::String(), tr("최소 BPM"));
+    dialog->addTextEditor("maximum", sampleFilter_.maximumBpm ? juce::String(*sampleFilter_.maximumBpm) : juce::String(), tr("최대 BPM"));
+    for (const auto* field : { "minimum", "maximum" }) dialog->getTextEditor(field)->setInputRestrictions(12, "0123456789.");
+    dialog->addComboBox("key", sampleKeyChoices(), tr("조성"));
+    dialog->getComboBoxComponent("key")->setSelectedItemIndex(sampleKeyIndex(sampleFilter_.key), juce::dontSendNotification);
+    const auto read = [dialog]() -> std::optional<SampleFilter> {
+        const auto low = dialog->getTextEditorContents("minimum").trim();
+        const auto high = dialog->getTextEditorContents("maximum").trim();
+        const auto minimum = sampleBpm(low);
+        const auto maximum = sampleBpm(high);
+        if ((low.isNotEmpty() && !minimum) || (high.isNotEmpty() && !maximum)
+            || (minimum && maximum && *minimum > *maximum)) return {};
+
+        const auto key = sampleKeyAt(dialog->getComboBoxComponent("key")->getSelectedItemIndex());
+        return SampleFilter { sampleTags(dialog->getTextEditorContents("tags")), minimum, maximum, key };
+    };
+    showSampleDialog(*dialog, { "minimum", "maximum" }, read, [safe = juce::Component::SafePointer(this)](SampleFilter filter) {
+        if (!safe) return;
+
+        safe->sampleFilter_ = std::move(filter);
+        safe->filter_.setToggleState(safe->sampleFilter_.active(), juce::dontSendNotification);
+        safe->refreshSounds();
+    });
+}
+
 void BrowserPanel::refreshSounds()
 {
     const auto search = soundSearch_.getText().trim();
     std::vector<juce::File> matches;
+    const auto add = [&](const juce::File& file) {
+        const auto& sample = metadata(file);
+        const auto textMatches = file.getFileName().containsIgnoreCase(search)
+            || std::ranges::any_of(sample.tags, [&](const auto& tag) { return tag.containsIgnoreCase(search); });
+        if (textMatches && sampleFilter_.matches(sample)) matches.push_back(file);
+    };
     const auto source = sourceOf(place_);
     if (source != Source::folder) {
         for (const auto& path : source == Source::favourites ? favourites_ : recent_) {
             if (!juce::File::isAbsolutePath(path)) continue;
 
-            const auto file = juce::File(path);
-            if (file.getFileName().containsIgnoreCase(search)) matches.push_back(file);
+            add(juce::File(path));
         }
     } else {
         const auto count = soundFiles_.getNumFiles();
         for (int index = 0; index < count; ++index) {
             const auto file = soundFiles_.getFile(index);
-            if (file != juce::File {} && file.getFileName().containsIgnoreCase(search))
-                matches.push_back(file);
+            if (file != juce::File {}) add(file);
         }
     }
 
@@ -297,9 +401,10 @@ void BrowserPanel::refreshState()
 
     const auto source = sourceOf(place_);
     auto message = tr("표시할 오디오 파일이 없습니다.");
-    if (source == Source::favourites) message = tr("파일을 고르고 ‘즐겨찾기’를 누르면 여기에 모입니다.");
+    if (source == Source::folder && soundFiles_.isStillLoading()) message = tr("오디오 파일을 찾는 중…");
+    else if (sampleFilter_.active() || soundSearch_.getText().trim().isNotEmpty()) message = tr("검색 조건에 맞는 오디오 파일이 없습니다.");
+    else if (source == Source::favourites) message = tr("파일을 고르고 ‘즐겨찾기’를 누르면 여기에 모입니다.");
     else if (source == Source::recent) message = tr("가져온 오디오 파일이 여기에 쌓입니다.");
-    else if (soundFiles_.isStillLoading()) message = tr("오디오 파일을 찾는 중…");
     if (folders_.isEmpty() && source != Source::folder) message += tr("\n\n+를 눌러 소리 폴더를 추가하세요.");
     soundEmpty_.setText(message, juce::dontSendNotification);
 }
@@ -325,10 +430,23 @@ juce::String BrowserPanel::getNameForRow(int row)
 void BrowserPanel::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
 {
     if (selected) g.fillAll(selectionFill);
+    if (row < 0 || row >= getNumRows()) return;
 
+    const auto& sample = metadata(soundResults_[static_cast<std::size_t>(row)]);
+    juce::StringArray details;
+    if (sample.bpm) details.add(juce::String(*sample.bpm) + " BPM");
+    if (sample.key) details.add(sampleKeyLabel(*sample.key));
+    for (const auto& tag : sample.tags) details.add(tag);
+
+    const auto areaWidth = std::max(0, width - 12);
     g.setColour(workspaceColours::text);
     g.setFont(bodyFont());
-    g.drawFittedText(getNameForRow(row), 6, 0, std::max(0, width - 12), height, juce::Justification::centredLeft, 1);
+    g.drawFittedText(getNameForRow(row), 6, 0, areaWidth, details.isEmpty() ? height : 21, juce::Justification::centredLeft, 1);
+    if (!details.isEmpty()) {
+        g.setColour(secondary);
+        g.setFont(captionFont());
+        g.drawFittedText(details.joinIntoString(tr(" · ")), 6, 21, areaWidth, height - 21, juce::Justification::centredLeft, 1);
+    }
 }
 
 void BrowserPanel::selectedRowsChanged(int row)

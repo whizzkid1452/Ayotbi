@@ -2,6 +2,7 @@
 
 #include "desktop/Workspace.h"
 #include "desktop/QuickPick.h"
+#include "desktop/SampleMetadata.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -19,6 +20,7 @@ public:
         output_.createDirectory();
         Workspace::settingsFolder = "Ayotbi UI Snapshot";
         juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support/Ayotbi UI Snapshot").deleteRecursively();
+        seedSampleLibrary();
         workspace_ = std::make_unique<Workspace>(folder_, true);
         workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
         workspace_->setTopLeftPosition(40, 40);
@@ -34,6 +36,38 @@ public:
     }
 
 private:
+    void seedSampleLibrary()
+    {
+        const auto wavFolder = folder_.getChildFile("samples");
+        if (wavFolder.createDirectory().failed()) return;
+
+        const auto kick = wavFolder.getChildFile("Night Kick.wav");
+        const auto loop = wavFolder.getChildFile("Glass Loop.wav");
+        juce::WavAudioFormat wav;
+        juce::AudioBuffer<float> frames(1, 1024);
+        frames.clear();
+        for (const auto& file : { kick, loop }) {
+            auto stream = file.createOutputStream();
+            if (!stream) return;
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.release(), 48000, 1, 24, {}, 0));
+            if (!writer || !writer->writeFromAudioSampleBuffer(frames, 0, frames.getNumSamples())) return;
+        }
+
+        juce::PropertiesFile::Options options;
+        options.applicationName = "Ayotbi";
+        options.filenameSuffix = "settings";
+        options.folderName = Workspace::settingsFolder;
+        options.osxLibrarySubFolder = "Application Support";
+        juce::PropertiesFile preferences(options);
+        preferences.setValue("soundPlace", 1);
+        preferences.setValue("recentSounds", kick.getFullPathName() + "\n" + loop.getFullPathName());
+        const SampleLibrary metadata {
+            { kick.getFullPathName(), { { "Drum", "Kick" }, 124.0, project::MusicalKey { 0, project::Scale::major } } },
+            { loop.getFullPathName(), { { "Loop", "Texture" }, 98.0, project::MusicalKey { 9, project::Scale::naturalMinor } } }
+        };
+        if (!writeSampleLibrary(preferences, metadata)) juce::Logger::writeToLog("Cannot seed snapshot sample metadata");
+    }
+
     enum class Phase { demo, saved, initialised, committed, edited, capturing };
 
     struct Shot {

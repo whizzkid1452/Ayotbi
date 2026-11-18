@@ -148,13 +148,15 @@ private:
 
 class PianoRollPanel final : public juce::Component, private juce::Timer {
 public:
-    PianoRollPanel(DesktopController& controller, project::Id clip) : controller_(controller), roll_(controller)
+    PianoRollPanel(DesktopController& controller, project::Id clip, std::set<project::Id> comparison = {})
+        : controller_(controller), roll_(controller), comparison_(std::move(comparison))
     {
         setSize(1000, 520);
         getProperties().set("detailFlexible", true);
         getProperties().set("detailMinimumHeight", 260);
         addAndMakeVisible(controls_);
         roll_.setClip(std::move(clip));
+        roll_.setComparisonClips(comparison_);
         addAndMakeVisible(viewport_); viewport_.setViewedComponent(&roll_, false); viewport_.setScrollBarsShown(true, true);
         viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
         viewport_.onScroll = [this] { repaint(ruler_); };
@@ -261,6 +263,11 @@ private:
             });
     }
 
+    bool isComparing(const project::Project& project) const
+    {
+        return std::ranges::count_if(comparison_, [&](const auto& id) { return project.midiClips.contains(id); }) > 1;
+    }
+
     void refreshLists(bool lastTrack)
     {
         const auto source = controller_.snapshot();
@@ -274,7 +281,10 @@ private:
         }
         if (lastTrack || target_.getSelectedId() == 0) target_.setSelectedId(trackIds_.empty() ? 0 : (lastTrack ? static_cast<int>(trackIds_.size()) : 1), juce::dontSendNotification);
         clips_.clear(juce::dontSendNotification); clipIds_.clear();
+        const auto comparable = isComparing(*source.project);
         for (const auto& [id, clip] : source.project->midiClips) {
+            if (comparable && !comparison_.contains(id)) continue;
+
             clipIds_.push_back(id); clips_.addItem(juce::String(source.project->tracks.at(clip.trackId).name) + " @ "
                 + juce::String(static_cast<double>(clip.position.value) / source.project->ticksPerQuarter + 1, 2), static_cast<int>(clipIds_.size()));
             if (id == roll_.clipId()) clips_.setSelectedId(static_cast<int>(clipIds_.size()), juce::dontSendNotification);
@@ -299,8 +309,12 @@ private:
         const auto& pattern = source.project->patterns.at(clip->second.patternId);
         int references = 0;
         for (const auto& [id, item] : source.project->midiClips) { (void)id; if (item.patternId == clip->second.patternId) ++references; }
-        shared_.setText(juce::String(static_cast<int>(pattern.notes.size())) + juce::String::fromUTF8(" 노트 · 같은 패턴을 쓰는 ") + juce::String(references)
-            + juce::String::fromUTF8("개 클립에 함께 반영"), juce::dontSendNotification);
+        auto info = juce::String(static_cast<int>(pattern.notes.size())) + juce::String::fromUTF8(" 노트");
+        if (isComparing(*source.project))
+            info += juce::String::fromUTF8(" · 윤곽선은 비교 클립");
+        if (references > 1)
+            info += juce::String::fromUTF8(" · 같은 패턴 ") + juce::String(references) + juce::String::fromUTF8("개에 반영");
+        shared_.setText(info, juce::dontSendNotification);
         if (roll_.selectedNotes().size() != 1 || !pattern.notes.contains(*roll_.selectedNotes().begin())) { shown_.reset(); shownId_.clear(); return; }
         const auto& id = *roll_.selectedNotes().begin(); const auto& note = pattern.notes.at(id);
         if (!shown_ || *shown_ != note || shownId_ != id) {
@@ -346,9 +360,10 @@ private:
             });
         exportMidi0_.setEnabled(available && hasMidi);
         exportMidi1_.setEnabled(exportMidi0_.isEnabled());
-        controls_.refresh(controller_.snapshot(), roll_.clipId(), available);
-        const bool hasClip = controller_.snapshot().project->midiClips.contains(roll_.clipId());
-        for (auto* button : { &track_, &newClip_ }) button->setEnabled(available);
+        controls_.refresh(source, roll_.clipId(), available);
+        const bool hasClip = source.project->midiClips.contains(roll_.clipId());
+        track_.setEnabled(available);
+        newClip_.setEnabled(available && !isComparing(*source.project));
         for (auto* button : { &add_, &all_ }) button->setEnabled(available && hasClip);
         const bool hasSelection = !roll_.selectedNotes().empty();
         erase_.setEnabled(available && hasSelection);
@@ -361,6 +376,7 @@ private:
     }
     DesktopController& controller_;
     PianoRoll roll_;
+    std::set<project::Id> comparison_;
     juce::Rectangle<int> ruler_;
     MidiControlEditor controls_ { controller_ };
     NoteViewport viewport_;
@@ -391,9 +407,10 @@ public:
     void closeButtonPressed() override { setVisible(false); }
 };
 }
-std::unique_ptr<juce::Component> createPianoRollPanel(DesktopController& controller, project::Id clip)
+std::unique_ptr<juce::Component> createPianoRollPanel(DesktopController& controller, project::Id clip,
+    std::set<project::Id> comparison)
 {
-    return std::make_unique<PianoRollPanel>(controller, std::move(clip));
+    return std::make_unique<PianoRollPanel>(controller, std::move(clip), std::move(comparison));
 }
 
 std::unique_ptr<juce::DialogWindow> createPianoRollWindow(DesktopController& controller, project::Id clip) { return std::make_unique<PianoRollWindow>(controller, std::move(clip)); }

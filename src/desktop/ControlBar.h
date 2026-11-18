@@ -11,6 +11,8 @@ class ControlBar final : public juce::Component {
 public:
     explicit ControlBar(DesktopController&);
     std::function<void()> onRecord;
+    std::function<void(bool)> onComputerKeysChanged;
+    [[nodiscard]] bool computerKeysEnabled() const { return computerKeys_.getToggleState(); }
     std::function<void(const juce::String&)> onStatus;
 
     // Reads project and transport state. Called after every controller change.
@@ -43,6 +45,7 @@ private:
     juce::TextButton loop_ { juce::String::fromUTF8("루프") }, punch_ { juce::String::fromUTF8("펀치") };
     DragNumberField loopBegin_ { juce::String::fromUTF8("루프 시작") }, loopEnd_ { juce::String::fromUTF8("루프 끝") };
     GridSelector grid_;
+    juce::ToggleButton computerKeys_ { juce::String::fromUTF8("키보드 연주") };
     MetronomeMode enabledClickMode_ = MetronomeMode::playbackAndRecording;
     std::vector<int> dividers_;
 };

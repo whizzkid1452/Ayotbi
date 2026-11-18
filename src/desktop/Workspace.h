@@ -46,6 +46,8 @@ public:
 
 private:
     void timerCallback() override;
+    bool playComputerKey(const juce::KeyPress&);
+    void releaseComputerKeys();
     void refresh();
     void refreshProjectPreferences();
     void storeProjectPreferences();
@@ -113,6 +115,7 @@ private:
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, save_ { juce::String::fromUTF8("저장") },
         undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     ControlBar controlBar_ { controller_ };
+    std::map<int, int> computerNotes_;
     project::Id armedTrack_;
     project::Id inputGeneration_;
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };

@@ -18,10 +18,13 @@
 #include "version/GitRepository.h"
 #include "version/RemoteSync.h"
 
+#include <array>
 #include <atomic>
 #include <deque>
 
 namespace ayotbi::desktop {
+
+enum class KeyboardSource : unsigned { screen = 1, pad = 2, computer = 4 };
 
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
@@ -241,7 +244,9 @@ public:
     [[nodiscard]] std::vector<MidiDeviceChoice> midiDeviceChoices() const;
     void prepareKeyboard();
     [[nodiscard]] bool midiInputActive() const { return midiRecorder_->active(); }
-    void sendKeyboardNote(int pitch, float velocity, bool on);
+    [[nodiscard]] bool performanceKeyboardAvailable() const;
+    void sendKeyboardNote(int pitch, float velocity, bool on, KeyboardSource);
+    void releaseKeyboardNotes(KeyboardSource);
     void startMidiInput(const juce::String& input, const project::Id& target, bool record, project::MidiCaptureOptions = {});
     void importMidiFile(const juce::File&);
     void exportMidiFile(const juce::File&, int format);
@@ -356,6 +361,7 @@ private:
     juce::File recordingFolder_;
     juce::File catalogueFile_;
     juce::String keyboardId_;
+    std::array<unsigned, 128> keyboardNotes_ {};
     std::vector<engine::MidiBackup> midiBackups_;
     project::MidiCaptureOptions midiCaptureOptions_;
     bool busy_ = false;

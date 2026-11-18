@@ -49,6 +49,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     preferences.osxLibrarySubFolder = "Application Support";
     preferences_.setStorageParameters(preferences);
     auto* settings = preferences_.getUserSettings();
+    shortcuts_.load(*settings);
     recentProjects_.addLines(settings->getValue("recentProjects"));
     sidebarWidth_ = juce::jlimit(220, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
     detailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
@@ -145,8 +146,8 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         tab->setClickingTogglesState(false);
         tab->setLookAndFeel(&tabLook_);
     }
-    clipTab_.setTooltip(tr("클립 · 선택한 클립의 게인·페이드 또는 피아노롤 (Shift+Tab으로 장치와 전환)"));
-    plugins_.setTooltip(tr("장치 · 선택한 트랙의 플러그인 체인과 지연 (Shift+Tab으로 클립과 전환)"));
+    clipTab_.setTooltip(tr("클립 · 선택한 클립의 게인·페이드 또는 피아노롤"));
+    plugins_.setTooltip(tr("장치 · 선택한 트랙의 플러그인 체인과 지연"));
     mixer_.setTooltip(tr("믹서 · 트랙별 볼륨·팬·음소거·솔로와 레벨"));
     automation_.setTooltip(tr("자동화 · 오토메이션 레인 편집과 기록"));
 
@@ -190,6 +191,12 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
     controller_.onMissingMedia = [this] { showMissingMedia(); };
+    controller_.onHistoryShortcut = [this](const juce::KeyPress& key) -> std::optional<bool> {
+        const auto action = shortcuts_.actionFor(key);
+        if (action == ShortcutAction::undo) return false;
+        if (action == ShortcutAction::redo) return true;
+        return std::nullopt;
+    };
     activity_.setActive(sidebarView_);
     browser_->setVisible(sidebarView_ == SidebarView::browser);
     sourceControl_.setVisible(sidebarView_ == SidebarView::sourceControl);
@@ -207,6 +214,7 @@ Workspace::~Workspace()
     releaseComputerKeys();
     controller_.onChange = {};
     controller_.onMissingMedia = {};
+    controller_.onHistoryShortcut = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
 }
@@ -408,7 +416,7 @@ void Workspace::refresh()
         controller_.loadVersionAuthor();
     projectTitle_.setText(juce::String::fromUTF8(source.project->name.c_str())
         + (controller_.dirty() && !empty ? tr("  •") : ""), juce::dontSendNotification);
-    projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다. ⌘S로 저장합니다.") : controller_.folder().getFullPathName());
+    projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다.") : controller_.folder().getFullPathName());
     refreshSourceControlStatus();
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
     if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
@@ -578,7 +586,7 @@ void Workspace::openCommandPalette()
     items.push_back({ tr("Git: 커밋"), tr("⌘Enter"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.commit(); }, false, initialised });
     items.push_back({ tr("Git: 브랜치 전환…"), {}, {}, [this] { requestBranchPicker(); }, false, initialised });
     items.push_back({ tr("Git: 새로고침"), {}, {}, [this] { controller_.refreshVersions(); }, false, initialised });
-    items.push_back({ tr("Git: 소스 제어 보기"), tr("⌃⇧G"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.focusMessage(); } });
+    items.push_back({ tr("Git: 소스 제어 보기"), shortcutLabel(ShortcutAction::sourceControl), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.focusMessage(); } });
     if (sourceControl_.onSync) items.push_back({ tr("Git: 동기화"), {}, {}, sourceControl_.onSync, false, initialised });
     if (sourceControl_.onPull) items.push_back({ tr("Git: 내려받기"), {}, {}, sourceControl_.onPull, false, initialised });
     if (sourceControl_.onPush) items.push_back({ tr("Git: 밀어넣기"), {}, {}, sourceControl_.onPush, false, initialised });
@@ -850,8 +858,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
     const auto add = [&](juce::String name, auto action, bool enabled = true, bool checked = false) {
         menu.addItem(std::move(name), enabled, checked, [safe, action] { if (safe) action(*safe); });
     };
-    const auto addButton = [&](juce::TextButton& button, bool checked = false) {
-        menu.addItem(button.getButtonText(), button.isEnabled(), checked,
+    const auto menuLabel = [&](juce::String label, ShortcutAction action) {
+        const auto shortcut = shortcutLabel(action);
+        return shortcut.isEmpty() ? label : label + "\t" + shortcut;
+    };
+    const auto addButton = [&](juce::TextButton& button, bool checked = false, std::optional<ShortcutAction> shortcut = {}) {
+        auto label = shortcut ? menuLabel(button.getButtonText(), *shortcut) : button.getButtonText();
+        menu.addItem(std::move(label), button.isEnabled(), checked,
             [target = juce::Component::SafePointer(&button)] {
                 if (target && target->isEnabled() && target->onClick) target->onClick();
             });
@@ -872,7 +885,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             }
             menu.addSubMenu(tr("최근 프로젝트"), recent, recent.getNumItems() > 0);
             menu.addSeparator();
-            addButton(save_);
+            addButton(save_, false, ShortcutAction::save);
             add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);
             add(tr("누락 미디어 재연결"), [](Workspace& w) { w.showMissingMedia(); }, controller_.missingMedia().has_value());
             add(tr("미사용 미디어 보관함"), [](Workspace& w) {
@@ -885,14 +898,15 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 1:
-            addButton(undo_);
-            addButton(redo_);
+            addButton(undo_, false, ShortcutAction::undo);
+            addButton(redo_, false, ShortcutAction::redo);
             menu.addSeparator();
             add(tr("재생 위치에서 분할"), [](Workspace& w) { w.timeline_.splitSelected(); }, available && !timeline_.selectedClips().empty());
             add(tr("크로스페이드"), [](Workspace& w) { w.applyCrossfade(); }, available && timeline_.selectedClips().size() == 2);
             add(tr("클립 삭제"), [](Workspace& w) { w.timeline_.deleteSelected(); }, available && !timeline_.selectedClips().empty());
             break;
         case 2: {
+            add(menuLabel(tr("재생·정지"), ShortcutAction::playPause), [](Workspace& w) { w.runShortcut(ShortcutAction::playPause); });
             add(tr("처음으로 이동"), [](Workspace& w) { w.controller_.seek(0); }, !controller_.inputActive());
             add(tr("루프"), [](Workspace& w) { w.controller_.togglePlaybackLoop(); }, available,
                 controller_.playbackLoop().value_or(PlaybackLoop {}).enabled);
@@ -927,24 +941,24 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 3:
-            add(tr("소리 탐색\t⌥⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); },
+            add(menuLabel(tr("소리 탐색"), ShortcutAction::browser), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); },
                 true, sidebarView_ == SidebarView::browser);
-            add(tr("소스 제어\t⌃⇧G"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); },
+            add(menuLabel(tr("소스 제어"), ShortcutAction::sourceControl), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); },
                 true, sidebarView_ == SidebarView::sourceControl);
             add(tr("리뷰"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::reviews ? SidebarView::none : SidebarView::reviews); },
                 true, sidebarView_ == SidebarView::reviews);
-            add(tr("사이드바 표시\t⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::none ? w.lastSidebarView_ : SidebarView::none); },
+            add(menuLabel(tr("사이드바 표시"), ShortcutAction::sidebar), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::none ? w.lastSidebarView_ : SidebarView::none); },
                 true, sidebarView_ != SidebarView::none);
             menu.addSeparator();
             addButton(clipTab_, activeTab_ == &clipTab_);
             addButton(plugins_, activeTab_ == &plugins_);
             addButton(mixer_, activeTab_ == &mixer_);
             addButton(automation_, activeTab_ == &automation_);
-            add(tr("디테일 뷰 표시\t⌥⌘L"), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
+            add(menuLabel(tr("디테일 뷰 표시"), ShortcutAction::detail), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
             menu.addSeparator();
-            add(tr("확대\t⌘="), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
-            add(tr("축소\t⌘-"), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
-            add(tr("기본 배율\t⌘0"), [](Workspace& w) { w.timeline_.zoomBy(90.0 / w.timeline_.zoom()); });
+            add(menuLabel(tr("확대"), ShortcutAction::zoomIn), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
+            add(menuLabel(tr("축소"), ShortcutAction::zoomOut), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
+            add(menuLabel(tr("기본 배율"), ShortcutAction::resetZoom), [](Workspace& w) { w.timeline_.zoomBy(90.0 / w.timeline_.zoom()); });
             add(tr("변경 표시 (HEAD와 다른 트랙·클립)"), [](Workspace& w) { w.showChangeMarks_ = !w.showChangeMarks_; }, true, showChangeMarks_);
             add(tr("모든 트랙 높이 초기화"), [](Workspace& w) { w.timeline_.setTrackHeights({}); w.refresh(); w.storeProjectPreferences(); },
                 !timeline_.trackHeights().empty());
@@ -982,6 +996,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 5:
+            add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
+            add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
+            menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
             break;
         default: break;
@@ -1138,49 +1155,62 @@ void Workspace::releaseComputerKeys()
     computerNotes_.clear();
 }
 
+juce::String Workspace::shortcutLabel(ShortcutAction action) const
+{
+    const auto key = shortcuts_.keyFor(action);
+    return key.isValid() ? key.getTextDescriptionWithIcons() : juce::String {};
+}
+
+void Workspace::showShortcutSettings()
+{
+    showTool(createShortcutSettingsPanel(shortcuts_, [this] {
+        auto* settings = preferences_.getUserSettings();
+        shortcuts_.save(*settings);
+        settings->saveIfNeeded();
+    }), nullptr, tr("단축키 설정"));
+}
+
+void Workspace::runShortcut(ShortcutAction action)
+{
+    switch (action) {
+        case ShortcutAction::playPause: controller_.playPause(); break;
+        case ShortcutAction::save: controller_.save(); break;
+        case ShortcutAction::undo: controller_.execute(project::Undo {}); break;
+        case ShortcutAction::redo: controller_.execute(project::Redo {}); break;
+        case ShortcutAction::commandPalette: openCommandPalette(); break;
+        case ShortcutAction::browser: showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); break;
+        case ShortcutAction::sourceControl: showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); break;
+        case ShortcutAction::sidebar: showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none); break;
+        case ShortcutAction::detail: toggleDetail(); break;
+        case ShortcutAction::switchDetail: showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_); break;
+        case ShortcutAction::zoomIn: timeline_.zoomBy(1.25); break;
+        case ShortcutAction::zoomOut: timeline_.zoomBy(1.0 / 1.25); break;
+        case ShortcutAction::resetZoom: timeline_.zoomBy(90.0 / timeline_.zoom()); break;
+    }
+}
+
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
-    const auto modifiers = key.getModifiers();
-    const auto letter = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
-    if (modifiers.isCtrlDown() && modifiers.isShiftDown() && !modifiers.isCommandDown() && letter == 'g') {
-        showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl);
-        return true;
-    }
-    if (modifiers.isCommandDown() && modifiers.isShiftDown() && letter == 'p') {
-        openCommandPalette();
-        return true;
-    }
-    if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'b') {
-        showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser);
-        return true;
-    }
-    if (modifiers.isCommandDown() && !modifiers.isAltDown() && !modifiers.isShiftDown() && letter == 'b') {
-        showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none);
+    const auto action = shortcuts_.actionFor(key);
+    if (action == ShortcutAction::commandPalette || action == ShortcutAction::browser
+        || action == ShortcutAction::sourceControl || action == ShortcutAction::sidebar) {
+        runShortcut(*action);
         return true;
     }
 
-    if (const auto* focused = juce::Component::getCurrentlyFocusedComponent();
-        dynamic_cast<const juce::TextEditor*>(focused) != nullptr) return false;
+    if (dynamic_cast<const juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+        return false;
 
     if (playComputerKey(key)) return true;
-    if (key == juce::KeyPress::escapeKey && tool_) { detailDismissed_ = true; closeTool(); return true; }
-    if (key.getKeyCode() == juce::KeyPress::tabKey && key.getModifiers().isShiftDown() && !key.getModifiers().isCommandDown()) {
-        showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_);
+    if (key == juce::KeyPress::escapeKey && tool_) {
+        detailDismissed_ = true;
+        closeTool();
         return true;
     }
-    if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'l') { toggleDetail(); return true; }
-    if (key == juce::KeyPress::spaceKey) { controller_.playPause(); return true; }
-    if (key.getModifiers().isCommandDown()) {
-        if (key.getKeyCode() == 'S') { controller_.save(); return true; }
-        if (key.getTextCharacter() == '=' || key.getTextCharacter() == '+' || key.getKeyCode() == '=') { timeline_.zoomBy(1.25); return true; }
-        if (key.getTextCharacter() == '-' || key.getKeyCode() == '-') { timeline_.zoomBy(1.0 / 1.25); return true; }
-        if (key.getKeyCode() == '0') { timeline_.zoomBy(90.0 / timeline_.zoom()); return true; }
-        if (key.getKeyCode() == 'Z') {
-            if (key.getModifiers().isShiftDown()) controller_.execute(project::Redo {}); else controller_.execute(project::Undo {});
-            return true;
-        }
-    }
-    return false;
+    if (!action) return false;
+
+    runShortcut(*action);
+    return true;
 }
 
 void Workspace::filesDropped(const juce::StringArray& files, int x, int y)

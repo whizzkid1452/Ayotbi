@@ -292,6 +292,7 @@ public:
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
     std::function<void()> onMissingMedia;
+    std::function<std::optional<bool>(const juce::KeyPress&)> onHistoryShortcut;
 
 private:
     juce::File missingMediaFolder_;

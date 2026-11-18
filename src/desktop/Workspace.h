@@ -7,6 +7,7 @@
 #include "ShellParts.h"
 #include "Timeline.h"
 #include "SourceControlPanel.h"
+#include "ShortcutSettings.h"
 
 namespace ayotbi::desktop {
 
@@ -74,6 +75,9 @@ private:
     void chooseOpenProject();
     void choosePackDestination();
     void showMissingMedia();
+    void showShortcutSettings();
+    void runShortcut(ShortcutAction);
+    [[nodiscard]] juce::String shortcutLabel(ShortcutAction) const;
     void selectInputTrack(const project::Id&, bool monitor);
     [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
     void toggleRecord();
@@ -85,6 +89,7 @@ private:
     Timeline timeline_;
     SourceControlPanel sourceControl_;
     juce::ApplicationProperties preferences_;
+    ShortcutSettings shortcuts_;
     std::unique_ptr<BrowserPanel> browser_;
     ReviewsView reviews_;
     ActivityBar activity_;

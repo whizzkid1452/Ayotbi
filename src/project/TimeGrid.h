@@ -2,12 +2,16 @@
 
 #include "Editor.h"
 
+#include <array>
+
 namespace ayotbi::project {
 
 enum class GridDivision { off = 1, bar, quarter, eighth, sixteenth, thirtySecond };
 
 inline constexpr double minEditableBpm = 20.0;
 inline constexpr double maxEditableBpm = 300.0;
+inline constexpr int maxMeterNumerator = 32;
+inline constexpr std::array meterDenominators { 1, 2, 4, 8, 16 };
 
 [[nodiscard]] bool supportedMeter(int numerator, int denominator);
 [[nodiscard]] std::optional<ValidationIssue> validatePlaybackTimeMap(const Project&);

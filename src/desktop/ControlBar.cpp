@@ -1,4 +1,5 @@
 #include "ControlBar.h"
+#include "MeterMenu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -107,7 +108,7 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
         if (!controller_.editTempo(std::round(bpm * 100.0) / 100.0, source, position)) refresh();
     };
 
-    meter_.setTooltip(tr("박자표 · 클릭해 3/4·4/4·6/8 중에서 고릅니다."));
+    meter_.setTooltip(tr("박자표 · 자주 쓰는 박자표를 고르거나 직접 입력합니다."));
     meter_.onClick = [this] { showMeterMenu(); };
 
     click_.setTitle(tr("메트로놈"));
@@ -260,15 +261,9 @@ void ControlBar::showTimeMap(const project::Project& project)
 
 void ControlBar::showMeterMenu()
 {
-    juce::PopupMenu menu;
     const auto source = controller_.snapshot();
     const auto& current = activeMeter(*source.project);
-    for (const auto& [beats, unit] : { std::pair { 3, 4 }, std::pair { 4, 4 }, std::pair { 6, 8 } }) {
-        menu.addItem(juce::String(beats) + "/" + juce::String(unit), available(), current.numerator == beats && current.denominator == unit,
-            [safe = juce::Component::SafePointer(this), source, position = current.position, numerator = beats, denominator = unit] {
-                if (safe && safe->available()) safe->controller_.editMeter(numerator, denominator, source, position);
-            });
-    }
+    auto menu = makeMeterMenu(*this, controller_, source, current.position, available());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(meter_));
 }
 

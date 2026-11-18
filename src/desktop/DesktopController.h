@@ -172,6 +172,8 @@ public:
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
     void packProject(const juce::File& destination);
+    void saveProjectTemplate(const juce::File& destination, storage::ProjectIdentity identity, std::function<void()> onPacked = {});
+    void createProjectFromTemplate(const juce::File& source, const juce::File& destination);
     void updateUnusedMedia(UnusedMediaAction action, std::string hash,
         std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion);
     void relinkMissingAudio(std::string hash, const juce::File& source);

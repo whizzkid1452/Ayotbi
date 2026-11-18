@@ -329,60 +329,93 @@ StoreResult<std::monostate> ProjectStore::relinkAudio(const std::string& hash, c
 }
 
 StoreResult<fs::path> ProjectStore::pack(const fs::path& requested, const std::string& expectedDocumentHash,
-    const std::function<bool()>& cancelled)
+    const std::function<bool()>& cancelled, const std::optional<ProjectIdentity>& identity)
 {
     try {
-        const auto destination = fs::absolute(requested).lexically_normal();
-        const auto parent = destination.parent_path();
-        rejectSymlink(parent);
-        rejectSymlink(destination);
-        if (!fs::is_directory(parent) || fs::exists(destination))
-            return StoreError { "pack_destination", "Choose an unused folder in an existing destination directory", {} };
-
         prepare();
         const auto local = root_ / ".local";
         FileLock lock(local / "write.lock");
         if (fs::exists(local / "save-journal.json"))
             return StoreError { "pending_recovery", "Reopen the project to recover its pending save before packing", {} };
 
-        const auto text = readText(root_ / "project.json");
+        auto text = readText(root_ / "project.json");
         if (hashText(text) != expectedDocumentHash) return staleMediaDocument();
 
-        const auto loaded = validateDocument(text, false);
+        auto loaded = validateDocument(text, false);
         if (const auto* error = std::get_if<StoreError>(&loaded)) return *error;
 
-        StagedDirectory staged(parent);
-        ProjectStore packed(staged.path());
-        packed.prepare();
-        const auto copyContent = [&](ContentKind kind, const std::string& hash) -> std::optional<StoreError> {
-            const auto copied = packed.importContent(kind, contentPath(kind, hash), cancelled);
-            if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
-            if (std::get<std::string>(copied) != hash)
-                return StoreError { "content_hash_mismatch", "Project content changed while packing", {} };
-
-            return {};
-        };
-        const auto& project = std::get<project::Project>(loaded);
-        for (const auto& [hash, asset] : project.assets) {
-            (void)asset;
-            if (auto error = copyContent(ContentKind::audio, hash)) return *error;
-        }
-        std::set<std::string> states;
-        for (const auto& [id, plugin] : project.plugins) {
-            (void)id;
-            if (plugin.stateHash && states.insert(*plugin.stateHash).second) {
-                if (auto error = copyContent(ContentKind::pluginState, *plugin.stateHash)) return *error;
-            }
-        }
-
-        atomicWrite(staged.path() / ".local/staging", staged.path() / "project.json", text);
-        fs::remove_all(staged.path() / ".local");
-        syncDirectory(staged.path());
-        if (cancelled && cancelled()) return StoreError { "cancelled", "Project packing cancelled", {} };
-
-        staged.publish(destination);
-        return destination;
+        return packDocument(requested, std::get<project::Project>(std::move(loaded)), std::move(text), identity, cancelled);
     } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<fs::path> ProjectStore::packSnapshot(const fs::path& requested, const project::ProjectSnapshot& snapshot,
+    const ProjectIdentity& identity, const std::function<bool()>& cancelled)
+{
+    try {
+        if (!snapshot.project) return StoreError { "invalid_snapshot", "Project snapshot is missing", {} };
+
+        prepare();
+        FileLock lock(root_ / ".local" / "write.lock");
+        return packDocument(requested, *snapshot.project, {}, identity, cancelled);
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<fs::path> ProjectStore::packDocument(const fs::path& requested, project::Project project, std::string document,
+    const std::optional<ProjectIdentity>& identity, const std::function<bool()>& cancelled)
+{
+    const auto destination = fs::absolute(requested).lexically_normal();
+    const auto parent = destination.parent_path();
+    rejectSymlink(parent);
+    rejectSymlink(destination);
+    if (!fs::is_directory(parent) || fs::exists(destination))
+        return StoreError { "pack_destination", "Choose an unused folder in an existing destination directory", {} };
+
+    if (identity) {
+        if (identity->id == project.id)
+            return StoreError { "project_identity", "A project copy requires a new identity", {} };
+
+        project.id = identity->id;
+        project.name = identity->name;
+        auto serialised = project::writeProjectJson(project);
+        if (const auto* errors = std::get_if<project::ValidationIssues>(&serialised))
+            return StoreError { "invalid_project", "Project copy has an invalid name or ID", *errors };
+
+        document = std::get<std::string>(std::move(serialised));
+    }
+
+    if (document.size() > 64 * 1024 * 1024)
+        return StoreError { "document_too_large", "Project document exceeds 64 MiB", {} };
+
+    StagedDirectory staged(parent);
+    ProjectStore packed(staged.path());
+    packed.prepare();
+    const auto copyContent = [&](ContentKind kind, const std::string& hash) -> std::optional<StoreError> {
+        const auto copied = packed.importContent(kind, contentPath(kind, hash), cancelled);
+        if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
+        if (std::get<std::string>(copied) != hash)
+            return StoreError { "content_hash_mismatch", "Project content changed while packing", {} };
+
+        return {};
+    };
+    for (const auto& [hash, asset] : project.assets) {
+        (void)asset;
+        if (auto error = copyContent(ContentKind::audio, hash)) return *error;
+    }
+    std::set<std::string> states;
+    for (const auto& [id, plugin] : project.plugins) {
+        (void)id;
+        if (plugin.stateHash && states.insert(*plugin.stateHash).second) {
+            if (auto error = copyContent(ContentKind::pluginState, *plugin.stateHash)) return *error;
+        }
+    }
+
+    atomicWrite(staged.path() / ".local/staging", staged.path() / "project.json", document);
+    fs::remove_all(staged.path() / ".local");
+    syncDirectory(staged.path());
+    if (cancelled && cancelled()) return StoreError { "cancelled", "Project packing cancelled", {} };
+
+    staged.publish(destination);
+    return destination;
 }
 
 StoreResult<std::vector<ArchivedAudio>> ProjectStore::archivedAudio()

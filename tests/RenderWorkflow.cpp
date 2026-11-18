@@ -827,10 +827,48 @@ private:
                 ++stage_;
                 return;
             }
-            require(!controller_->missingMedia() && controller_->folder() == portable && *controller_->snapshot().project == *bouncedProject_,
-                "Relinking did not reopen the portable project with its original arrangement");
+            const auto projectTemplate = root_.getChildFile("session-template");
+            const auto templateCopy = root_.getChildFile("template-copy");
+            if (stage_ == 18) {
+                require(!controller_->missingMedia() && controller_->folder() == portable && *controller_->snapshot().project == *bouncedProject_,
+                    "Relinking did not reopen the portable project with its original arrangement");
+                auto track = controller_->snapshot().project->tracks.at("a");
+                track.name = "Template-only edit";
+                require(controller_->execute(project::Apply { { project::Put<project::Track> { "a", track, project::PutMode::replace } } }),
+                    "Cannot prepare unsaved template edit");
+                controller_->saveProjectTemplate(projectTemplate, storage::ProjectIdentity { "template-copy-id", "보컬 템플릿" });
+                ++stage_;
+                return;
+            }
+            if (stage_ == 19) {
+                const auto storedTemplate = stored(storage::ProjectStore(projectTemplate.getFullPathName().toStdString()).load());
+                require(storedTemplate.project.id == "template-copy-id" && storedTemplate.project.name == "보컬 템플릿"
+                    && storedTemplate.project.tracks.at("a").name == "Template-only edit",
+                    "Template identity, name or unsaved source edit differs");
+                const auto storedOriginal = stored(storage::ProjectStore(portable.getFullPathName().toStdString()).load());
+                require(controller_->dirty() && storedOriginal.project == *bouncedProject_, "Template marked its source clean or changed project.json");
+                require(controller_->execute(project::Undo {}), "Cannot undo the template test edit");
+                controller_->save();
+                ++stage_;
+                return;
+            }
+            if (stage_ == 20) {
+                controller_->createProjectFromTemplate(projectTemplate, templateCopy);
+                ++stage_;
+                return;
+            }
+
+            const auto live = controller_->snapshot();
+            auto expected = *bouncedProject_;
+            expected.id = live.project->id;
+            expected.name = "보컬 템플릿";
+            expected.tracks.at("a").name = "Template-only edit";
+            require(controller_->folder() == templateCopy && live.project->id != bouncedProject_->id && live.project->id != "template-copy-id"
+                && *live.project == expected && !controller_->dirty() && !controller_->canUndo(),
+                "Template did not open as an independent saved project");
+            require(!templateCopy.getChildFile(".git").exists(), "Template copied Git history");
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, packing, media relink, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, packing, media relink, reusable project templates, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;

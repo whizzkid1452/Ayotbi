@@ -629,6 +629,87 @@ void DesktopController::packProject(const juce::File& destination)
     });
 }
 
+void DesktopController::saveProjectTemplate(const juce::File& destination, storage::ProjectIdentity identity,
+    std::function<void()> onPacked)
+{
+    if (busy() || inputActive() || editingLocked() || !applyPluginParameterEdits()) return;
+
+    stop();
+    auto captured = [&] {
+        juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
+        return storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
+    }();
+    if (const auto* error = std::get_if<storage::StoreError>(&captured)) {
+        changed(error->message);
+        return;
+    }
+
+    const auto dispatch = snapshot();
+    busy_ = true;
+    changed(juce::String::fromUTF8("템플릿을 저장하는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), store = store_, destination, dispatch,
+        capture = std::get<storage::CapturedProjectSnapshot>(std::move(captured)), lifetime = cancelled_,
+        identity = std::move(identity), onPacked = std::move(onPacked)] {
+        const auto packed = [&]() -> storage::StoreResult<std::filesystem::path> {
+            const auto materialised = storage::materialiseProjectSnapshot(capture, dispatch, *store);
+            if (const auto* error = std::get_if<storage::StoreError>(&materialised)) return *error;
+
+            return store->packSnapshot(storage::filePath(destination), std::get<project::ProjectSnapshot>(materialised),
+                identity, [lifetime] { return lifetime->load(); });
+        }();
+        post(owner, [packed, onPacked](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&packed)) {
+                self.changed(error->message);
+                return;
+            }
+
+            self.changed(juce::String::fromUTF8("템플릿 저장 완료 · ")
+                + storage::juceFile(std::get<std::filesystem::path>(packed)).getFullPathName());
+            if (onPacked) onPacked();
+        });
+    });
+}
+
+void DesktopController::createProjectFromTemplate(const juce::File& source, const juce::File& destination)
+{
+    if (busy() || inputActive() || recoveryWriting_ || hasPendingMidiBackup() || editingLocked()) return;
+    if (!applyPluginParameterEdits()) return;
+    if (!canCloseWithoutSaving()) {
+        changed(juce::String::fromUTF8("현재 프로젝트를 저장한 뒤 템플릿에서 새 프로젝트를 만들어주세요."));
+        return;
+    }
+
+    const auto dispatch = snapshot();
+    busy_ = true;
+    changed(juce::String::fromUTF8("템플릿에서 새 프로젝트를 만드는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), source, destination, dispatch, lifetime = cancelled_] {
+        const auto copy = [&]() -> storage::StoreResult<std::filesystem::path> {
+            storage::ProjectStore templateStore(storage::filePath(source));
+            const auto stored = templateStore.load();
+            if (const auto* error = std::get_if<storage::StoreError>(&stored)) return *error;
+
+            const auto& project = std::get<storage::StoredProject>(stored);
+            return templateStore.pack(storage::filePath(destination), project.documentHash, [lifetime] { return lifetime->load(); },
+                storage::ProjectIdentity { newId(), project.project.name });
+        }();
+        post(owner, [copy, destination, dispatch](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&copy)) {
+                self.changed(error->message);
+                return;
+            }
+            const auto current = self.snapshot();
+            if (dispatch.generation != current.generation || dispatch.revision != current.revision || !self.canCloseWithoutSaving()) {
+                self.changed(juce::String::fromUTF8("템플릿 복제 완료 · ") + destination.getFullPathName());
+                return;
+            }
+
+            self.open(destination);
+        });
+    });
+}
+
 void DesktopController::updateUnusedMedia(UnusedMediaAction action, std::string hash,
     std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion)
 {

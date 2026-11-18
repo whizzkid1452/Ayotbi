@@ -41,6 +41,7 @@ private:
     juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override;
     void insertSound(int row);
     void previewSound();
+    void startSamplePreview(const juce::File&);
     void addFolder();
     void removeFolder(int place);
     void selectPlace(int place);
@@ -68,6 +69,7 @@ private:
     juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };
     juce::TextButton favourite_ { juce::String::fromUTF8("즐겨찾기") };
     juce::TextButton autoPreview_ { juce::String::fromUTF8("자동") };
+    juce::ToggleButton matchPreview_ { juce::String::fromUTF8("곡 템포·키에 맞춰 듣기") };
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") };
     juce::TimeSliceThread soundScan_ { "Sound library" };
     juce::WildcardFileFilter soundFilter_ { "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", "*", "Audio" };

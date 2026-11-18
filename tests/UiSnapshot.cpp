@@ -60,6 +60,7 @@ private:
         options.osxLibrarySubFolder = "Application Support";
         juce::PropertiesFile preferences(options);
         preferences.setValue("soundPlace", 1);
+        preferences.setValue("soundMatchPreview", true);
         preferences.setValue("recentSounds", kick.getFullPathName() + "\n" + loop.getFullPathName());
         const SampleLibrary metadata {
             { kick.getFullPathName(), { { "Drum", "Kick" }, 124.0, project::MusicalKey { 0, project::Scale::major } } },

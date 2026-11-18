@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "SamplePreview.h"
 #include "project/ClipConsolidation.h"
 #include "render/RenderJob.h"
 #include "storage/JuceFilePath.h"
@@ -114,13 +115,35 @@ void DesktopController::consolidateClips(const std::set<project::Id>& selected, 
 void DesktopController::stopPreview()
 {
     previewRequest_.reset();
-    if (!previewReader_) return;
+    if (previewCancel_) previewCancel_->store(true);
+    previewCancel_.reset();
+    if (previewReader_) {
+        previewTransport_.stop();
+        engine_->getDeviceManager().deviceManager.removeAudioCallback(&previewPlayer_);
+        previewPlayer_.setSource(nullptr);
+        previewTransport_.setSource(nullptr);
+        previewReader_.reset();
+    }
+    previewFile_.reset();
+}
 
-    previewTransport_.stop();
-    engine_->getDeviceManager().deviceManager.removeAudioCallback(&previewPlayer_);
-    previewPlayer_.setSource(nullptr);
-    previewTransport_.setSource(nullptr);
-    previewReader_.reset();
+void DesktopController::startPreview(std::unique_ptr<juce::AudioFormatReader> reader, juce::String status,
+    std::shared_ptr<juce::TemporaryFile> file)
+{
+    if (!ensureAudioOutput()) {
+        reader.reset();
+        return;
+    }
+
+    const auto rate = reader->sampleRate;
+    if (!previewThread_.isThreadRunning()) previewThread_.startThread();
+    previewFile_ = std::move(file);
+    previewReader_ = std::make_unique<juce::AudioFormatReaderSource>(reader.release(), true);
+    previewTransport_.setSource(previewReader_.get(), 32768, &previewThread_, rate);
+    previewPlayer_.setSource(&previewTransport_);
+    engine_->getDeviceManager().deviceManager.addAudioCallback(&previewPlayer_);
+    previewTransport_.start();
+    changed(std::move(status));
 }
 
 void DesktopController::previewAudio(const juce::File& file, std::optional<std::string> expectedHash)
@@ -157,16 +180,73 @@ void DesktopController::previewAudio(const juce::File& file, std::optional<std::
                 self.changed(juce::String::fromUTF8("미리 들을 오디오 파일을 읽지 못했습니다."));
                 return;
             }
-            if (!self.ensureAudioOutput()) return;
+            self.startPreview(std::move(*result), juce::String::fromUTF8("미리 듣기 재생 중"));
+        });
+    });
+}
 
-            const auto rate = (*result)->sampleRate;
-            if (!self.previewThread_.isThreadRunning()) self.previewThread_.startThread();
-            self.previewReader_ = std::make_unique<juce::AudioFormatReaderSource>(result->release(), true);
-            self.previewTransport_.setSource(self.previewReader_.get(), 32768, &self.previewThread_, rate);
-            self.previewPlayer_.setSource(&self.previewTransport_);
-            self.engine_->getDeviceManager().deviceManager.addAudioCallback(&self.previewPlayer_);
-            self.previewTransport_.start();
-            self.changed(juce::String::fromUTF8("미리 듣기 재생 중"));
+void DesktopController::previewMatchedSample(const juce::File& file, const SampleMetadata& sample)
+{
+    if (busy() || inputActive() || editingLocked() || playing()) {
+        changed(juce::String::fromUTF8("재생과 입력을 멈춘 뒤 미리 들어주세요."));
+        return;
+    }
+
+    const auto source = snapshot();
+    const auto transform = samplePreviewTransform(sample, *source.project, positionSeconds());
+    if (!transform.active()) {
+        previewAudio(file);
+        return;
+    }
+
+    stopPreview();
+    const auto request = juce::Uuid().toString().toStdString();
+    previewRequest_ = request;
+    previewCancel_ = std::make_shared<std::atomic_bool>(false);
+    changed(juce::String::fromUTF8("곡에 맞춘 미리 듣기 준비 중…"));
+    io_.addJob([target = std::weak_ptr(completion_), file, transform, source, request, cancellation = previewCancel_] {
+        struct PreparedPreview {
+            std::shared_ptr<juce::TemporaryFile> file;
+            std::unique_ptr<juce::AudioFormatReader> reader;
+            juce::String error;
+        };
+        auto preview = std::make_shared<PreparedPreview>();
+        try {
+            auto prepared = prepareSamplePreview(file, transform, [cancellation] { return cancellation->load(); });
+            if (const auto* error = std::get_if<storage::StoreError>(&prepared)) {
+                preview->error = juce::String::fromUTF8(error->message.c_str());
+            } else {
+                preview->file = std::get<std::shared_ptr<juce::TemporaryFile>>(std::move(prepared));
+                juce::WavAudioFormat wav;
+                auto input = preview->file->getFile().createInputStream();
+                if (input) preview->reader.reset(wav.createReaderFor(input.release(), true));
+                if (!preview->reader) preview->error = juce::String::fromUTF8("변환한 미리 듣기 WAV를 읽을 수 없습니다.");
+            }
+        } catch (const std::exception& error) {
+            preview->error = juce::String::fromUTF8(error.what());
+        }
+
+        post(target, [request, source, transform, preview](DesktopController& self) {
+            if (self.previewRequest_ != request) return;
+
+            self.previewRequest_.reset();
+            self.previewCancel_.reset();
+            const auto current = self.snapshot();
+            if (current.generation != source.generation || current.revision != source.revision) {
+                self.changed(juce::String::fromUTF8("곡이 바뀌었습니다. 미리 듣기를 다시 실행해주세요."));
+                return;
+            }
+            if (self.inputActive() || self.playing() || self.busy()) return;
+            if (!preview->reader) {
+                self.changed(preview->error);
+                return;
+            }
+
+            auto label = juce::String::fromUTF8("곡에 맞춰 미리 듣는 중");
+            if (transform.sourceBpm) label += juce::String::fromUTF8(" · ") + juce::String(transform.projectBpm) + " BPM";
+            if (transform.transpose != 0)
+                label += juce::String::fromUTF8(" · ") + juce::String(transform.transpose) + juce::String::fromUTF8(" 반음");
+            self.startPreview(std::move(preview->reader), std::move(label), std::move(preview->file));
         });
     });
 }

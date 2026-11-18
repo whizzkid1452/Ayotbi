@@ -64,7 +64,7 @@ void writeEngineTimeMap(juce::ValueTree& state, const model::Project& project, b
 }
 
 std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSnapshot& snapshot,
-    const storage::ProjectStore& store, const PluginRegistry& registry)
+    const storage::ProjectStore& store, const PluginRegistry& registry, std::optional<double> renderSourceEnd)
 {
     const auto& project = *snapshot.project;
     require(model::validateProject(project).empty(), "Invalid source model");
@@ -88,6 +88,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     edit->state.setProperty("ayotbiProjectId", juce::String(project.id), nullptr);
     edit->state.setProperty("ayotbiGeneration", juce::String(snapshot.generation), nullptr);
     edit->state.setProperty("ayotbiRevision", static_cast<juce::int64>(snapshot.revision), nullptr);
+    if (renderSourceEnd) edit->state.setProperty("ayotbiRenderSourceEnd", *renderSourceEnd, nullptr);
     std::map<model::Id, te::AudioTrack*> tracks;
     const auto engineTracks = te::getAudioTracks(*edit);
     for (std::size_t i = 0; i < project.trackOrder.size(); ++i) {
@@ -217,6 +218,9 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         require(clip.length.value <= std::numeric_limits<std::int64_t>::max() - clip.position.value, "MIDI range overflows project ticks");
         const double start = model::secondsAtTicks(project, clip.position);
         const double endTime = model::secondsAtTicks(project, { clip.position.value + clip.length.value });
+        if (renderSourceEnd && start >= *renderSourceEnd) continue;
+
+        const double inputEnd = renderSourceEnd ? std::min(endTime, *renderSourceEnd) : endTime;
         require(std::isfinite(start) && std::isfinite(endTime) && start < endTime && endTime <= 86400,
             "MIDI range exceeds the supported duration");
         auto target = tracks.at(clip.trackId)->insertMIDIClip(juce::String(id),
@@ -226,14 +230,25 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setUsesProxy(false);
         target->getQuantisation().setProportion(0);
         const auto startBeat = beatAtTick(clip.position);
+        const auto cutoffBeat = edit->tempoSequence.toBeats(TimePosition::fromSeconds(inputEnd)) - startBeat;
         const auto beatAtClipTick = [&](std::int64_t tick) {
             return beatAtTick({ clip.position.value + tick }) - startBeat;
         };
+        bool sustainHeld = false;
         for (const auto& event : model::sliceMidiControls(pattern, clip.sourceOffset, clip.length)) {
-            const auto beat = tracktion::BeatPosition::fromBeats(beatAtClipTick(event.position.value).inBeats());
+            const auto offset = beatAtClipTick(event.position.value);
+            if (renderSourceEnd && offset >= cutoffBeat) continue;
+
+            const auto beat = tracktion::BeatPosition::fromBeats(offset.inBeats());
             const bool bend = event.controller == -1;
             target->getSequence().addControllerEvent(beat, bend ? static_cast<int>(te::MidiControllerEvent::pitchWheelType) : event.controller,
                 bend ? event.value : event.value << 7, nullptr);
+            if (event.controller == 64) sustainHeld = event.value >= 64;
+        }
+        if (sustainHeld && inputEnd < endTime) {
+            const auto lastInput = TimePosition::fromSeconds(std::max(start, inputEnd - 1.0 / project.sampleRateHz));
+            const auto releaseBeat = edit->tempoSequence.toBeats(lastInput) - startBeat;
+            target->getSequence().addControllerEvent(tracktion::BeatPosition::fromBeats(releaseBeat.inBeats()), 64, 0, nullptr);
         }
 
         for (const auto& [noteId, note] : pattern.notes) {
@@ -241,7 +256,10 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             const auto end = std::min(note.position.value + note.length.value, clip.sourceOffset.value + clip.length.value);
             if (begin >= end) continue;
             const auto noteStart = beatAtClipTick(begin - clip.sourceOffset.value);
-            const auto noteEnd = beatAtClipTick(end - clip.sourceOffset.value);
+            const auto naturalNoteEnd = beatAtClipTick(end - clip.sourceOffset.value);
+            const auto noteEnd = renderSourceEnd ? std::min(naturalNoteEnd, cutoffBeat) : naturalNoteEnd;
+            if (noteStart >= noteEnd) continue;
+
             auto* created = target->getSequence().addNote(note.pitch,
                 tracktion::BeatPosition::fromBeats(noteStart.inBeats()), noteEnd - noteStart, note.velocity, 0, nullptr);
             require(created != nullptr, "Cannot create engine MIDI note");
@@ -261,11 +279,11 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 
 TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engine,
     const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry,
-    const std::optional<project::Project>& renderedPlayback)
+    const std::optional<project::Project>& renderedPlayback, std::optional<double> renderSourceEnd)
     : source_(snapshot), audibility_(project::routingAudibility(*snapshot.project)),
       edit_(prepareEdit(engine, renderedPlayback ? project::ProjectSnapshot {
           std::make_shared<const project::Project>(*renderedPlayback), snapshot.generation, snapshot.revision } : snapshot,
-          store, registry)), snapshots_(*edit_, !renderedPlayback.has_value()), renderedPlayback_(renderedPlayback.has_value()) {}
+          store, registry, renderSourceEnd)), snapshots_(*edit_, !renderedPlayback.has_value()), renderedPlayback_(renderedPlayback.has_value()) {}
 
 storage::PluginSnapshotSource& TracktionProjectRuntime::pluginSnapshots() { return snapshots_; }
 tracktion::engine::Edit& TracktionProjectRuntime::edit() { return *edit_; }

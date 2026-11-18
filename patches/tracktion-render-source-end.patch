@@ -1,0 +1,21 @@
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -1499,2 +1499,9 @@
+
++    if (node && params.forRendering && at.edit.state.hasProperty ("ayotbiRenderSourceEnd"))
++    {
++        const auto cutoff = TimePosition::fromSeconds (static_cast<double> (at.edit.state.getProperty ("ayotbiRenderSourceEnd")));
++        node = makeNode<TimedMutingNode> (std::move (node),
++            juce::Array<TimeRange> { { cutoff, Edit::getMaximumLength() } }, playHeadState);
++    }
++
+     if (node == nullptr && inputTracks.isEmpty() && liveInputNode == nullptr)
+--- a/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp
+@@ -76,4 +76,6 @@
+
+         r.audioFormat = r.engine->getAudioFileFormatManager().getFrozenFileFormat();
++        r.bitDepth = 32;
++        r.ditheringEnabled = false;
+
+         intermediateFile = std::make_unique<juce::TemporaryFile> (r.destFile.withFileExtension (r.audioFormat->getFileExtensions()[0]));

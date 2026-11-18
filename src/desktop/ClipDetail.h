@@ -19,6 +19,7 @@ private:
     void showMidi(const project::Id&, const std::set<project::Id>&);
     void applyGain(double);
     void applyFades();
+    void editSampleAdjustment();
 
     DesktopController& controller_;
     Timeline& timeline_;
@@ -30,7 +31,7 @@ private:
     DragNumberField gain_ { juce::String::fromUTF8("클립 게인 dB") };
     DragNumberField fadeIn_ { juce::String::fromUTF8("페이드 인 ms") }, fadeOut_ { juce::String::fromUTF8("페이드 아웃 ms") };
     juce::TextButton split_ { juce::String::fromUTF8("재생 위치에서 분할") }, erase_ { juce::String::fromUTF8("삭제") },
-        crossfade_ { juce::String::fromUTF8("크로스페이드") };
+        crossfade_ { juce::String::fromUTF8("크로스페이드") }, sampleTiming_ { juce::String::fromUTF8("템포 추종·전조…") };
     juce::ComboBox chooser_;
     std::vector<project::Id> choices_;
     juce::Colour colour_;

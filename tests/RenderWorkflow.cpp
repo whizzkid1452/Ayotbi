@@ -1,9 +1,11 @@
 #include "RenderWorkflow.h"
 #include "desktop/DesktopController.h"
+#include "engine/ProjectEngineBehaviour.h"
 #include "render/RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
 #include "storage/FileIO.h"
 #include <cmath>
+#include <numbers>
 
 namespace ayotbi::desktop::testing {
 namespace {
@@ -15,7 +17,7 @@ template <typename T> T stored(storage::StoreResult<T> value)
     if (const auto* error = std::get_if<storage::StoreError>(&value)) throw std::runtime_error(error->code + ": " + error->message);
     return std::get<T>(std::move(value));
 }
-class Behaviour final : public te::EngineBehaviour {
+class Behaviour final : public ayotbi::engine::ProjectEngineBehaviour {
 public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }
@@ -88,9 +90,65 @@ private:
             require(std::abs(audio.getRMSLevel(channel, 0, audio.getNumSamples()) - expected) < 0.002, "Output sample level differs for " + file.getFileName().toStdString()
                 + ": " + std::to_string(audio.getRMSLevel(channel, 0, audio.getNumSamples())) + " vs " + std::to_string(expected));
     }
+    void verifySampleTiming()
+    {
+        auto file = root_.getChildFile("sample-timing-input.wav");
+        juce::WavAudioFormat wav;
+        auto stream = file.createOutputStream();
+        require(stream != nullptr, "Cannot create sample timing source");
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.release(), 48000, 1, 24, {}, 0));
+        require(writer != nullptr, "Cannot write sample timing source");
+        juce::AudioBuffer<float> input(1, 144000);
+        constexpr double period = 2.0 * std::numbers::pi * 220.0 / 48000.0;
+        for (int frame = 0; frame < input.getNumSamples(); ++frame) {
+            const auto amplitude = frame < 24000 ? 0.0 : frame < 72000 ? 0.25 : 0.1;
+            input.setSample(0, frame, static_cast<float>(amplitude * std::sin(period * frame)));
+        }
+        require(writer->writeFromAudioSampleBuffer(input, 0, input.getNumSamples()), "Cannot finish sample timing source");
+        writer.reset();
+
+        auto folder = root_.getChildFile("sample-timing-song");
+        storage::ProjectStore store(folder.getFullPathName().toStdString());
+        const auto hash = stored(store.importContent(storage::ContentKind::audio, file.getFullPathName().toStdString()));
+        project::Project model;
+        model.id = "sample-timing";
+        model.schemaVersion = project::audioSampleProjectSchema;
+        model.tempoMap.push_back({ "slower", { 4800 }, 90 });
+        model.timeSignatures = { { "five", {}, 5, 4 }, { "seven", { 4800 }, 7, 8 } };
+        model.trackOrder = { "audio" };
+        model.tracks.emplace("audio", project::Track { "Sample" });
+        model.routes.emplace("output", project::Route { "audio" });
+        model.assets.emplace(hash, project::AudioAsset { 48000, 1, { 144000 } });
+        model.audioClips.emplace("sample", project::AudioClip { "audio", hash, { 3840 }, { 24000 }, { 96000 },
+            {}, {}, 0.0, 120.0, 12 });
+        const auto saved = stored(store.save({ std::make_shared<const project::Project>(model), "sample-timing", 0 }, {}));
+        require(stored(store.load()).project == model, "Opening sample timing changed the document");
+
+        project::RenderSettings settings;
+        settings.endSeconds = 5.0;
+        const auto result = stored(render::exportProject(folder, saved.documentHash, {}, settings, root_, [] { return false; }, progress_));
+        require(result.source == model && result.plan.frames == 240000, "Sample timing export lost source or duration");
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(result.folder.getChildFile("mix.wav").createInputStream().release(), true));
+        require(reader != nullptr, "Cannot read captured sample timing render");
+        juce::AudioBuffer<float> output(2, 240000);
+        require(reader->read(&output, 0, 240000, 0, true, true), "Cannot decode sample timing render");
+        const auto rms = [&](double time) { return output.getRMSLevel(0, static_cast<int>(time * 48000), 4800); };
+        require(rms(1.8) < 0.002 && rms(2.18) > 0.12 && rms(3.01) > 0.12
+            && rms(3.5) > 0.045 && rms(3.5) < 0.1 && rms(4.25) > 0.045 && rms(4.6) < 0.002,
+            "WAV window/rate did not follow offset, variable tempo and meter: "
+                + std::to_string(rms(1.8)) + ", " + std::to_string(rms(2.18)) + ", " + std::to_string(rms(3.01))
+                + ", " + std::to_string(rms(3.5)) + ", " + std::to_string(rms(4.25)) + ", " + std::to_string(rms(4.6)));
+        int positiveCrossings = 0;
+        for (int frame = 120001; frame < 132000; ++frame)
+            if (output.getSample(0, frame - 1) <= 0 && output.getSample(0, frame) > 0) ++positiveCrossings;
+        require(positiveCrossings >= 103 && positiveCrossings <= 117, "Octave transposition did not render near 440 Hz");
+    }
+
     void exports()
     {
-        prepare(); const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
+        prepare();
+        verifySampleTiming();
+        const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
         project::RenderSettings settings; settings.endSeconds = 2; settings.stems = { "a", "b", "bus" };
         full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
         require(full_.source == source_ && full_.sourceDocumentHash == documentHash_

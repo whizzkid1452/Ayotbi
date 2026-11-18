@@ -1,6 +1,7 @@
 #include "DesktopController.h"
 #include "NativePluginEditor.h"
 #include "engine/DeviceUpdates.h"
+#include "engine/ProjectEngineBehaviour.h"
 #include "storage/JuceFilePath.h"
 
 #include <cmath>
@@ -10,7 +11,7 @@ namespace te = tracktion::engine;
 namespace model = project;
 namespace {
 
-class DesktopBehaviour final : public te::EngineBehaviour {
+class DesktopBehaviour final : public ayotbi::engine::ProjectEngineBehaviour {
 public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }

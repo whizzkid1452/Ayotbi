@@ -138,11 +138,14 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     for (const auto& [id, clip] : arrangement.audio) {
         const auto& asset = project.assets.at(clip.assetHash);
         const double start = model::secondsAtTicks(project, clip.position);
-        const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
-        const double offset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
-        require(std::isfinite(start + length + offset) && start + length + offset <= 86400, "Audio range exceeds the supported render duration");
+        const double end = model::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+        const double sourceOffset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
+        const auto editStart = TimePosition::fromSeconds(start);
+        // Tracktion converts offset seconds into source beats using the BPM at the clip start.
+        const double offset = clip.sourceBpm ? sourceOffset * *clip.sourceBpm / edit->tempoSequence.getBpmAt(editStart) : sourceOffset;
+        require(std::isfinite(end + offset) && start < end && end + offset <= 86400, "Audio range exceeds the supported render duration");
         checkGain(clip.gainDb);
-        te::ClipPosition position { { TimePosition::fromSeconds(start), TimePosition::fromSeconds(start + length) }, TimeDuration::fromSeconds(offset) };
+        te::ClipPosition position { { editStart, TimePosition::fromSeconds(end) }, TimeDuration::fromSeconds(offset) };
         const auto file = storage::juceFile(store.contentPath(storage::ContentKind::audio, clip.assetHash));
         require(file.existsAsFile(), "Referenced audio asset is missing");
         juce::WavAudioFormat wav;
@@ -155,10 +158,28 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         auto target = tracks.at(clip.trackId)->insertWaveClip(juce::String(id), file, position, false);
         require(target != nullptr, "Cannot create engine audio clip");
         target->state.setProperty("ayotbiId", juce::String(id), nullptr);
-        target->setUsesProxy(false); target->setAutoTempo(false);
+        target->setUsesProxy(false);
+        target->setAutoTempo(false);
+        target->setAutoPitch(false);
+        if (clip.hasSampleAdjustment()) {
+            require(te::TimeStretcher::canProcessFor(te::TimeStretcher::soundtouchBetter), "SoundTouch is unavailable");
+            target->setTimeStretchMode(te::TimeStretcher::soundtouchBetter);
+            target->setPitchChange(static_cast<float>(clip.transposeSemitones));
+            if (clip.sourceBpm) {
+                auto& loop = target->getLoopInfo();
+                loop.setNumerator(4);
+                loop.setDenominator(4);
+                loop.setInMarker(0);
+                loop.setOutMarker(asset.length.value);
+                loop.setNumBeats(static_cast<double>(asset.length.value) / asset.sampleRateHz * *clip.sourceBpm / 60.0);
+                target->setAutoTempo(true);
+            }
+            target->setPosition(position);
+        }
         target->setGainDB(static_cast<float>(clip.gainDb));
-        target->setFadeIn(TimeDuration::fromSeconds(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz));
-        target->setFadeOut(TimeDuration::fromSeconds(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz));
+        target->setFadeIn(TimeDuration::fromSeconds(model::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start));
+        target->setFadeOut(TimeDuration::fromSeconds(end - model::audioClipSecondsAtSample(
+            project, clip, clip.sourceLength.value - clip.fadeOut.value)));
     }
 
     const auto beatAtTick = [&](model::Ticks tick) {

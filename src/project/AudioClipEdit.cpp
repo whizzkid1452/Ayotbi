@@ -19,40 +19,76 @@ void fitFades(AudioClip& clip)
     clip.fadeOut.value = std::min(clip.fadeOut.value, clip.sourceLength.value - clip.fadeIn.value);
 }
 
-}
-
-double secondsAtTicks(const Project& project, Ticks ticks)
+double secondsAtMusicalTicks(const Project& project, long double ticks)
 {
-    if (ticks.value < 0 || project.tempoMap.empty() || project.ticksPerQuarter <= 0)
+    if (!std::isfinite(ticks) || ticks < 0 || project.tempoMap.empty() || project.ticksPerQuarter <= 0)
         return std::numeric_limits<double>::quiet_NaN();
     long double seconds = 0;
     for (std::size_t index = 0; index < project.tempoMap.size(); ++index) {
         const auto& tempo = project.tempoMap[index];
-        if (tempo.position.value >= ticks.value) break;
+        if (tempo.position.value >= ticks) break;
         const auto end = index + 1 < project.tempoMap.size()
-            ? std::min(ticks.value, project.tempoMap[index + 1].position.value) : ticks.value;
-        seconds += static_cast<long double>(end - tempo.position.value) * 60 / project.ticksPerQuarter / tempo.bpm;
+            ? std::min(ticks, static_cast<long double>(project.tempoMap[index + 1].position.value)) : ticks;
+        seconds += (end - tempo.position.value) * 60 / project.ticksPerQuarter / tempo.bpm;
     }
     return static_cast<double>(seconds);
 }
 
-std::optional<Ticks> ticksAtSeconds(const Project& project, double seconds)
+long double musicalTicksAtSeconds(const Project& project, double seconds)
 {
-    if (!std::isfinite(seconds) || seconds < 0 || project.tempoMap.empty() || project.ticksPerQuarter <= 0) return {};
+    const auto invalid = std::numeric_limits<long double>::quiet_NaN();
+    if (!std::isfinite(seconds) || seconds < 0 || project.tempoMap.empty() || project.ticksPerQuarter <= 0) return invalid;
     long double remaining = seconds;
     for (std::size_t index = 0; index < project.tempoMap.size(); ++index) {
         const auto& tempo = project.tempoMap[index];
-        if (!std::isfinite(tempo.bpm) || tempo.bpm <= 0) return {};
+        if (!std::isfinite(tempo.bpm) || tempo.bpm <= 0) return invalid;
         if (index + 1 < project.tempoMap.size()) {
             const long double duration = static_cast<long double>(project.tempoMap[index + 1].position.value - tempo.position.value)
                 * 60 / project.ticksPerQuarter / tempo.bpm;
             if (remaining > duration) { remaining -= duration; continue; }
         }
-        const long double ticks = tempo.position.value + remaining * project.ticksPerQuarter * tempo.bpm / 60;
-        if (ticks < 0 || ticks >= static_cast<long double>(std::numeric_limits<std::int64_t>::max()) - 1) return {};
-        return Ticks { static_cast<std::int64_t>(std::round(ticks)) };
+        return tempo.position.value + remaining * project.ticksPerQuarter * tempo.bpm / 60;
     }
-    return {};
+    return invalid;
+}
+
+long double ticksPerSample(const Project& project, const AudioClip& clip, int sampleRate)
+{
+    return static_cast<long double>(*clip.sourceBpm) * project.ticksPerQuarter / (60.0L * sampleRate);
+}
+
+}
+
+double secondsAtTicks(const Project& project, Ticks ticks)
+{
+    return secondsAtMusicalTicks(project, ticks.value);
+}
+
+std::optional<Ticks> ticksAtSeconds(const Project& project, double seconds)
+{
+    const auto ticks = musicalTicksAtSeconds(project, seconds);
+    if (!std::isfinite(ticks) || ticks < 0 || ticks >= static_cast<long double>(std::numeric_limits<std::int64_t>::max()) - 1)
+        return {};
+
+    return Ticks { static_cast<std::int64_t>(std::round(ticks)) };
+}
+
+double audioClipSecondsAtSample(const Project& project, const AudioClip& clip, long double sample)
+{
+    const auto rate = project.assets.at(clip.assetHash).sampleRateHz;
+    if (clip.sourceBpm)
+        return secondsAtMusicalTicks(project, clip.position.value + sample * ticksPerSample(project, clip, rate));
+
+    return secondsAtTicks(project, clip.position) + static_cast<double>(sample / rate);
+}
+
+long double audioClipSampleAtSeconds(const Project& project, const AudioClip& clip, double seconds)
+{
+    const auto rate = project.assets.at(clip.assetHash).sampleRateHz;
+    if (clip.sourceBpm)
+        return (musicalTicksAtSeconds(project, seconds) - clip.position.value) / ticksPerSample(project, clip, rate);
+
+    return static_cast<long double>(seconds - secondsAtTicks(project, clip.position)) * rate;
 }
 
 AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdit& edit)
@@ -67,9 +103,8 @@ AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdi
         if constexpr (std::is_same_v<Operation, SplitAudioClip>) {
             if (operation.rightClipId.empty() || project.audioClips.contains(operation.rightClipId))
                 return failure(operation.clipId, "duplicate_clip", "The right clip requires a fresh ID");
-            const double elapsed = secondsAtTicks(project, operation.position) - secondsAtTicks(project, clip.position);
-            const long double splitSample = static_cast<long double>(elapsed) * asset->second.sampleRateHz;
-            if (!std::isfinite(elapsed) || splitSample < 1 || splitSample >= clip.sourceLength.value)
+            const auto splitSample = audioClipSampleAtSeconds(project, clip, secondsAtTicks(project, operation.position));
+            if (!std::isfinite(splitSample) || splitSample < 1 || splitSample >= clip.sourceLength.value)
                 return failure(operation.clipId, "invalid_split", "Split position must be strictly inside the clip");
             const auto leftLength = static_cast<std::int64_t>(std::round(splitSample));
             if (leftLength <= 0 || leftLength >= clip.sourceLength.value)
@@ -108,6 +143,14 @@ AudioClipEditResult planAudioClipEdit(const Project& project, const AudioClipEdi
                 if (!std::isfinite(operation.gainDb) || operation.gainDb < -60 || operation.gainDb > 6)
                     return failure(operation.clipId, "invalid_clip_gain", "클립 게인은 -60~+6 dB로 입력해주세요.");
                 clip.gainDb = operation.gainDb;
+            } else if constexpr (std::is_same_v<Operation, AdjustAudioSample>) {
+                if (operation.sourceBpm && !(*operation.sourceBpm >= minSampleBpm && *operation.sourceBpm <= maxSampleBpm))
+                    return failure(operation.clipId, "invalid_sample_bpm", "원본 BPM을 20~300 사이로 입력해주세요.");
+                if (operation.transposeSemitones < -maxSampleTranspose || operation.transposeSemitones > maxSampleTranspose)
+                    return failure(operation.clipId, "invalid_sample_transpose", "전조는 -48~+48 반음 사이로 입력해주세요.");
+
+                clip.sourceBpm = operation.sourceBpm;
+                clip.transposeSemitones = operation.transposeSemitones;
             }
 
             return Apply { { Put<AudioClip> { operation.clipId, clip, PutMode::replace } } };
@@ -132,18 +175,15 @@ AudioClipEditResult planAudioCrossfade(const Project& project, const Id& first, 
         || leftAsset->second.sampleRateHz <= 0 || rightAsset->second.sampleRateHz <= 0)
         return failure(first, "missing_asset", "클립의 원본 오디오를 확인해주세요.");
 
-    const auto leftRate = leftAsset->second.sampleRateHz;
-    const auto rightRate = rightAsset->second.sampleRateHz;
-    const long double leftStart = secondsAtTicks(project, earlier.position);
-    const long double rightStart = secondsAtTicks(project, later.position);
-    const auto leftEnd = leftStart + static_cast<long double>(earlier.sourceLength.value) / leftRate;
-    const auto rightEnd = rightStart + static_cast<long double>(later.sourceLength.value) / rightRate;
+    const auto leftStart = audioClipSecondsAtSample(project, earlier, 0);
+    const auto rightStart = audioClipSecondsAtSample(project, later, 0);
+    const auto leftEnd = audioClipSecondsAtSample(project, earlier, earlier.sourceLength.value);
+    const auto rightEnd = audioClipSecondsAtSample(project, later, later.sourceLength.value);
     if (!(leftStart < rightStart && rightStart < leftEnd && leftEnd < rightEnd))
         return failure(first, "invalid_crossfade_overlap", "앞 클립의 끝과 뒤 클립의 시작이 겹치는 구간이 필요합니다.");
 
-    const auto overlap = leftEnd - rightStart;
-    const auto fadeOut = std::round(overlap * leftRate);
-    const auto fadeIn = std::round(overlap * rightRate);
+    const auto fadeOut = std::round(earlier.sourceLength.value - audioClipSampleAtSeconds(project, earlier, rightStart));
+    const auto fadeIn = std::round(audioClipSampleAtSeconds(project, later, leftEnd));
     if (fadeOut < 1 || fadeIn < 1 || fadeOut > earlier.sourceLength.value - earlier.fadeIn.value
         || fadeIn > later.sourceLength.value - later.fadeOut.value)
         return failure(first, "crossfade_conflicts_with_fade", "겹치는 구간과 기존 바깥쪽 페이드가 클립 길이 안에 있어야 합니다.");

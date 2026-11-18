@@ -20,8 +20,7 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
     if (asset == project.assets.end() || asset->second.sampleRateHz <= 0 || clip.sourceLength.value <= 0
         || clip.position.value < 0 || clip.position.value == std::numeric_limits<std::int64_t>::max()) return {};
 
-    const auto begin = secondsAtTicks(project, clip.position);
-    const auto stop = begin + static_cast<double>(clip.sourceLength.value) / asset->second.sampleRateHz;
+    const auto stop = audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
     auto end = ticksAtSeconds(project, stop);
     if (!end) return {};
 
@@ -34,8 +33,7 @@ std::int64_t sampleAt(const Project& project, const AudioClip& clip, const TakeR
     if (tick == range.begin) return 0;
     if (tick == range.end) return clip.sourceLength.value;
 
-    const auto seconds = secondsAtTicks(project, tick) - secondsAtTicks(project, range.begin);
-    const auto value = std::round(static_cast<long double>(seconds) * project.assets.at(clip.assetHash).sampleRateHz);
+    const auto value = std::round(audioClipSampleAtSeconds(project, clip, secondsAtTicks(project, tick)));
     if (value <= 0) return 0;
     if (value >= static_cast<long double>(clip.sourceLength.value)) return clip.sourceLength.value;
     return static_cast<std::int64_t>(value);

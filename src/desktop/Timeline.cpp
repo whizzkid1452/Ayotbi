@@ -324,9 +324,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     const auto audioDuration = [&](const auto& clips) {
         for (const auto& [id, clip] : clips) {
             (void)id;
-            const auto& asset = project.assets.at(clip.assetHash);
-            duration = std::max(duration, project::secondsAtTicks(project, clip.position)
-                + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz + 4);
+            duration = std::max(duration, project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value) + 4);
         }
     };
     const auto midiDuration = [&](const auto& clips) {
@@ -547,9 +545,9 @@ juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::AudioClip& clip) const
 {
-    const auto& asset = project.assets.at(clip.assetHash);
-    return clipBounds(project, clip.trackId, project::secondsAtTicks(project, clip.position),
-        static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz);
+    const auto start = project::secondsAtTicks(project, clip.position);
+    const auto end = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+    return clipBounds(project, clip.trackId, start, end - start);
 }
 
 juce::Rectangle<int> Timeline::clipBounds(const project::Project& project, const project::MidiClip& clip) const
@@ -932,25 +930,55 @@ void Timeline::paint(juce::Graphics& g)
             const auto& clip = clipForPaint(id, stored);
             if (clip.trackId != trackId) return;
             const auto& asset = project.assets.at(clip.assetHash);
-            const double length = static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz;
-            const auto bounds = clipBounds(project, clip);
+            const auto start = project::secondsAtTicks(project, clip.position);
+            const auto end = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+            const auto bounds = clipBounds(project, clip.trackId, start, end - start);
             if (!bounds.intersects(visible)) return;
             paintClipSurface(g, bounds, colour, selected_.contains(id));
             g.setColour(background);
             g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-            const auto label = comp ? juce::String::fromUTF8("컴프") : juce::String(track.name);
+            auto label = comp ? juce::String::fromUTF8("컴프") : juce::String(track.name);
+            if (clip.sourceBpm) label += juce::String::fromUTF8(" · ") + juce::String(*clip.sourceBpm) + " BPM";
+            if (clip.transposeSemitones != 0) {
+                label += juce::String::fromUTF8(" · ");
+                if (clip.transposeSemitones > 0) label += "+";
+                label += juce::String(clip.transposeSemitones) + " st";
+            }
             g.drawText(label, bounds.reduced(16, 0).withHeight(21), juce::Justification::centredLeft);
             g.setColour(colour);
-            auto wave = bounds.reduced(3).withTrimmedTop(24);
+            const auto wave = bounds.reduced(3).withTrimmedTop(24);
             const auto drawn = wave.getIntersection(visible);
             if (!drawn.isEmpty()) {
-                const double offset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
-                const double from = offset + length * (drawn.getX() - wave.getX()) / wave.getWidth();
-                const double to = offset + length * (drawn.getRight() - wave.getX()) / wave.getWidth();
-                thumbnail(clip.assetHash).drawChannels(g, drawn, from, to, 1.0f);
+                const auto sourceTime = [&](int x) {
+                    const auto time = start + (end - start) * (x - wave.getX()) / wave.getWidth();
+                    const auto sample = std::clamp(project::audioClipSampleAtSeconds(project, clip, time), 0.0L,
+                        static_cast<long double>(clip.sourceLength.value));
+                    return static_cast<double>((clip.sourceOffset.value + sample) / asset.sampleRateHz);
+                };
+                const auto draw = [&](int first, int last) {
+                    thumbnail(clip.assetHash).drawChannels(g, drawn.withX(first).withWidth(last - first),
+                        sourceTime(first), sourceTime(last), 1.0f);
+                };
+                auto first = drawn.getX();
+                if (clip.sourceBpm) {
+                    for (const auto& tempo : project.tempoMap) {
+                        if (tempo.position <= clip.position) continue;
+
+                        const auto boundary = project::secondsAtTicks(project, tempo.position);
+                        if (boundary >= end) break;
+
+                        const int pixel = wave.getX() + static_cast<int>(std::round(wave.getWidth() * (boundary - start) / (end - start)));
+                        if (pixel <= first || pixel >= drawn.getRight()) continue;
+
+                        draw(first, pixel);
+                        first = pixel;
+                    }
+                }
+                draw(first, drawn.getRight());
             }
-            const float fadeIn = static_cast<float>(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * zoom());
-            const float fadeOut = static_cast<float>(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * zoom());
+            const auto fadeIn = static_cast<float>((project::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start) * zoom());
+            const auto fadeOutAt = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value - clip.fadeOut.value);
+            const auto fadeOut = static_cast<float>((end - fadeOutAt) * zoom());
             g.setColour(colour.withAlpha(0.75f));
             const auto waveTop = static_cast<float>(bounds.getY() + 21);
             if (fadeIn > 0) g.drawLine(static_cast<float>(bounds.getX()), static_cast<float>(bounds.getBottom()),
@@ -1288,6 +1316,12 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     const auto& asset = project.assets.at(original.assetHash);
     auto preview = original;
     const double start = project::secondsAtTicks(project, original.position);
+    const auto end = project::audioClipSecondsAtSample(project, original, original.sourceLength.value);
+    const auto sampleAt = [&](double seconds, std::int64_t minimum, std::int64_t maximum) {
+        const auto sample = project::audioClipSampleAtSeconds(project, original, std::max(0.0, seconds));
+        return static_cast<std::int64_t>(std::round(std::clamp(sample, static_cast<long double>(minimum),
+            static_cast<long double>(maximum))));
+    };
     const auto snappedDelta = [&](double edge) {
         if (gesture.gridDivision == project::GridDivision::off || delta == 0.0) return delta;
         const auto ticks = project::ticksAtSeconds(project, std::max(0.0, edge + delta));
@@ -1295,25 +1329,25 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         return project::secondsAtTicks(project, project::snapTimelineTicks(project, *ticks, gesture.gridDivision, zoom())) - edge;
     };
 
-    if (gesture.mode == DragMode::fadeIn || gesture.mode == DragMode::fadeOut) {
-        const auto samples = static_cast<std::int64_t>(std::llround(delta * asset.sampleRateHz));
-        if (gesture.mode == DragMode::fadeIn)
-            preview.fadeIn.value = std::clamp(original.fadeIn.value + samples, std::int64_t { 0 },
-                original.sourceLength.value - original.fadeOut.value);
-        else
-            preview.fadeOut.value = std::clamp(original.fadeOut.value - samples, std::int64_t { 0 },
-                original.sourceLength.value - original.fadeIn.value);
+    if (gesture.mode == DragMode::fadeIn) {
+        const auto edge = project::audioClipSecondsAtSample(project, original, original.fadeIn.value);
+        preview.fadeIn.value = sampleAt(edge + delta, 0, original.sourceLength.value - original.fadeOut.value);
+    } else if (gesture.mode == DragMode::fadeOut) {
+        const auto edge = project::audioClipSecondsAtSample(project, original, original.sourceLength.value - original.fadeOut.value);
+        preview.fadeOut.value = original.sourceLength.value - sampleAt(edge + delta, original.fadeIn.value, original.sourceLength.value);
     } else if (gesture.mode == DragMode::trimLeft) {
-        const auto earliest = std::max(-original.sourceOffset.value, -static_cast<std::int64_t>(std::floor(start * asset.sampleRateHz)));
-        const auto samples = juce::jlimit(earliest, original.sourceLength.value - 1, static_cast<std::int64_t>(std::llround(snappedDelta(start) * asset.sampleRateHz)));
-        preview.sourceOffset.value += samples; preview.sourceLength.value -= samples;
-        const auto position = project::ticksAtSeconds(project, std::max(0.0, start + static_cast<double>(samples) / asset.sampleRateHz));
+        const auto projectStart = std::ceil(project::audioClipSampleAtSeconds(project, original, 0.0));
+        const auto earliest = static_cast<std::int64_t>(std::max(projectStart, -static_cast<long double>(original.sourceOffset.value)));
+        const auto samples = sampleAt(start + snappedDelta(start), earliest, original.sourceLength.value - 1);
+        const auto seconds = project::audioClipSecondsAtSample(project, original, samples);
+        const auto position = project::ticksAtSeconds(project, seconds);
         if (!position) return;
+
+        preview.sourceOffset.value += samples;
+        preview.sourceLength.value -= samples;
         preview.position = *position;
     } else {
-        const auto end = start + static_cast<double>(original.sourceLength.value) / asset.sampleRateHz;
-        preview.sourceLength.value = juce::jlimit(std::int64_t { 1 }, asset.length.value - original.sourceOffset.value,
-            original.sourceLength.value + static_cast<std::int64_t>(std::llround(snappedDelta(end) * asset.sampleRateHz)));
+        preview.sourceLength.value = sampleAt(end + snappedDelta(end), 1, asset.length.value - original.sourceOffset.value);
     }
     preview.fadeIn.value = std::min(preview.fadeIn.value, preview.sourceLength.value);
     preview.fadeOut.value = std::min(preview.fadeOut.value, preview.sourceLength.value - preview.fadeIn.value);

@@ -15,8 +15,7 @@ double projectEndSeconds(const Project& model)
     const auto arrangement = arrangementClips(model);
     for (const auto& [id, clip] : arrangement.audio) {
         (void) id;
-        end = std::max(end, secondsAtTicks(model, clip.position)
-            + static_cast<double>(clip.sourceLength.value) / model.assets.at(clip.assetHash).sampleRateHz);
+        end = std::max(end, audioClipSecondsAtSample(model, clip, clip.sourceLength.value));
     }
     for (const auto& [id, clip] : arrangement.midi) {
         (void) id;

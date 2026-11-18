@@ -1,4 +1,5 @@
 #include "RenderJob.h"
+#include "engine/ProjectEngineBehaviour.h"
 #include "storage/FileIO.h"
 #include <ayotbi/BuildInfo.h>
 
@@ -8,7 +9,7 @@ namespace te = tracktion::engine;
 using Json = nlohmann::json;
 std::filesystem::path path(const juce::File& file) { return std::filesystem::u8path(file.getFullPathName().toStdString()); }
 void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
-class Behaviour final : public te::EngineBehaviour {
+class Behaviour final : public ayotbi::engine::ProjectEngineBehaviour {
 public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }

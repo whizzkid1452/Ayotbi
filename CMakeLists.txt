@@ -137,7 +137,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0
-        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0 TRACKTION_LOG_ENABLED=1)
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1 TRACKTION_LOG_ENABLED=1)
     target_link_libraries(Ayotbi PRIVATE
         ayotbi_session ayotbi_version tracktion::tracktion_engine juce::juce_audio_utils juce::juce_cryptography nlohmann_json::nlohmann_json
         juce::juce_recommended_config_flags
@@ -194,7 +194,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiRenderWorker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiRenderWorker PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=0
-        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
     target_link_libraries(AyotbiRenderWorker PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_cryptography
         nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
     add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
@@ -220,7 +220,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
-        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)

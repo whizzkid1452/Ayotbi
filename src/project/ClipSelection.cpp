@@ -72,9 +72,7 @@ std::variant<ClipClipboard, ValidationIssues> copyClips(const ProjectSnapshot& s
     for (const auto& id : ids) {
         if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
             const auto& clip = audio->second;
-            const auto& asset = project.assets.at(clip.assetHash);
-            const auto end = ticksAtSeconds(project, secondsAtTicks(project, clip.position)
-                + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz);
+            const auto end = ticksAtSeconds(project, audioClipSecondsAtSample(project, clip, clip.sourceLength.value));
             if (!end) return failure(id, "invalid_range", "The audio clip range cannot be expressed in ticks");
 
             result.begin = std::min(result.begin, clip.position);

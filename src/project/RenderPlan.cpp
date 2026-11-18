@@ -68,6 +68,12 @@ Project isolateRenderTrack(const Project& model, const Id& id)
     if (!model.tracks.contains(id)) throw std::invalid_argument("렌더할 트랙이 없습니다.");
     auto isolated = model;
     for (auto& [trackId, track] : isolated.tracks) track.solo = trackId == id;
+
+    // The instrument stem carries its main output. Auxiliary stems are selected by their bus tracks.
+    std::erase_if(isolated.routes, [&](const auto& entry) {
+        const auto& route = entry.second;
+        return route.sourceTrackId == id && route.instrumentOutput.has_value();
+    });
     return isolated;
 }
 

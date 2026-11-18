@@ -31,13 +31,16 @@ RoutingEditResult planRoutingEdit(const Project& project, const RoutingEdit& edi
             const bool exists = candidate.routes.contains(operation.routeId);
             if (exists != (operation.mode == PutMode::replace)) return failure("route_identity", "수정할 연결이 없거나 새 연결 ID가 중복됩니다.");
             if (exists && (candidate.routes.at(operation.routeId).sourceTrackId != operation.route.sourceTrackId
-                || candidate.routes.at(operation.routeId).kind != operation.route.kind))
+                || candidate.routes.at(operation.routeId).kind != operation.route.kind
+                || candidate.routes.at(operation.routeId).instrumentOutput != operation.route.instrumentOutput))
                 return failure("route_identity", "연결의 원본 트랙과 종류는 바꿀 수 없습니다.");
             candidate.routes.insert_or_assign(operation.routeId, operation.route);
+            if (operation.route.instrumentOutput)
+                candidate.schemaVersion = std::max(candidate.schemaVersion, instrumentOutputProjectSchema);
             apply.commands = { Put<Route> { operation.routeId, operation.route, operation.mode } };
         } else if constexpr (std::is_same_v<Operation, RemoveSend>) {
             const auto route = candidate.routes.find(operation.routeId);
-            if (route == candidate.routes.end() || route->second.kind != RouteKind::send)
+            if (route == candidate.routes.end() || route->second.kind == RouteKind::output)
                 return failure("missing_send", "삭제할 센드를 선택해주세요. 출력 연결은 삭제할 수 없습니다.");
             candidate.routes.erase(route); apply.commands = { Erase<Route> { operation.routeId } };
         } else {
@@ -69,7 +72,7 @@ RoutingEditResult planRoutingEdit(const Project& project, const RoutingEdit& edi
                     apply.commands.push_back(Erase<AutomationLane> { it->first }); it = candidate.automation.erase(it);
                 } else ++it;
             for (auto it = candidate.routes.begin(); it != candidate.routes.end();) {
-                if (it->second.sourceTrackId == operation.trackId || (it->second.destinationTrackId == operation.trackId && it->second.kind == RouteKind::send)) {
+                if (it->second.sourceTrackId == operation.trackId || (it->second.destinationTrackId == operation.trackId && it->second.kind != RouteKind::output)) {
                     apply.commands.push_back(Erase<Route> { it->first }); it = candidate.routes.erase(it);
                 } else {
                     if (it->second.destinationTrackId == operation.trackId) {

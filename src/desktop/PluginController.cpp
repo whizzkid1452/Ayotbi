@@ -108,6 +108,59 @@ bool DesktopController::replacePlugin(const project::Id& trackId, const project:
         juce::Uuid().toString().toStdString(), std::move(plugin) }, expected);
 }
 
+std::vector<engine::InstrumentOutputBus> DesktopController::instrumentOutputs(const project::Id& id) const
+{
+    auto* plugin = findNativePlugin(runtime().edit(), id);
+    if (!plugin) return {};
+
+    return engine::instrumentOutputBuses(*plugin);
+}
+
+bool DesktopController::setInstrumentOutput(const project::Id& pluginId, int busIndex,
+    std::optional<project::Id> destination, const project::ProjectSnapshot& expected)
+{
+    if (editingLocked() || busy() || inputActive() || playing()) return false;
+
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision
+        || !current.project->plugins.contains(pluginId)) {
+        changed(juce::String::fromUTF8("프로젝트나 악기가 변경되었습니다. 다시 선택해주세요."));
+        return false;
+    }
+
+    const auto& project = *current.project;
+    const auto owner = std::ranges::find_if(project.tracks, [&](const auto& entry) {
+        const auto& chain = entry.second.pluginChain;
+        return !chain.empty() && chain.front() == pluginId;
+    });
+    if (owner == project.tracks.end()) return false;
+
+    const project::InstrumentOutput address { pluginId, busIndex };
+    const auto connection = std::ranges::find_if(project.routes, [&](const auto& entry) {
+        return entry.second.instrumentOutput == address;
+    });
+    if (!destination)
+        return connection == project.routes.end() || editRouting(project::RemoveSend { connection->first }, current);
+
+    const auto outputs = instrumentOutputs(pluginId);
+    if (std::ranges::none_of(outputs, [busIndex](const auto& port) { return port.index == busIndex; })) {
+        changed(juce::String::fromUTF8("이 VST3의 보조 출력이 비활성 상태입니다."));
+        return false;
+    }
+
+    if (connection != project.routes.end()) {
+        auto route = connection->second;
+        if (route.destinationTrackId == destination) return true;
+
+        route.destinationTrackId = std::move(destination);
+        return editRouting(project::SetRoute { connection->first, std::move(route) }, current);
+    }
+
+    const auto routeId = juce::Uuid().toString().toStdString();
+    return editRouting(project::SetRoute { routeId,
+        { owner->first, std::move(destination), project::RouteKind::instrumentOutput, 0, false, address }, project::PutMode::create }, current);
+}
+
 bool DesktopController::hasPluginSidechainInput(const project::Id& id) const
 {
     const auto* plugin = findNativePlugin(runtime().edit(), id);

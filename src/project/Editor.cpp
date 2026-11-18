@@ -146,6 +146,8 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
     values.insert_or_assign(c.id, c.value);
     if constexpr (std::is_same_v<T, Plugin>)
         if (c.value.sidechainSource) p.schemaVersion = std::max(p.schemaVersion, sidechainProjectSchema);
+    if constexpr (std::is_same_v<T, Route>)
+        if (c.value.instrumentOutput) p.schemaVersion = std::max(p.schemaVersion, instrumentOutputProjectSchema);
     if constexpr (std::is_same_v<T, Pattern>)
         if (!c.value.controls.empty()) p.schemaVersion = std::max(p.schemaVersion, 2);
     if constexpr (std::is_same_v<T, TrackFolder>)

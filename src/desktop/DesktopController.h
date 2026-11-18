@@ -220,6 +220,9 @@ public:
     bool openPluginEditor(const project::Id&, const project::ProjectSnapshot& expected);
     void exportPluginPreset(const project::Id&, const juce::File&, const project::ProjectSnapshot& expected);
     void applyPluginPreset(const project::Id&, const juce::File&, const project::ProjectSnapshot& expected);
+    [[nodiscard]] std::vector<engine::InstrumentOutputBus> instrumentOutputs(const project::Id&) const;
+    bool setInstrumentOutput(const project::Id&, int busIndex, std::optional<project::Id> destination,
+        const project::ProjectSnapshot& expected);
     [[nodiscard]] bool hasPluginSidechainInput(const project::Id&) const;
     bool setPluginSidechain(const project::Id&, std::optional<project::Id> source, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<std::pair<std::string, juce::String>> pluginParameters(const project::Id&) const;

@@ -96,8 +96,12 @@ private:
         selectTrack(); juce::String text;
         for (const auto& track : trackIds_) for (const auto& [id, route] : observed_.project->routes) {
             (void)id; if (route.sourceTrackId != track) continue;
-            text << trackName(track) << (route.kind == project::RouteKind::output ? korean("  →  출력  →  ") : route.preFader ? korean("  →  볼륨 전 센드  →  ") : korean("  →  볼륨 후 센드  →  "))
-                 << trackName(route.destinationTrackId) << "    " << juce::String(route.gainDb, 2) << " dB\n";
+            juce::String label;
+            if (route.instrumentOutput) label = korean("  →  악기 출력 ") + juce::String(route.instrumentOutput->busIndex + 1) + korean("  →  ");
+            else if (route.kind == project::RouteKind::output) label = korean("  →  출력  →  ");
+            else label = route.preFader ? korean("  →  볼륨 전 센드  →  ") : korean("  →  볼륨 후 센드  →  ");
+
+            text << trackName(track) << label << trackName(route.destinationTrackId) << "    " << juce::String(route.gainDb, 2) << " dB\n";
         }
         graph_.setText(text, false); updateAvailability();
     }
@@ -109,7 +113,7 @@ private:
         for (const auto& id : trackIds_) if (id != selectedTrack() && observed_.project->tracks.at(id).kind == project::TrackKind::bus) {
             destinations_.push_back(id); destination_.addItem(trackName(id), static_cast<int>(destinations_.size()));
         }
-        for (const auto& [id, route] : observed_.project->routes) if (route.sourceTrackId == selectedTrack()) {
+        for (const auto& [id, route] : observed_.project->routes) if (route.sourceTrackId == selectedTrack() && !route.instrumentOutput) {
             routeIds_.push_back(id); routes_.addItem((route.kind == project::RouteKind::output ? korean("출력 → ") : korean("센드 → ")) + trackName(route.destinationTrackId), static_cast<int>(routeIds_.size()));
         }
         auto selected = std::find(routeIds_.begin(), routeIds_.end(), previousRoute);

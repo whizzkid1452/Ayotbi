@@ -343,12 +343,29 @@ ValidationIssues validateProject(const Project& project)
 
     std::map<Id, int> outputs;
     std::map<Id, std::vector<Id>> adjacency;
+    std::set<std::pair<Id, int>> instrumentOutputs;
     for (const auto& [id, route] : project.routes) {
         const auto path = "routes/" + id;
         registerId(id, path);
         trackExists(route.sourceTrackId, path + "/sourceTrackId");
-        check(route.kind == RouteKind::output || route.kind == RouteKind::send,
+        const bool instrument = route.kind == RouteKind::instrumentOutput;
+        check(route.kind == RouteKind::output || route.kind == RouteKind::send || instrument,
               path, "invalid_route_kind", "Unknown route kind");
+        check(instrument == route.instrumentOutput.has_value(), path, "invalid_instrument_output", "Instrument output must identify a plugin and bus");
+        if (route.instrumentOutput) {
+            const auto& output = *route.instrumentOutput;
+            const auto plugin = project.plugins.find(output.pluginId);
+            const auto track = project.tracks.find(route.sourceTrackId);
+            check(project.schemaVersion >= instrumentOutputProjectSchema, path, "unsupported_instrument_output", "Instrument outputs require schema 11 or newer");
+            check(track != project.tracks.end() && track->second.kind == TrackKind::midi
+                && !track->second.pluginChain.empty() && track->second.pluginChain.front() == output.pluginId
+                && plugin != project.plugins.end() && plugin->second.format == PluginFormat::vst3,
+                path, "invalid_instrument_output_source", "Instrument output requires the first VST3 on a MIDI track");
+            check(route.destinationTrackId.has_value() && !route.preFader, path, "invalid_instrument_output_target", "Instrument outputs must route directly to a bus");
+            check(output.busIndex > 0 && output.busIndex <= maxInstrumentOutputBus, path, "invalid_instrument_output_bus", "Invalid auxiliary output index");
+            check(instrumentOutputs.emplace(output.pluginId, output.busIndex).second,
+                path, "duplicate_instrument_output", "Each instrument output can feed one bus track");
+        }
         if (route.kind == RouteKind::output) {
             ++outputs[route.sourceTrackId];
             check(!route.preFader, path, "invalid_output_route", "Only sends can be pre-fader");

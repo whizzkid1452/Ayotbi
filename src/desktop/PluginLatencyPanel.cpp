@@ -11,12 +11,13 @@ public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
         setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
-        for (auto* button : { &editor_, &parameters_, &preset_, &sidechain_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
+        for (auto* button : { &editor_, &parameters_, &preset_, &sidechain_, &outputs_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
 
         editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
         parameters_.onClick = [this] { chooseParameter(); };
         preset_.onClick = [this] { choosePresetAction(); };
         sidechain_.onClick = [this] { chooseSidechainSource(); };
+        outputs_.onClick = [this] { chooseInstrumentOutputs(); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
         earlier_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::earlier, source_); };
         later_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::later, source_); };
@@ -60,6 +61,17 @@ public:
             sidechain_.setButtonText(text("사이드체인"));
         }
         sidechain_.setTooltip(sidechain_.getButtonText());
+
+        const auto outputBuses = controller_.instrumentOutputs(id_);
+        const auto connectedOutputs = std::ranges::count_if(source.project->routes, [&](const auto& entry) {
+            const auto& output = entry.second.instrumentOutput;
+            return output && output->pluginId == id_;
+        });
+        outputs_.setVisible(!outputBuses.empty() || connectedOutputs > 0);
+        outputs_.setEnabled(available && !controller_.playing() && !controller_.editingLocked());
+        outputs_.setTitle(name_ + text(" 보조 출력 라우팅"));
+        outputs_.setButtonText(connectedOutputs > 0 ? text("출력 ") + juce::String(connectedOutputs) : text("멀티아웃"));
+        resized();
         earlier_.setTitle(name_ + text(" 위로 이동"));
         later_.setTitle(name_ + text(" 아래로 이동"));
         replace_.setTitle(name_ + text(" 교체"));
@@ -73,7 +85,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(workspaceColours::raised); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
-        if (sidechain_.isVisible()) {
+        if (sidechain_.isVisible() || outputs_.isVisible()) {
             g.drawFittedText(name_, 468, 7, 164, 30, juce::Justification::centredLeft, 2);
             g.setColour(workspaceColours::secondary);
             g.drawText(delay_, 468, 38, 164, 18, juce::Justification::centredLeft);
@@ -89,7 +101,13 @@ public:
         editor_.setBounds(82, 16, 80, 32);
         parameters_.setBounds(166, 16, 92, 32);
         preset_.setBounds(264, 16, 78, 32);
-        sidechain_.setBounds(348, 16, 112, 32);
+        if (sidechain_.isVisible() && outputs_.isVisible()) {
+            sidechain_.setBounds(348, 6, 112, 24);
+            outputs_.setBounds(348, 34, 112, 24);
+        } else {
+            sidechain_.setBounds(348, 16, 112, 32);
+            outputs_.setBounds(348, 16, 112, 32);
+        }
         earlier_.setBounds(645, 16, 62, 32);
         later_.setBounds(714, 16, 62, 32);
         replace_.setBounds(783, 16, 62, 32);
@@ -133,6 +151,45 @@ private:
                 const auto value = static_cast<float>(input.getDoubleValue());
                 safe->controller_.setPluginParameter(safe->id_, key, value, source);
             }), false);
+    }
+
+    void chooseInstrumentOutputs()
+    {
+        const auto safe = juce::Component::SafePointer<PluginRow>(this);
+        const auto ports = controller_.instrumentOutputs(id_);
+        const auto& project = *source_.project;
+        juce::PopupMenu outputs;
+        for (const auto& port : ports) {
+            const project::InstrumentOutput address { id_, port.index };
+            const auto existing = std::ranges::find_if(project.routes, [&](const auto& entry) {
+                return entry.second.instrumentOutput == address;
+            });
+            const auto selected = existing == project.routes.end() ? std::optional<project::Id> {} : existing->second.destinationTrackId;
+            const auto connect = [safe, source = source_, index = port.index](std::optional<project::Id> bus) {
+                if (safe) safe->controller_.setInstrumentOutput(safe->id_, index, std::move(bus), source);
+            };
+
+            juce::PopupMenu choices;
+            choices.addItem(text("연결 해제"), selected.has_value(), false, [connect] { connect({}); });
+            choices.addSeparator();
+            for (const auto& trackId : project.trackOrder) {
+                const auto& track = project.tracks.at(trackId);
+                if (track.kind != project::TrackKind::bus) continue;
+
+                choices.addItem(juce::String::fromUTF8(track.name.c_str()), track.enabled, selected == trackId,
+                    [connect, trackId] { connect(trackId); });
+            }
+            if (choices.getNumItems() < 3)
+                choices.addItem(1, text("라우팅에서 버스 트랙을 추가하세요"), false);
+
+            auto title = port.name.isNotEmpty() ? port.name : text("출력 ") + juce::String(port.index + 1);
+            if (selected) title += text(" · ") + juce::String::fromUTF8(project.tracks.at(*selected).name.c_str());
+
+            outputs.addSubMenu(title, choices);
+        }
+        if (ports.empty()) outputs.addItem(1, text("사용 가능한 보조 출력이 없습니다"), false);
+
+        outputs.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(outputs_));
     }
 
     void chooseSidechainSource()
@@ -208,7 +265,7 @@ private:
     project::ProjectSnapshot source_;
     juce::ToggleButton bypass_;
     juce::TextButton parameters_ { text("파라미터") }, preset_ { text("프리셋") };
-    juce::TextButton sidechain_ { text("사이드체인") };
+    juce::TextButton sidechain_ { text("사이드체인") }, outputs_ { text("멀티아웃") };
     juce::TextButton editor_ { text("편집기") }, earlier_ { text("위로") }, later_ { text("아래로") };
     juce::TextButton replace_ { text("교체") }, remove_ { text("삭제") };
     juce::String name_, delay_;

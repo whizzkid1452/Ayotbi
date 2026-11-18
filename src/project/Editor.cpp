@@ -30,8 +30,12 @@ std::optional<ValidationIssue> validateRequest(const EditRequest& request, const
         return ValidationIssue { "request", "unsupported_command_version", "Only command version 1 is supported" };
     if (request.undoGroup && (!validRequestId(*request.undoGroup) || !std::holds_alternative<Apply>(request.action)))
         return ValidationIssue { "request", "invalid_undo_group", "Undo groups require a valid ID and an Apply action" };
-    if (const auto* apply = std::get_if<Apply>(&request.action); apply && apply->commands.size() > 4096)
-        return ValidationIssue { "request", "too_many_commands", "A transaction may contain at most 4096 commands" };
+    if (const auto* apply = std::get_if<Apply>(&request.action)) {
+        if (apply->commands.size() > 4096)
+            return ValidationIssue { "request", "too_many_commands", "A transaction may contain at most 4096 commands" };
+        if (apply->pluginUndoState && request.undoGroup)
+            return ValidationIssue { "request", "invalid_undo_group", "Preset replacement cannot be joined to other edits" };
+    }
 
     return std::nullopt;
 }
@@ -81,6 +85,7 @@ std::string fingerprint(const EditRequest& request)
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
         j["commands"] = Json::array();
         for (const auto& command : apply->commands) j["commands"].push_back(commandJson(command));
+        if (apply->pluginUndoState) j["pluginUndoState"] = commandJson(Command { *apply->pluginUndoState });
     }
     encodeFloatBits(j);
     return j.dump();
@@ -206,6 +211,12 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
     std::sort(changes.begin(), changes.end());
     return changes;
 }
+
+bool equivalentPluginAddress(const Plugin& a, const Plugin& b)
+{
+    return a.format == b.format && a.identifier == b.identifier && a.bypassed == b.bypassed;
+}
+
 }
 
 Editor::Editor(Project project, Id generation, std::size_t undoLimit, std::size_t requestLimit)
@@ -238,7 +249,24 @@ EditPreviewResult Editor::evaluate(const EditRequest& request) const
 
     auto source = snapshot();
     auto target = source.project;
+    std::shared_ptr<const Project> undoProject;
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
+        if (const auto& undo = apply->pluginUndoState) {
+            const auto current = target->plugins.find(undo->id);
+            const auto* preset = apply->commands.size() == 1 ? std::get_if<Put<Plugin>>(&apply->commands.front()) : nullptr;
+            if (current == target->plugins.end() || !preset || preset->id != undo->id
+                || preset->mode != PutMode::replace || undo->mode != PutMode::replace
+                || !preset->value.stateHash || !undo->value.stateHash
+                || !equivalentPluginAddress(preset->value, current->second) || !equivalentPluginAddress(undo->value, current->second))
+                return ValidationIssues { { "plugins/" + undo->id, "invalid_undo_state", "Preset and captured state must target the same plugin" } };
+
+            auto restored = *target;
+            restored.plugins.at(undo->id) = undo->value;
+            auto validation = validateProject(restored);
+            if (!validation.empty()) return validation;
+
+            undoProject = std::make_shared<const Project>(std::move(restored));
+        }
         Project candidate = *target;
         for (std::size_t i = 0; i < apply->commands.size(); ++i) {
             auto issue = std::visit([&](const auto& command) { return applyCommand(candidate, command); }, apply->commands[i]);
@@ -261,10 +289,10 @@ EditPreviewResult Editor::evaluate(const EditRequest& request) const
         target = history_[cursor_ + 1];
     }
 
-    auto changes = changedPaths(*source.project, *target);
+    auto changes = changedPaths(undoProject ? *undoProject : *source.project, *target);
     if (!changes.empty() && revision_ == std::numeric_limits<Revision>::max())
         return ValidationIssues { { "request", "revision_exhausted", "Activate a new generation before continuing" } };
-    return EditPreview { std::move(source), std::move(target), std::move(changes) };
+    return EditPreview { std::move(source), std::move(target), std::move(changes), std::move(undoProject) };
 }
 
 EditPreviewResult Editor::preview(const EditRequest& request) const
@@ -319,6 +347,7 @@ EditResult Editor::execute(const EditRequest& request, const SnapshotValidator& 
     if (std::holds_alternative<Apply>(request.action)) {
         const bool join = request.undoGroup && request.undoGroup == undoGroup_ && cursor_ > 0 && cursor_ + 1 == history_.size();
         nextHistory.erase(nextHistory.begin() + static_cast<std::ptrdiff_t>(cursor_ + 1), nextHistory.end());
+        if (preview.undoProject) nextHistory[cursor_] = std::move(preview.undoProject);
         if (join) nextHistory.back() = std::move(preview.candidate);
         else nextHistory.push_back(std::move(preview.candidate));
         if (nextHistory.size() > undoLimit_ + 1) nextHistory.erase(nextHistory.begin());

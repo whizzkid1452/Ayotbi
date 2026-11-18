@@ -11,10 +11,11 @@ public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
         setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
-        for (auto* button : { &editor_, &parameters_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
+        for (auto* button : { &editor_, &parameters_, &preset_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
 
         editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
         parameters_.onClick = [this] { chooseParameter(); };
+        preset_.onClick = [this] { choosePresetAction(); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
         earlier_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::earlier, source_); };
         later_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::later, source_); };
@@ -42,6 +43,8 @@ public:
         editor_.setTitle(name_ + text(" 편집기 열기"));
         editor_.setEnabled(available);
         parameters_.setEnabled(available);
+        preset_.setEnabled(available && !controller_.playing() && !controller_.editingLocked()
+            && source.project->plugins.at(id_).format == project::PluginFormat::vst3);
         earlier_.setTitle(name_ + text(" 위로 이동"));
         later_.setTitle(name_ + text(" 아래로 이동"));
         replace_.setTitle(name_ + text(" 교체"));
@@ -55,14 +58,15 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(workspaceColours::raised); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
-        g.drawFittedText(name_, 266, 10, 169, 42, juce::Justification::centredLeft, 2);
-        g.setColour(workspaceColours::secondary); g.drawText(delay_, 440, 18, 195, 28, juce::Justification::centredLeft);
+        g.drawFittedText(name_, 348, 10, 155, 42, juce::Justification::centredLeft, 2);
+        g.setColour(workspaceColours::secondary); g.drawText(delay_, 510, 18, 125, 28, juce::Justification::centredLeft);
     }
     void resized() override
     {
         bypass_.setBounds(14, 16, 66, 32);
         editor_.setBounds(82, 16, 80, 32);
         parameters_.setBounds(166, 16, 92, 32);
+        preset_.setBounds(264, 16, 78, 32);
         earlier_.setBounds(645, 16, 62, 32);
         later_.setBounds(714, 16, 62, 32);
         replace_.setBounds(783, 16, 62, 32);
@@ -108,6 +112,34 @@ private:
             }), false);
     }
 
+    void choosePresetAction()
+    {
+        const auto safe = juce::Component::SafePointer<PluginRow>(this);
+        juce::PopupMenu menu;
+        menu.addItem(text("프리셋 저장…"), [safe] { if (safe) safe->choosePresetFile(true); });
+        menu.addItem(text("프리셋 불러오기…"), [safe] { if (safe) safe->choosePresetFile(false); });
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(preset_));
+    }
+
+    void choosePresetFile(bool save)
+    {
+        const auto directory = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        presetFile_ = std::make_unique<juce::FileChooser>(text(save ? "VST3 프리셋 저장" : "VST3 프리셋 불러오기"),
+            save ? directory.getChildFile("Preset.ayotbi-preset") : directory, "*.ayotbi-preset");
+        const auto flags = juce::FileBrowserComponent::canSelectFiles
+            | (save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
+                    : juce::FileBrowserComponent::openMode);
+        presetFile_->launchAsync(flags, [safe = juce::Component::SafePointer<PluginRow>(this), source = source_, save](const juce::FileChooser& chooser) {
+            if (!safe) return;
+
+            const auto file = chooser.getResult();
+            if (file == juce::File {}) return;
+
+            if (save) safe->controller_.exportPluginPreset(safe->id_, file, source);
+            else safe->controller_.applyPluginPreset(safe->id_, file, source);
+        });
+    }
+
     void chooseReplacement()
     {
         const auto choices = controller_.pluginReplacements(id_, source_);
@@ -132,10 +164,11 @@ private:
     project::Id id_, trackId_;
     project::ProjectSnapshot source_;
     juce::ToggleButton bypass_;
-    juce::TextButton parameters_ { text("파라미터") };
+    juce::TextButton parameters_ { text("파라미터") }, preset_ { text("프리셋") };
     juce::TextButton editor_ { text("편집기") }, earlier_ { text("위로") }, later_ { text("아래로") };
     juce::TextButton replace_ { text("교체") }, remove_ { text("삭제") };
     juce::String name_, delay_;
+    std::unique_ptr<juce::FileChooser> presetFile_;
 };
 class PluginPanel final : public juce::Component, private juce::Timer {
 public:

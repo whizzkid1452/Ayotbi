@@ -28,7 +28,7 @@ endif()
 
 ayotbi_load_hash_dependency()
 ayotbi_load_sqlite_dependency()
-add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp src/storage/RecoveryStore.cpp src/storage/LocalCache.cpp)
+add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp src/storage/PluginPreset.cpp src/storage/RecoveryStore.cpp src/storage/LocalCache.cpp)
 target_include_directories(ayotbi_storage PUBLIC src)
 target_link_libraries(ayotbi_storage PUBLIC ayotbi_project PRIVATE nlohmann_json::nlohmann_json picosha2 SQLite::SQLite3)
 if(MSVC)
@@ -119,7 +119,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
-        src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp
+        src/desktop/PluginController.cpp src/desktop/PresetController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
         src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp

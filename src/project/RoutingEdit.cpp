@@ -48,6 +48,14 @@ RoutingEditResult planRoutingEdit(const Project& project, const RoutingEdit& edi
                 if (it->second.trackId == operation.trackId) { apply.commands.push_back(Erase<AudioClip> { it->first }); it = candidate.audioClips.erase(it); } else ++it;
             for (auto it = candidate.midiClips.begin(); it != candidate.midiClips.end();)
                 if (it->second.trackId == operation.trackId) { apply.commands.push_back(Erase<MidiClip> { it->first }); it = candidate.midiClips.erase(it); } else ++it;
+            for (auto group = candidate.takeGroups.begin(); group != candidate.takeGroups.end();) {
+                if (group->second.trackId == operation.trackId) {
+                    apply.commands.emplace_back(Erase<TakeGroup> { group->first });
+                    group = candidate.takeGroups.erase(group);
+                } else {
+                    ++group;
+                }
+            }
             for (const auto& id : plugins) { candidate.plugins.erase(id); apply.commands.push_back(Erase<Plugin> { id }); }
             for (auto it = candidate.automation.begin(); it != candidate.automation.end();)
                 if ((it->second.target == AutomationTarget::pluginParameter && plugins.contains(it->second.targetId))

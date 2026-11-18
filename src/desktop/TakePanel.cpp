@@ -105,8 +105,12 @@ private:
 
         const auto& project = *source_.project;
         const auto& group = project.takeGroups.at(id);
-        for (const auto& entry : group.audioTakes) takes_.push_back(entry.first);
-        for (const auto& entry : group.midiTakes) takes_.push_back(entry.first);
+        if (!group.takeOrder.empty()) {
+            takes_ = group.takeOrder;
+        } else {
+            for (const auto& entry : group.audioTakes) takes_.push_back(entry.first);
+            for (const auto& entry : group.midiTakes) takes_.push_back(entry.first);
+        }
         for (std::size_t i = 0; i < takes_.size(); ++i) {
             const auto range = project::takeRange(project, group, takes_[i]);
             auto label = tr("테이크 ") + juce::String(static_cast<int>(i + 1));

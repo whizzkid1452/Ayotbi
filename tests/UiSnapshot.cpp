@@ -206,7 +206,15 @@ private:
                             if (source.project->tracks.at(id).kind == project::TrackKind::audio)
                                 w.timeline().onTrackInput(id, false);
                     } },
+                    { "cycle-recording", [](Workspace& w) {
+                        w.controller().setPlaybackLoop({}, { 3840 });
+                        w.controller().togglePunchRecording();
+                    } },
                     { "branch-picker", [](Workspace& w) {
+                        auto transport = w.controller().transportSettings();
+                        transport.loop.reset();
+                        transport.punch = false;
+                        w.controller().restoreTransportSettings(transport);
                         const auto source = w.controller().snapshot();
                         for (const auto& id : source.project->trackOrder)
                             if (source.project->tracks.at(id).kind == project::TrackKind::audio)

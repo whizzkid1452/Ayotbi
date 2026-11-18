@@ -345,7 +345,7 @@ void testTrackFolders()
 void testSongForm()
 {
     auto original = fixture();
-    original.schemaVersion = 4;
+    original.schemaVersion = cycleTakeProjectSchema;
     original.tempoMap = { { "intro-speed", {}, 120 }, { "verse-speed", { 3840 }, 90 }, { "outro-speed", { 7200 }, 140 } };
     original.timeSignatures = { { "intro-meter", {}, 4, 4 }, { "verse-meter", { 3840 }, 7, 8 }, { "outro-meter", { 7200 }, 3, 4 } };
     original.markers = { { "intro", { "Intro", {} } }, { "verse", { "Verse", { 3840 } } }, { "outro", { "Outro", { 7200 } } } };
@@ -361,6 +361,8 @@ void testSongForm()
     takes.midiTakes.emplace("take-one", MidiClip { "synth", "pattern-a", { 4320 }, {}, { 1920 } });
     takes.midiTakes.emplace("take-two", MidiClip { "synth", "pattern-a", { 4320 }, {}, { 1920 } });
     takes.sections = { { "take-one", { 4320 }, { 5280 } }, { "take-two", { 5280 }, { 6240 } } };
+    takes.captureGroup = "capture-original";
+    takes.takeOrder = { "take-two", "take-one" };
     original.takeGroups.emplace("verse-takes", std::move(takes));
 
     const TakeRange verse { { 3840 }, { 7200 } };
@@ -389,7 +391,9 @@ void testSongForm()
     require(moved->tempoMap.front().bpm == 90 && moved->timeSignatures.front().numerator == 7
         && moved->midiClips.at("verse-midi").position.value == 360
         && moved->automation.at("pan-lane").points.at("verse-pan").position.value == 360
-        && moved->takeGroups.at("verse-takes").sections.front().begin.value == 480,
+        && moved->takeGroups.at("verse-takes").sections.front().begin.value == 480
+        && moved->takeGroups.at("verse-takes").takeOrder == std::vector<Id> { "take-two", "take-one" }
+        && moved->takeGroups.at("verse-takes").captureGroup == "capture-original",
         "Move did not carry the time map, track clips, automation and take comp");
 
     const auto blank = apply(SongFormAction::insert);
@@ -411,6 +415,20 @@ void testSongForm()
     require(copy != duplicated->midiClips.end() && copy->second.patternId != "pattern-a" && duplicated->takeGroups.size() == 2
         && duplicated->patterns.at(copy->second.patternId).notes.size() == original.patterns.at("pattern-a").notes.size(),
         "Copied section did not keep editable independent MIDI and take data");
+    auto changedOrder = original;
+    std::ranges::reverse(changedOrder.takeGroups.at("verse-takes").takeOrder);
+    const auto diff = std::get<std::vector<MusicChange>>(diffMusicProjects(original, changedOrder));
+    require(std::ranges::any_of(diff, [](const MusicChange& change) {
+        return change.object.kind == MusicObjectKind::takeGroup && change.property == "/takeOrder";
+    }), "Music diff missed loop take ordering");
+    auto renamed = original;
+    renamed.name = "Rename during comp";
+    const auto merged = mergeProjects(original, changedOrder, renamed);
+    require(merged.project && merged.project->name == renamed.name
+        && merged.project->takeGroups.at("verse-takes").takeOrder == changedOrder.takeGroups.at("verse-takes").takeOrder,
+        "A merge discarded loop take order");
+    changedOrder.takeGroups.at("verse-takes").takeOrder[0] = changedOrder.takeGroups.at("verse-takes").takeOrder[1];
+    expectIssue(changedOrder, "invalid_take_order");
     require(std::holds_alternative<ValidationIssues>(planSongFormEdit(original, { SongFormAction::remove, { { 1 }, verse.end }, {} }, newId))
         && std::holds_alternative<ValidationIssues>(planSongFormEdit(original, { SongFormAction::move, verse, verse.end }, newId)),
         "Unsafe bar boundaries or a destination inside the selected section were accepted");

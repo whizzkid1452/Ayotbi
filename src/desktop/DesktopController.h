@@ -303,6 +303,7 @@ private:
     std::optional<WorkspaceLoop> playbackLoop_;
     bool punchEnabled_ = false;
     std::optional<project::PunchRange> recordingPunch_;
+    std::optional<CycleCapture> recordingCycle_;
 
     struct AutomationRecordingState {
         project::ProjectSnapshot source;

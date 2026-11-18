@@ -379,13 +379,17 @@ void from_json(const Json& j, TakeSection& v)
 void to_json(Json& j, const TakeGroup& v)
 {
     j = { { "trackId", v.trackId }, { "audioTakes", v.audioTakes }, { "midiTakes", v.midiTakes }, { "sections", v.sections } };
+    if (v.captureGroup) j["captureGroup"] = *v.captureGroup;
+    if (!v.takeOrder.empty()) j["takeOrder"] = v.takeOrder;
 }
 
 void from_json(const Json& j, TakeGroup& v)
 {
-    fields(j, { "trackId", "audioTakes", "midiTakes", "sections" });
+    fields(j, { "trackId", "audioTakes", "midiTakes", "sections" }, { "captureGroup", "takeOrder" });
     v = { text(j, "trackId"), objectMap<AudioClip>(j, "audioTakes"),
         objectMap<MidiClip>(j, "midiTakes"), j.at("sections").get<std::vector<TakeSection>>() };
+    if (j.contains("captureGroup")) v.captureGroup = text(j, "captureGroup");
+    if (j.contains("takeOrder")) v.takeOrder = j.at("takeOrder").get<std::vector<Id>>();
 }
 
 namespace {

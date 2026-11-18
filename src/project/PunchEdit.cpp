@@ -74,6 +74,19 @@ bool validPunchRange(const Project& project, PunchRange range)
     return std::isfinite(begin) && std::isfinite(end) && end > begin && end <= 86400;
 }
 
+ClipEditPlan planPunchReplacement(const Project& project, const Id& trackId, PunchRange covered, Apply capture,
+    const std::function<Id()>& newId)
+{
+    const auto track = project.tracks.find(trackId);
+    if (!validPunchRange(project, covered) || track == project.tracks.end() || track->second.kind == TrackKind::bus)
+        return failure(trackId, "invalid_punch_range", "펀치 범위와 녹음 트랙을 확인해주세요.");
+
+    removeRange(project, trackId, covered, project.audioClips, newId, capture);
+    removeRange(project, trackId, covered, project.midiClips, newId, capture);
+    removeCompRange(project, trackId, covered, capture);
+    return capture;
+}
+
 std::variant<Apply, ValidationIssues> planPunchRecording(const Project& project, const Id& trackId, PunchRange range,
     Apply capture, const std::function<Id()>& newId)
 {
@@ -149,11 +162,7 @@ std::variant<Apply, ValidationIssues> planPunchRecording(const Project& project,
     if (!recorded || recorded->begin < range.begin || recorded->end > range.end)
         return failure(trackId, "invalid_punch_take", "완료된 녹음이 펀치 범위를 벗어났습니다.");
 
-    const PunchRange covered { recorded->begin, recorded->end };
-    removeRange(project, trackId, covered, project.audioClips, newId, capture);
-    removeRange(project, trackId, covered, project.midiClips, newId, capture);
-    removeCompRange(project, trackId, covered, capture);
-    return capture;
+    return planPunchReplacement(project, trackId, { recorded->begin, recorded->end }, std::move(capture), newId);
 }
 
 }

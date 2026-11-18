@@ -1,5 +1,6 @@
 #pragma once
 
+#include "project/PunchEdit.h"
 #include "storage/ProjectStore.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -25,8 +26,19 @@ struct ImportedAudio {
     const juce::File& source, const juce::File& scratchFolder,
     storage::ProjectStore&, const std::function<bool()>& cancelled = {});
 
+struct CycleCapture {
+    project::PunchRange range;
+    project::Id group;
+};
+
+struct AudioCaptureOptions {
+    std::optional<project::PunchRange> punch;
+    std::optional<CycleCapture> cycle;
+};
+
 [[nodiscard]] storage::StoreResult<project::Apply> importRecordingTakes(
     const std::vector<engine::RecordedAudioTake>&, const project::ProjectSnapshot&,
-    const juce::File& scratchFolder, storage::ProjectStore&, const std::function<bool()>& cancelled = {});
+    const juce::File& scratchFolder, storage::ProjectStore&, const std::function<bool()>& cancelled = {},
+    const AudioCaptureOptions& = {});
 
 }

@@ -61,18 +61,24 @@ AudioRecording::AudioRecording(te::Engine& engine, RecordingDiagnostics& diagnos
 AudioRecording::~AudioRecording() { onFinished = {}; detach(); }
 
 juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, const juce::File& destination,
-    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
+    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds,
+    std::optional<tracktion::TimeRange> cycle)
 {
-    return start(edit, std::vector<project::Id> { target }, destination, configuration, record, monitor, countIn, stopAtSeconds);
+    return start(edit, std::vector<project::Id> { target }, destination, configuration, record, monitor, countIn, stopAtSeconds, cycle);
 }
 
 juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id>& targets, const juce::File& destination,
-    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
+    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds,
+    std::optional<tracktion::TimeRange> cycle)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
     if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
         || *stopAtSeconds <= edit.getTransport().getPosition().inSeconds()))
         return juce::Result::fail(juce::String::fromUTF8("펀치 종료 위치가 유효하지 않습니다."));
+    if (cycle && (!record || stopAtSeconds || cycle->getStart().inSeconds() < 0.0
+        || cycle->getEnd().inSeconds() > 86400.0 || cycle->getLength().inSeconds() < minCycleRecordingSeconds))
+        return juce::Result::fail(juce::String::fromUTF8("루프 녹음 구간은 2초 이상이어야 합니다."));
+
 
     const bool multitrack = targets.size() > 1;
     const bool validChannels = multitrack
@@ -136,7 +142,11 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
 
     edit.setCountInMode(countInMode(countIn, record));
     auto& transport = edit.getTransport();
-    transport.looping = false;
+    transport.looping = cycle.has_value();
+    if (cycle) {
+        transport.setLoopRange(*cycle);
+        transport.setPosition(cycle->getStart());
+    }
     transport.ensureContextAllocated();
     std::size_t assigned = 0;
     for (auto* instance : edit.getAllInputDevices()) {

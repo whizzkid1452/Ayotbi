@@ -314,6 +314,18 @@ ValidationIssues validateProject(const Project& project)
             check(clip.trackId == group.trackId, takePath, "invalid_take_track", "Take must belong to its group's track");
             midiClip(clip, takePath);
         }
+        if (group.captureGroup || !group.takeOrder.empty()) {
+            const std::set<Id> ordered(group.takeOrder.begin(), group.takeOrder.end());
+            check(project.schemaVersion >= cycleTakeProjectSchema, path, "unsupported_cycle_takes",
+                  "Recorded take ordering requires project schema 9 or newer");
+            check(group.captureGroup && isObjectId(*group.captureGroup), path + "/captureGroup",
+                  "invalid_capture_group", "Cycle takes require a valid capture group ID");
+            check(ordered.size() == group.takeOrder.size() && ordered.size() == group.audioTakes.size() + group.midiTakes.size(),
+                  path + "/takeOrder", "invalid_take_order", "Cycle take order must contain each take once");
+            for (const auto& take : ordered)
+                check(group.audioTakes.contains(take) || group.midiTakes.contains(take),
+                      path + "/takeOrder", "invalid_take_order", "Cycle take order references a missing take");
+        }
         Ticks end;
         for (std::size_t index = 0; index < group.sections.size(); ++index) {
             const auto& section = group.sections[index];

@@ -3,7 +3,9 @@
 #include "project/AudioClipEdit.h"
 #include "storage/JuceFilePath.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <array>
 
 namespace ayotbi::desktop {
@@ -59,35 +61,118 @@ storage::StoreResult<ImportedAudio> importAudio(const juce::File& source,
         source.getFileNameWithoutExtension().toStdString() };
 }
 
+namespace {
+
+project::Id recordingId() { return juce::Uuid().toString().toStdString(); }
+
+void addRecordingCommands(project::Apply& destination, project::Apply source)
+{
+    destination.commands.insert(destination.commands.end(), std::make_move_iterator(source.commands.begin()),
+        std::make_move_iterator(source.commands.end()));
+}
+
+project::ClipEditPlan arrangeCycleTake(const ImportedAudio& audio, const project::Project& source, const project::Id& track,
+    std::int64_t offset, const CycleCapture& cycle, bool punch)
+{
+    const auto rate = audio.asset.sampleRateHz;
+    const auto seconds = project::secondsAtTicks(source, cycle.range.end) - project::secondsAtTicks(source, cycle.range.begin);
+    const auto frames = static_cast<std::int64_t>(std::llround(seconds * rate));
+    if (frames <= 0 || offset >= audio.asset.length.value)
+        return project::ValidationIssues { { "recording", "empty_cycle", "루프 구간에 녹음된 샘플이 없습니다." } };
+
+    project::TakeGroup group;
+    group.trackId = track;
+    group.captureGroup = cycle.group;
+    project::Id active;
+    for (auto sample = offset; sample < audio.asset.length.value;) {
+        const auto id = recordingId();
+        const auto length = std::min(frames, audio.asset.length.value - sample);
+        group.audioTakes.emplace(id, project::AudioClip { track, audio.hash, cycle.range.begin, { sample }, { length } });
+        group.takeOrder.push_back(id);
+        if (active.empty() || length == frames) active = id;
+
+        sample += length;
+    }
+    const auto& selected = group.audioTakes.at(active);
+    const auto start = project::secondsAtTicks(source, selected.position);
+    const auto actualEnd = start + static_cast<double>(selected.sourceLength.value) / rate;
+    const auto tick = project::ticksAtSeconds(source, actualEnd);
+    if (!tick || (punch && *tick <= cycle.range.begin))
+        return project::ValidationIssues { { "recording", "empty_cycle", "루프 구간의 녹음 위치를 확정할 수 없습니다." } };
+
+    project::Apply captured;
+    const auto end = std::min(cycle.range.end, project::Ticks { std::max(tick->value, cycle.range.begin.value + 1) });
+    if (group.audioTakes.size() == 1) {
+        captured.commands.emplace_back(project::Put<project::AudioClip> { active, selected });
+    } else {
+        group.sections.push_back({ active, cycle.range.begin, end, true });
+        captured.commands.emplace_back(project::Put<project::TakeGroup> { recordingId(), std::move(group) });
+    }
+
+    if (punch) return project::planPunchReplacement(source, track, { cycle.range.begin, end }, std::move(captured), recordingId);
+    return captured;
+}
+
+}
+
 storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engine::RecordedAudioTake>& takes,
     const project::ProjectSnapshot& source, const juce::File& scratch, storage::ProjectStore& store,
-    const std::function<bool()>& cancelled)
+    const std::function<bool()>& cancelled, const AudioCaptureOptions& options)
 {
+    const auto& model = *source.project;
+    if (options.cycle && (!project::validPunchRange(model, options.cycle->range)
+        || (options.punch && *options.punch != options.cycle->range)))
+        return storage::StoreError { "cycle_range", "루프와 펀치 녹음 구간을 확인해주세요.", {} };
+
     project::Apply commands;
     std::set<std::string> added;
+    std::set<project::Id> editedTracks;
     if (takes.empty()) return storage::StoreError { "empty_recording", "등록할 녹음 파일이 없습니다.", {} };
     for (const auto& take : takes) {
-        const auto track = source.project->tracks.find(take.trackId);
-        if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio
+        const auto track = model.tracks.find(take.trackId);
+        if (track == model.tracks.end() || track->second.kind != project::TrackKind::audio
             || !std::isfinite(take.offsetSeconds) || !std::isfinite(take.lengthSeconds)
             || take.offsetSeconds < 0 || take.lengthSeconds <= 0 || take.offsetSeconds + take.lengthSeconds > 86400)
             return storage::StoreError { "recording_range", "녹음 대상·시간 범위가 유효하지 않습니다.", {} };
+        if ((options.cycle || options.punch) && !editedTracks.insert(take.trackId).second)
+            return storage::StoreError { "recording_duplicate", "같은 입력의 원본이 여러 개여서 루프 또는 펀치 녹음을 확정할 수 없습니다.", {} };
+
         auto imported = importAudio(take.file, scratch, store, cancelled);
         if (const auto* error = std::get_if<storage::StoreError>(&imported)) return *error;
-        const auto audio = std::get<ImportedAudio>(imported);
-        const auto position = project::ticksAtSeconds(*source.project, take.startSeconds);
+        const auto& audio = std::get<ImportedAudio>(imported);
         const auto offset = static_cast<std::int64_t>(std::llround(take.offsetSeconds * audio.asset.sampleRateHz));
+        const bool newAsset = !model.assets.contains(audio.hash) && added.insert(audio.hash).second;
+        if (newAsset) commands.commands.emplace_back(project::Put<project::AudioAsset> { audio.hash, audio.asset });
+
+        if (options.cycle) {
+            auto edit = arrangeCycleTake(audio, model, take.trackId, offset, *options.cycle, options.punch.has_value());
+            if (const auto* issues = std::get_if<project::ValidationIssues>(&edit))
+                return storage::StoreError { issues->front().code, issues->front().message, {} };
+
+            addRecordingCommands(commands, std::get<project::Apply>(std::move(edit)));
+            continue;
+        }
+
+        const auto position = project::ticksAtSeconds(model, take.startSeconds);
         const auto length = static_cast<std::int64_t>(std::llround(take.lengthSeconds * audio.asset.sampleRateHz));
         if (!position || offset >= audio.asset.length.value || length <= 0 || length > audio.asset.length.value - offset + 1)
             return storage::StoreError { "recording_range", "녹음 범위와 완료된 파일의 길이가 일치하지 않습니다.", {} };
-        if (!source.project->assets.contains(audio.hash) && added.insert(audio.hash).second)
-            commands.commands.push_back(project::Put<project::AudioAsset> { audio.hash, audio.asset });
-        project::AudioClip clip;
-        clip.trackId = take.trackId; clip.assetHash = audio.hash; clip.position = *position;
-        clip.sourceOffset.value = offset;
+
         // Duration-to-sample rounding can differ by one frame at the file end.
-        clip.sourceLength.value = std::min(length, audio.asset.length.value - offset);
-        commands.commands.push_back(project::Put<project::AudioClip> { juce::Uuid().toString().toStdString(), clip });
+        const project::AudioClip clip { take.trackId, audio.hash, *position, { offset }, { std::min(length, audio.asset.length.value - offset) } };
+        const project::Put<project::AudioClip> put { recordingId(), clip };
+        if (!options.punch) {
+            commands.commands.push_back(put);
+            continue;
+        }
+        auto edit = project::planPunchRecording(model, take.trackId, *options.punch,
+            { { project::Put<project::AudioAsset> { audio.hash, audio.asset }, put } }, recordingId);
+        if (const auto* issues = std::get_if<project::ValidationIssues>(&edit))
+            return storage::StoreError { issues->front().code, issues->front().message, {} };
+
+        auto punchEdit = std::get<project::Apply>(std::move(edit));
+        std::erase_if(punchEdit.commands, [](const auto& command) { return std::holds_alternative<project::Put<project::AudioAsset>>(command); });
+        addRecordingCommands(commands, std::move(punchEdit));
     }
     return commands;
 }

@@ -2,6 +2,7 @@
 #include "desktop/DesktopController.h"
 #include "desktop/SamplePreview.h"
 #include "engine/ProjectEngineBehaviour.h"
+#include "project/SongForm.h"
 #include "render/RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
 #include "storage/FileIO.h"
@@ -166,6 +167,27 @@ private:
         for (int frame = 120001; frame < 132000; ++frame)
             if (output.getSample(0, frame - 1) <= 0 && output.getSample(0, frame) > 0) ++positiveCrossings;
         require(positiveCrossings >= 103 && positiveCrossings <= 117, "Octave transposition did not render near 440 Hz");
+
+        const auto rearrangedFolder = root_.getChildFile("reordered-section");
+        storage::ProjectStore rearrangedStore(rearrangedFolder.getFullPathName().toStdString());
+        require(stored(rearrangedStore.importContent(storage::ContentKind::audio, file.getFullPathName().toStdString())) == hash,
+            "Arrangement fixture changed the audio asset");
+        project::Editor arrangement(model, "form-render");
+        auto move = project::planSongFormEdit(model, { project::SongFormAction::move, { { 4800 }, { 8160 } }, {} },
+            [] { return juce::Uuid().toString().toStdString(); });
+        require(std::holds_alternative<project::Apply>(move)
+            && arrangement.execute({ "move", "form-render", 0, std::get<project::Apply>(std::move(move)) }).accepted,
+            "Moving a 7/8 section with a tempo-following clip failed");
+        const auto reordered = stored(rearrangedStore.save(arrangement.snapshot(), {}));
+        const auto reopened = stored(rearrangedStore.load());
+        require(reopened.project == *arrangement.snapshot().project, "Reopening lost the reordered section");
+        const auto reorderedWav = stored(render::exportProject(rearrangedFolder, reordered.documentHash,
+            {}, settings, root_, [] { return false; }, progress_));
+        std::unique_ptr<juce::AudioFormatReader> reorderedReader(wav.createReaderFor(
+            reorderedWav.folder.getChildFile("mix.wav").createInputStream().release(), true));
+        require(reorderedReader && reorderedReader->read(&output, 0, 240000, 0, true, true), "Cannot decode the reordered WAV");
+        require(rms(0.5) > 0.12 && rms(2.6) < 0.002 && rms(4.5) > 0.12 && reorderedWav.source == reopened.project,
+            "Rendered section did not preserve clip audio and time-map order");
 
         model.schemaVersion = project::clipLoopProjectSchema;
         auto& repeated = model.audioClips.at("sample");

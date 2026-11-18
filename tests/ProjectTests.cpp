@@ -2,6 +2,7 @@
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
 #include "project/TrackFolderEdit.h"
+#include "project/SongForm.h"
 
 #include <algorithm>
 #include <iostream>
@@ -341,6 +342,80 @@ void testTrackFolders()
         "Dissolving a parent lost tracks, clips or routes");
 }
 
+void testSongForm()
+{
+    auto original = fixture();
+    original.schemaVersion = 4;
+    original.tempoMap = { { "intro-speed", {}, 120 }, { "verse-speed", { 3840 }, 90 }, { "outro-speed", { 7200 }, 140 } };
+    original.timeSignatures = { { "intro-meter", {}, 4, 4 }, { "verse-meter", { 3840 }, 7, 8 }, { "outro-meter", { 7200 }, 3, 4 } };
+    original.markers = { { "intro", { "Intro", {} } }, { "verse", { "Verse", { 3840 } } }, { "outro", { "Outro", { 7200 } } } };
+    auto& wide = original.audioClips.at("vocal-clip");
+    wide.position = { 1920 };
+    wide.sourceLength = { 288000 };
+    original.assets.at(wide.assetHash).length = { 480000 };
+    original.midiClips.emplace("verse-midi", MidiClip { "synth", "pattern-a", { 4200 }, {}, { 1500 } });
+    original.automation.at("pan-lane").points.emplace("verse-pan", AutomationPoint { { 4200 }, -0.3 });
+    original.automation.at("pan-lane").points.emplace("outro-pan", AutomationPoint { { 7800 }, 0.7 });
+    TakeGroup takes;
+    takes.trackId = "synth";
+    takes.midiTakes.emplace("take-one", MidiClip { "synth", "pattern-a", { 4320 }, {}, { 1920 } });
+    takes.midiTakes.emplace("take-two", MidiClip { "synth", "pattern-a", { 4320 }, {}, { 1920 } });
+    takes.sections = { { "take-one", { 4320 }, { 5280 } }, { "take-two", { 5280 }, { 6240 } } };
+    original.takeGroups.emplace("verse-takes", std::move(takes));
+
+    const TakeRange verse { { 3840 }, { 7200 } };
+    int sequence = 0;
+    const auto newId = [&] { return "form-id-" + std::to_string(++sequence); };
+    const auto apply = [&](SongFormAction type, Ticks at = {}) {
+        Editor editor(original, "song-form");
+        auto plan = planSongFormEdit(original, { type, verse, at }, newId);
+        if (const auto* issues = std::get_if<ValidationIssues>(&plan)) throw std::runtime_error(issues->front().message);
+
+        require(editor.execute({ "edit", "song-form", 0, std::get<Apply>(std::move(plan)) }).accepted, "Song form plan failed to commit");
+        const auto updated = editor.snapshot().project;
+        require(updated->assets == original.assets && updated->routes == original.routes && updated->tracks == original.tracks,
+            "Song form edited media assets or track routing");
+        require(std::get<Project>(readProjectJson(serialise(*updated))) == *updated, "Song range did not survive reopening");
+        require(editor.execute({ "undo", "song-form", 1, Undo {} }).accepted && *editor.snapshot().project == original,
+            "One Undo did not restore the whole arrangement");
+        require(editor.execute({ "redo", "song-form", 2, Redo {} }).accepted && *editor.snapshot().project == *updated,
+            "Redo changed the arrangement");
+        return updated;
+    };
+
+    const auto moved = apply(SongFormAction::move);
+    require(moved->markers.at("verse").position.value == 0 && moved->markers.at("intro").position.value == 3360
+        && moved->markers.at("outro").position.value == 7200, "Moving a section did not reorder both sections");
+    require(moved->tempoMap.front().bpm == 90 && moved->timeSignatures.front().numerator == 7
+        && moved->midiClips.at("verse-midi").position.value == 360
+        && moved->automation.at("pan-lane").points.at("verse-pan").position.value == 360
+        && moved->takeGroups.at("verse-takes").sections.front().begin.value == 480,
+        "Move did not carry the time map, track clips, automation and take comp");
+
+    const auto blank = apply(SongFormAction::insert);
+    require(blank->markers.at("verse").position.value == 7200 && blank->markers.at("outro").position.value == 10560
+        && blank->midiClips.at("verse-midi").position.value == 7560, "Blank bars did not shift all later tracks");
+    require(blank->audioClips.size() == 2 && blank->audioClips.at("vocal-clip").sourceLength.value == 48000,
+        "The audio clip crossing the insertion point was not sliced at the source sample");
+
+    const auto removed = apply(SongFormAction::remove);
+    require(removed->markers.at("outro").position.value == 3840 && !removed->markers.contains("verse")
+        && !removed->midiClips.contains("verse-midi") && removed->takeGroups.empty()
+        && !removed->automation.at("pan-lane").points.contains("verse-pan"), "Delete left objects within the removed section");
+    const auto resumed = std::ranges::find_if(removed->audioClips, [](const auto& entry) { return entry.second.position.value == 3840; });
+    require(resumed != removed->audioClips.end() && resumed->second.sourceOffset.value == 160064,
+        "Audio after the deletion did not resume at the correct offset in the original recording");
+
+    const auto duplicated = apply(SongFormAction::duplicate);
+    const auto copy = std::ranges::find_if(duplicated->midiClips, [](const auto& entry) { return entry.second.position.value == 7560; });
+    require(copy != duplicated->midiClips.end() && copy->second.patternId != "pattern-a" && duplicated->takeGroups.size() == 2
+        && duplicated->patterns.at(copy->second.patternId).notes.size() == original.patterns.at("pattern-a").notes.size(),
+        "Copied section did not keep editable independent MIDI and take data");
+    require(std::holds_alternative<ValidationIssues>(planSongFormEdit(original, { SongFormAction::remove, { { 1 }, verse.end }, {} }, newId))
+        && std::holds_alternative<ValidationIssues>(planSongFormEdit(original, { SongFormAction::move, verse, verse.end }, newId)),
+        "Unsafe bar boundaries or a destination inside the selected section were accepted");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -369,6 +444,7 @@ int main()
         testMarkers();
         testMusicalKey();
         testTrackFolders();
+        testSongForm();
         testDeepRouting();
         std::cout << checks << " project checks passed\n";
         return 0;

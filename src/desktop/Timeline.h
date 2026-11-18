@@ -1,13 +1,13 @@
 #pragma once
 
-#include "project/TakeEdit.h"
+#include "project/SongForm.h"
+#include "project/TrackFolderEdit.h"
 
 #include "DesktopController.h"
 #include "AutomationCurveView.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <variant>
-#include "project/TrackFolderEdit.h"
 
 namespace ayotbi::desktop {
 
@@ -80,6 +80,10 @@ private:
     void editClipRepetitions();
     void showEditMenu(juce::Point<int> screenPosition);
     void showTimeMenu(const juce::MouseEvent&, const project::ProjectSnapshot&);
+    [[nodiscard]] juce::PopupMenu songFormMenu(project::Ticks atBar, const project::ProjectSnapshot&);
+    void nameSongSection(project::Ticks, const project::ProjectSnapshot&);
+    void editSongForm(project::SongFormEdit, const project::ProjectSnapshot&);
+    void paintSongRange(juce::Graphics&, const project::Project&) const;
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
     void paintTimeGrid(juce::Graphics&, const project::Project&) const;
     struct TimeLabel {
@@ -129,6 +133,7 @@ private:
         project::ProjectSnapshot source;
         project::Ticks origin, current;
         project::GridDivision gridDivision;
+        bool songForm = false;
     };
     [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
         const project::Project&, float x, project::GridDivision) const;
@@ -160,6 +165,7 @@ private:
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
+    std::optional<project::TakeRange> songRange_;
     static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 60;
     static constexpr int timeLabelTop = 18;

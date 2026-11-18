@@ -455,7 +455,8 @@ private:
                 return conflict(path, "order_context", values, &ordered.members);
             }
 
-            if (values.base->is_object() && values.left->is_object() && values.right->is_object()) {
+            // Root and scale describe one musical key.
+            if (path != "/musicalKey" && values.base->is_object() && values.left->is_object() && values.right->is_object()) {
                 if (const auto policy = objectPolicy(path, values)) return conflict(path, *policy, values);
                 return object(path, values);
             }

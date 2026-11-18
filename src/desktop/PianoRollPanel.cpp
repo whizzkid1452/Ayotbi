@@ -10,6 +10,22 @@
 
 namespace ayotbi::desktop {
 namespace {
+
+constexpr std::pair<project::Scale, const char*> scales[] {
+    { project::Scale::major, "Major" },
+    { project::Scale::naturalMinor, "Natural minor" },
+    { project::Scale::harmonicMinor, "Harmonic minor" },
+    { project::Scale::dorian, "Dorian" },
+    { project::Scale::mixolydian, "Mixolydian" },
+    { project::Scale::majorPentatonic, "Major pentatonic" },
+    { project::Scale::minorPentatonic, "Minor pentatonic" }
+};
+
+juce::String keyRootName(int pitchClass)
+{
+    return juce::MidiMessage::getMidiNoteName(pitchClass, true, false, 4);
+}
+
 class NoteViewport final : public juce::Viewport {
 public:
     std::function<void()> onScroll;
@@ -162,6 +178,16 @@ public:
         viewport_.onScroll = [this] { repaint(ruler_); };
         for (auto* combo : { &target_, &clips_ }) addAndMakeVisible(combo);
         addAndMakeVisible(grid_);
+        addAndMakeVisible(musicalKey_);
+        addAndMakeVisible(fold_);
+        musicalKey_.setTooltip(juce::String::fromUTF8("프로젝트에 저장할 기준음과 음계를 고릅니다."));
+        fold_.setTooltip(juce::String::fromUTF8("음계와 클립에서 사용 중인 음높이만 표시합니다."));
+        musicalKey_.onClick = [this] { showMusicalKey(); };
+        fold_.onClick = [this] {
+            const auto focus = roll_.pitchAtY(viewport_.getViewPositionY() + viewport_.getViewHeight() / 2);
+            roll_.setFolded(fold_.getToggleState());
+            viewport_.setViewPosition(viewport_.getViewPositionX(), std::max(0, roll_.yForPitch(focus) - viewport_.getViewHeight() / 2));
+        };
         target_.setTitle(juce::String::fromUTF8("새 클립의 MIDI 트랙")); clips_.setTitle(juce::String::fromUTF8("편집할 MIDI 클립"));
         clips_.onChange = [this] {
             const auto index = clips_.getSelectedItemIndex();
@@ -220,7 +246,10 @@ public:
         auto top = area.removeFromTop(workspaceColours::controlHeight);
         row(top, { { &clips_, 220 }, { &target_, 150 }, { &track_, 80 }, { &newClip_, 128 }, { &importMidi_, 106 },
             { &exportMidi0_, 90 }, { &exportMidi1_, 90 } });
-        shared_.setBounds(top);
+        area.removeFromTop(6);
+        auto scale = area.removeFromTop(workspaceColours::controlHeight);
+        row(scale, { { &musicalKey_, 185 }, { &fold_, 75 } });
+        shared_.setBounds(scale);
         area.removeFromTop(6);
 
         const bool roomForControls = area.getHeight() >= 420;
@@ -245,6 +274,55 @@ public:
         viewport_.setBounds(area.withX(0).withWidth(getWidth()));
     }
 private:
+    void showMusicalKey()
+    {
+        const auto source = controller_.snapshot();
+        auto* dialog = new juce::AlertWindow(juce::String::fromUTF8("프로젝트 조성"), {},
+            juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+        juce::StringArray roots { juce::String::fromUTF8("설정 안 함") };
+        for (int root = 0; root < 12; ++root) roots.add(keyRootName(root));
+
+        juce::StringArray names;
+        for (const auto& [scale, label] : scales) {
+            (void)scale;
+            names.add(label);
+        }
+        dialog->addComboBox("root", roots, juce::String::fromUTF8("기준음"));
+        dialog->addComboBox("scale", names, juce::String::fromUTF8("음계"));
+        auto* rootChoice = dialog->getComboBoxComponent("root");
+        auto* scaleChoice = dialog->getComboBoxComponent("scale");
+        const auto& key = source.project->musicalKey;
+        rootChoice->setSelectedItemIndex(key ? key->root + 1 : 0, juce::dontSendNotification);
+        scaleChoice->setSelectedItemIndex(0, juce::dontSendNotification);
+        if (key) {
+            for (std::size_t index = 0; index < std::size(scales); ++index)
+                if (scales[index].first == key->scale)
+                    scaleChoice->setSelectedItemIndex(static_cast<int>(index), juce::dontSendNotification);
+        }
+        rootChoice->onChange = [rootChoice, scaleChoice] { scaleChoice->setEnabled(rootChoice->getSelectedItemIndex() > 0); };
+        rootChoice->onChange();
+
+        dialog->addButton(juce::String::fromUTF8("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+            [safe = juce::Component::SafePointer(this), source, rootChoice, scaleChoice](int choice) {
+                if (choice != 1 || !safe) return;
+
+                const auto latest = safe->controller_.snapshot();
+                if (latest.generation != source.generation || latest.project->musicalKey != source.project->musicalKey)
+                    return;
+
+                std::optional<project::MusicalKey> key;
+                const auto root = rootChoice->getSelectedItemIndex() - 1;
+                const auto index = scaleChoice->getSelectedItemIndex();
+                if (root >= 0 && index >= 0)
+                    key = project::MusicalKey { root, scales[static_cast<std::size_t>(index)].first };
+
+                if (key != latest.project->musicalKey)
+                    safe->controller_.execute(project::Apply { { project::SetMusicalKey { key } } });
+            }), true);
+    }
+
     void chooseMidiFile(std::optional<int> format)
     {
         const auto title = format ? juce::String::fromUTF8("MIDI 내보내기 · Type ") + juce::String(*format)
@@ -354,6 +432,17 @@ private:
         const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
         importMidi_.setEnabled(available);
         const auto source = controller_.snapshot();
+        musicalKey_.setEnabled(available && !controller_.automationRecording());
+        auto keyLabel = juce::String::fromUTF8("프로젝트 조성…");
+        if (const auto& key = source.project->musicalKey) {
+            for (const auto& [scale, name] : scales) {
+                if (scale == key->scale) {
+                    keyLabel = keyRootName(key->root) + " " + name + juce::String::fromUTF8("…");
+                    break;
+                }
+            }
+        }
+        musicalKey_.setButtonText(keyLabel);
         const bool hasMidi = !source.project->midiClips.empty()
             || std::any_of(source.project->takeGroups.begin(), source.project->takeGroups.end(), [](const auto& item) {
                 return !item.second.midiTakes.empty();
@@ -382,6 +471,8 @@ private:
     NoteViewport viewport_;
     juce::ComboBox target_, clips_;
     GridSelector grid_ { controller_ };
+    juce::TextButton musicalKey_ { juce::String::fromUTF8("프로젝트 조성…") };
+    juce::ToggleButton fold_ { "Fold" };
     juce::TextEditor fields_[4]; juce::Label labels_[4], shared_, status_;
     juce::TextButton track_ { juce::String::fromUTF8("트랙 추가") }, newClip_ { juce::String::fromUTF8("현재 위치에 4마디") },
         all_ { juce::String::fromUTF8("전체 선택") }, quantize_ { juce::String::fromUTF8("퀀타이즈…") }, erase_ { juce::String::fromUTF8("선택 삭제") },

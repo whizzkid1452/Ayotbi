@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <set>
 
 namespace ayotbi::project {
@@ -17,6 +18,35 @@ bool isObjectId(std::string_view text)
 }
 
 namespace {
+
+bool validScale(Scale scale)
+{
+    return scale >= Scale::major && scale <= Scale::minorPentatonic;
+}
+
+consteval int intervalMask(std::initializer_list<int> intervals)
+{
+    int mask = 0;
+    for (const int interval : intervals) mask |= 1 << interval;
+
+    return mask;
+}
+
+int scaleIntervals(Scale scale)
+{
+    switch (scale) {
+        case Scale::major: return intervalMask({ 0, 2, 4, 5, 7, 9, 11 });
+        case Scale::naturalMinor: return intervalMask({ 0, 2, 3, 5, 7, 8, 10 });
+        case Scale::harmonicMinor: return intervalMask({ 0, 2, 3, 5, 7, 8, 11 });
+        case Scale::dorian: return intervalMask({ 0, 2, 3, 5, 7, 9, 10 });
+        case Scale::mixolydian: return intervalMask({ 0, 2, 4, 5, 7, 9, 10 });
+        case Scale::majorPentatonic: return intervalMask({ 0, 2, 4, 7, 9 });
+        case Scale::minorPentatonic: return intervalMask({ 0, 3, 5, 7, 10 });
+    }
+
+    return 0;
+}
+
 bool isHash(std::string_view text)
 {
     return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char ch) {
@@ -36,6 +66,14 @@ bool validMidiControl(const MidiControl& control, Ticks patternLength)
     return control.position.value >= 0 && control.position < patternLength
         && control.controller >= -1 && control.controller <= 127 && control.order >= 0
         && control.value >= 0 && control.value <= (control.controller == -1 ? 16383 : 127);
+}
+
+bool scaleContains(const MusicalKey& key, int pitch) noexcept
+{
+    if (key.root < 0 || key.root > 11 || pitch < 0 || pitch > 127) return false;
+
+    const auto interval = (pitch + 12 - key.root) % 12;
+    return (scaleIntervals(key.scale) & (1 << interval)) != 0;
 }
 
 ValidationIssues validateProject(const Project& project)
@@ -62,6 +100,13 @@ ValidationIssues validateProject(const Project& project)
     check(project.ticksPerQuarter > 0, "ticksPerQuarter", "invalid_timebase", "Tick resolution must be positive");
     check(project.sampleRateHz > 0, "sampleRateHz", "invalid_sample_rate", "Sample rate must be positive");
     finite(project.masterGainDb, "masterGainDb");
+    if (const auto& key = project.musicalKey) {
+        check(project.schemaVersion >= musicalKeyProjectSchema, "musicalKey", "unsupported_musical_key",
+            "Musical key requires project schema 5 or newer");
+        check(key->root >= 0 && key->root < 12, "musicalKey/root", "invalid_musical_root",
+            "Musical key root must be a pitch class from 0 to 11");
+        check(validScale(key->scale), "musicalKey/scale", "invalid_scale", "Musical key scale is not supported");
+    }
 
     auto validateTimeMap = [&](const auto& points, const std::string& path) {
         check(!points.empty(), path, "missing_time_map", "Time map must start at tick zero");

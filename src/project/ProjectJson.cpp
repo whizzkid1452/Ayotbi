@@ -352,6 +352,20 @@ void from_json(const Json& j, TakeGroup& v)
         objectMap<MidiClip>(j, "midiTakes"), j.at("sections").get<std::vector<TakeSection>>() };
 }
 
+namespace {
+
+constexpr std::initializer_list<std::pair<const char*, Scale>> musicalScales {
+    { "major", Scale::major },
+    { "naturalMinor", Scale::naturalMinor },
+    { "harmonicMinor", Scale::harmonicMinor },
+    { "dorian", Scale::dorian },
+    { "mixolydian", Scale::mixolydian },
+    { "majorPentatonic", Scale::majorPentatonic },
+    { "minorPentatonic", Scale::minorPentatonic }
+};
+
+}
+
 void to_json(Json& j, const Project& v)
 {
     j = { { "schemaVersion", v.schemaVersion }, { "id", v.id }, { "name", v.name },
@@ -361,12 +375,19 @@ void to_json(Json& j, const Project& v)
           { "midiClips", v.midiClips }, { "plugins", v.plugins }, { "routes", v.routes }, { "automation", v.automation } };
     if (!v.markers.empty()) j["markers"] = v.markers;
     if (!v.takeGroups.empty()) j["takeGroups"] = v.takeGroups;
+    if (v.musicalKey) {
+        const auto scale = std::find_if(musicalScales.begin(), musicalScales.end(),
+            [&](const auto& entry) { return entry.second == v.musicalKey->scale; });
+        if (scale == musicalScales.end()) throw std::invalid_argument("Unknown musical scale");
+
+        j["musicalKey"] = { { "root", v.musicalKey->root }, { "scale", scale->first } };
+    }
 }
 
 void from_json(const Json& j, Project& v)
 {
     fields(j, { "schemaVersion", "id", "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "tempoMap", "timeSignatures",
-                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers", "takeGroups" });
+                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers", "takeGroups", "musicalKey" });
     v.schemaVersion = smallInteger(j, "schemaVersion"); v.id = text(j, "id"); v.name = text(j, "name");
     v.ticksPerQuarter = smallInteger(j, "ticksPerQuarter"); v.sampleRateHz = smallInteger(j, "sampleRateHz");
     v.masterGainDb = number(j, "masterGainDb"); v.tempoMap = j.at("tempoMap").get<std::vector<TempoPoint>>();
@@ -378,6 +399,12 @@ void from_json(const Json& j, Project& v)
     v.automation = objectMap<AutomationLane>(j, "automation");
     v.markers = j.contains("markers") ? objectMap<TimelineMarker>(j, "markers") : std::map<Id, TimelineMarker> {};
     v.takeGroups = j.contains("takeGroups") ? objectMap<TakeGroup>(j, "takeGroups") : std::map<Id, TakeGroup> {};
+    v.musicalKey.reset();
+    if (j.contains("musicalKey")) {
+        const auto& key = j.at("musicalKey");
+        fields(key, { "root", "scale" });
+        v.musicalKey = MusicalKey { smallInteger(key, "root"), enumValue(key, "scale", musicalScales) };
+    }
 }
 
 Json detail::parseCheckedJson(std::string_view input)

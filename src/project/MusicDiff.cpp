@@ -185,7 +185,7 @@ public:
 
     std::vector<MusicChange> run(const Json& before, const Json& after, const Id& projectId)
     {
-        for (const auto* field : { "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "trackOrder" }) {
+        for (const auto* field : { "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "trackOrder", "musicalKey" }) {
             const MusicObject object { Kind::project, projectId, {} };
             properties(object, "/" + std::string(field), child(&before, field), child(&after, field),
                 ContextPair { before_.get(object), after_.get(object) });

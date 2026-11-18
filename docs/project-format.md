@@ -18,7 +18,7 @@
 
 | 데이터 | 표현과 제약 |
 | --- | --- |
-| 프로젝트 | schemaVersion 1, 프로젝트 ID·이름, ticksPerQuarter, sampleRateHz, masterGainDb |
+| 프로젝트 | schemaVersion 1~5, 프로젝트 ID·이름, ticksPerQuarter, sampleRateHz, masterGainDb. v5 선택 필드 musicalKey는 기준음 0~11과 음계 이름을 기록 |
 | ID | 객체마다 안정적인 문자열 ID. 프로젝트 안에서 중복 금지. 1-128자의 영문·숫자·밑줄·hyphen을 사용해 파일명으로도 다룰 수 있음 |
 | 음악 시간 | Ticks와 JSON의 positionTicks·lengthTicks 등으로 표현. signed int64. 기본 분해능은 4분음표당 960 tick |
 | 원본 오디오 시간 | Samples와 sourceOffsetSamples·sourceLengthSamples 등으로 표현. 원본 파일 샘플레이트 기준 signed int64 |
@@ -39,7 +39,7 @@
 - 객체 키는 정렬하고, UTF-8·2칸 들여쓰기·LF·마지막 개행 하나로 출력한다.
 - 타입이 정해진 숫자로 읽어 같은 필드의 0과 0.0을 같은 표현으로 정규화한다. 음수 0도 양수 0으로 정규화한다.
 - JSON의 중복 키, 알 수 없는 필드·enum, 분수로 쓴 정수, 정수 범위 초과, 64단계 초과 중첩을 거절한다. 지원하지 않는 데이터를 버리고 저장하는 동작을 피한다.
-- 스키마 1만 지원한다. 다른 버전은 unsupported_schema로 반환한다. 원본을 덮어쓰는 자동 마이그레이션은 수행하지 않는다.
+- 스키마 1~5를 지원한다. 조성을 추가한 편집에서 스키마를 5로 올리고 조성이 없는 기존 프로젝트는 기존 스키마로 읽는다. 범위를 벗어난 버전은 unsupported_schema로 반환한다.
 - 플러그인 전체 상태 복원 우선순위와 자산 파일 존재·내용 해시 검증은 P07·P08 저장 계층에서 처리한다. P05의 해시 검사는 참조 형식 검사다.
 
 JSON 라이브러리는 nlohmann/json 3.12.0의 commit `55f93686c01528224f448c19128836e7df245f72`와 아카이브 SHA-256을 고정한다. [해당 버전의 MIT 라이선스](https://github.com/nlohmann/json/blob/55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT)

@@ -229,12 +229,12 @@ public:
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;
-    [[nodiscard]] const std::optional<project::Id>& monitoringTrack() const { return monitoringTrack_; }
+    [[nodiscard]] const std::set<project::Id>& monitoringTracks() const { return monitoringTracks_; }
     [[nodiscard]] bool recording() const;
     void addAudioTrack();
     bool renameTrack(const project::Id&, juce::String name, const project::ProjectSnapshot& expected);
     bool moveTrack(const project::Id&, std::size_t destination, const project::ProjectSnapshot& expected);
-    void startInput(engine::AudioDeviceConfiguration, project::Id target, bool record, bool monitor);
+    void startInput(engine::AudioDeviceConfiguration, std::vector<project::Id> targets, bool record, bool monitor);
     void stopInput();
     void addMidiTrack();
     bool editMidi(const project::MidiEdit&, const project::ProjectSnapshot& expected);
@@ -317,7 +317,7 @@ private:
         juce::File, std::optional<std::string> hash);
     void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
     void startAudioImport(const juce::File&, bool recover, std::optional<ImportPlacement> = {});
-    void startPermittedInput(const engine::AudioDeviceConfiguration&, const project::Id&, bool record, bool monitor);
+    void startPermittedInput(const engine::AudioDeviceConfiguration&, const std::vector<project::Id>&, bool record, bool monitor);
     void finishInput(engine::AudioRecordingResult);
     juce::String closeInputDevice();
     bool ensureAudioOutput();
@@ -363,7 +363,8 @@ private:
     std::optional<storage::SavedProjectSnapshot> saved_;
     std::optional<std::string> documentHash_;
     std::optional<project::ProjectSnapshot> recordingSource_;
-    std::optional<project::Id> monitoringTrack_;
+    std::set<project::Id> monitoringTracks_;
+    std::vector<project::Id> recordingTargets_;
     juce::File recordingFolder_;
     juce::File catalogueFile_;
     juce::String keyboardId_;

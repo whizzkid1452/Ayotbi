@@ -73,6 +73,7 @@ private:
     void closeTool();
     void chooseOpenProject();
     void selectInputTrack(const project::Id&, bool monitor);
+    [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
     void toggleRecord();
     void openProject(const juce::File&);
     void applyCrossfade();
@@ -116,7 +117,7 @@ private:
         undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     ControlBar controlBar_ { controller_ };
     std::map<int, int> computerNotes_;
-    project::Id armedTrack_;
+    std::set<project::Id> armedTracks_;
     project::Id inputGeneration_;
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };

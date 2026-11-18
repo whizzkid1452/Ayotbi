@@ -686,7 +686,7 @@ void DesktopController::addAudioTrack()
     execute(model::Apply { { model::Put<model::Track> { id, track }, model::Put<model::Route> { newId(), route }, model::SetTrackOrder { order } } });
 }
 
-void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, model::Id target, bool record, bool monitor)
+void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, std::vector<model::Id> targets, bool record, bool monitor)
 {
     if (!applyPluginParameterEdits()) return;
 
@@ -694,30 +694,44 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
     if (busy() || inputActive()) return;
     if (const auto valid = engine::validateAudioDeviceConfiguration(configuration); valid.failed()) { changed(valid.getErrorMessage()); return; }
     const auto current = snapshot();
-    const auto found = current.project->tracks.find(target);
-    if (found == current.project->tracks.end() || found->second.kind != model::TrackKind::audio || !found->second.enabled) {
-        changed(juce::String::fromUTF8("오디오 트랙을 만들고 녹음 대상을 선택해주세요.")); return;
+    const auto validTrack = [&](const model::Id& id) {
+        const auto found = current.project->tracks.find(id);
+        return found != current.project->tracks.end() && found->second.kind == model::TrackKind::audio && found->second.enabled;
+    };
+    const std::set<model::Id> distinct(targets.begin(), targets.end());
+    if (targets.empty() || distinct.size() != targets.size() || !std::ranges::all_of(targets, validTrack)) {
+        changed(juce::String::fromUTF8("활성 오디오 트랙을 녹음 대상으로 지정해주세요."));
+        return;
+    }
+    if ((targets.size() == 1 && configuration.channels > 2)
+        || (targets.size() > 1 && (!record || targets.size() != static_cast<std::size_t>(configuration.channels)))) {
+        changed(juce::String::fromUTF8("준비한 트랙마다 모노 입력 채널 하나가 필요합니다."));
+        return;
+    }
+    if (targets.size() > 1 && punchRange()) {
+        changed(juce::String::fromUTF8("여러 오디오 트랙을 함께 녹음하려면 펀치를 끄세요."));
+        return;
     }
     if (juce::RuntimePermissions::isRequired(juce::RuntimePermissions::recordAudio)
         && !juce::RuntimePermissions::isGranted(juce::RuntimePermissions::recordAudio)) {
         busy_ = true; changed(juce::String::fromUTF8("마이크 사용 권한을 기다리는 중…"));
         juce::RuntimePermissions::request(juce::RuntimePermissions::recordAudio,
-            [targetOwner = std::weak_ptr(completion_), configuration, target, current, record, monitor](bool granted) {
-                post(targetOwner, [configuration, target, current, record, monitor, granted](DesktopController& self) {
+            [targetOwner = std::weak_ptr(completion_), configuration, targets, current, record, monitor](bool granted) {
+                post(targetOwner, [configuration, targets, current, record, monitor, granted](DesktopController& self) {
                     self.busy_ = false;
                     if (!granted) { self.changed(juce::String::fromUTF8("마이크 권한을 허용해야 입력을 사용할 수 있습니다.")); return; }
                     if (self.snapshot().generation != current.generation || self.snapshot().revision != current.revision) {
                         self.changed(juce::String::fromUTF8("권한 확인 중 프로젝트가 바뀌었습니다. 다시 시작해주세요.")); return;
                     }
-                    self.startPermittedInput(configuration, target, record, monitor);
+                    self.startPermittedInput(configuration, targets, record, monitor);
                 });
             });
         return;
     }
-    startPermittedInput(configuration, target, record, monitor);
+    startPermittedInput(configuration, targets, record, monitor);
 }
 
-void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration, const model::Id& target, bool record, bool monitor)
+void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration, const std::vector<model::Id>& targets, bool record, bool monitor)
 {
     stopPreview();
     const auto source = snapshot();
@@ -742,7 +756,16 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
         }
         auto metadata = juce::DynamicObject::Ptr(new juce::DynamicObject());
         metadata->setProperty("projectId", juce::String(snapshot().project->id));
-        metadata->setProperty("trackId", juce::String(target));
+        if (targets.size() == 1) metadata->setProperty("trackId", juce::String(targets.front()));
+        juce::Array<juce::var> channels;
+        for (std::size_t index = 0; index < targets.size(); ++index) {
+            auto binding = juce::DynamicObject::Ptr(new juce::DynamicObject());
+            binding->setProperty("trackId", juce::String(targets[index]));
+            binding->setProperty("firstInputChannel", static_cast<int>(index + 1));
+            binding->setProperty("channels", targets.size() == 1 ? configuration.channels : 1);
+            channels.add(juce::var(binding.get()));
+        }
+        metadata->setProperty("targets", std::move(channels));
         metadata->setProperty("positionTicks", static_cast<juce::int64>(startTicks->value));
         metadata->setProperty("sampleRateHz", configuration.sampleRate);
         metadata->setProperty("input", configuration.input); metadata->setProperty("output", configuration.output);
@@ -757,11 +780,19 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     }
     applyMetronome();
     const auto stopAt = punch ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
-    const auto started = recorder_->start(runtime().edit(), target, recordingFolder_, configuration, record, monitor, countIn_, stopAt);
+    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_, stopAt);
     if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
-    monitoringTrack_ = monitor ? std::optional(target) : std::nullopt;
-    if (record) recordingSource_ = source;
+    monitoringTracks_.clear();
+    if (monitor) monitoringTracks_.insert(targets.begin(), targets.end());
+    if (record) {
+        recordingSource_ = source;
+        recordingTargets_ = targets;
+    }
     recordingPunch_ = punch;
+    if (record && targets.size() > 1) {
+        changed(juce::String(targets.size()) + juce::String::fromUTF8("개 오디오 트랙 동시 녹음 중"));
+        return;
+    }
     changed(punch ? juce::String::fromUTF8("오디오 펀치 녹음 · 구간 끝에서 자동 정지합니다.")
         : record ? juce::String::fromUTF8("녹음 중 · 정지하면 원본 자산으로 등록합니다.") : juce::String::fromUTF8("입력 모니터링 중 · 편집하려면 입력을 정지하세요."));
 }
@@ -782,13 +813,24 @@ void DesktopController::stopInput() { if (midiRecorder_->active()) midiRecorder_
 
 void DesktopController::finishInput(engine::AudioRecordingResult recording)
 {
-    monitoringTrack_.reset();
+    monitoringTracks_.clear();
     recorder_->detach();
+    const auto targets = std::exchange(recordingTargets_, {});
     const auto punch = std::exchange(recordingPunch_, {});
     const auto closeError = closeInputDevice();
     if (!recordingSource_) { changed(juce::String::fromUTF8("입력 모니터링 정지됨 ") + recording.warning + " " + closeError); return; }
     if (recording.fault == engine::RecordingFault::pluginLatencyChanged || (punch && recording.fault != engine::RecordingFault::none)) {
         recordingSource_.reset(); changed(recording.warning + juce::String::fromUTF8(" · 원본 폴더: ") + recordingFolder_.getFullPathName()); return;
+    }
+    if (targets.size() > 1) {
+        std::set<model::Id> completed;
+        for (const auto& take : recording.takes) completed.insert(take.trackId);
+        if (recording.fault != engine::RecordingFault::none || completed != std::set<model::Id>(targets.begin(), targets.end())) {
+            recordingSource_.reset();
+            changed(juce::String::fromUTF8("동시 녹음을 등록하지 못했습니다. 트랙별 원본을 보존했습니다. ")
+                + recordingFolder_.getFullPathName() + " " + recording.warning + " " + closeError);
+            return;
+        }
     }
     if (recording.takes.empty()) {
         recordingSource_.reset();

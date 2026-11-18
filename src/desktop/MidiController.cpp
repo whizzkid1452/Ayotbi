@@ -216,7 +216,7 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
     applyMetronome();
     const auto started = midiRecorder_->start(runtime().edit(), source, input, target, record, countIn_, stopAt);
     if (started.failed()) { changed(started.getErrorMessage()); return; }
-    monitoringTrack_ = target;
+    monitoringTracks_ = { target };
     if (record) recordingSource_ = source;
     recordingPunch_ = punch;
     midiCaptureOptions_ = std::move(capture);
@@ -227,7 +227,7 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
 
 void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 {
-    monitoringTrack_.reset();
+    monitoringTracks_.clear();
     midiRecorder_->detach();
     keyboardNotes_.fill(0);
     const auto source = std::exchange(recordingSource_, {});

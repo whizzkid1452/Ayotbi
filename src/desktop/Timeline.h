@@ -29,7 +29,7 @@ public:
     void selectClip(project::Id);
     void selectTrack(project::Id);
     void showAutomationLane(project::Id lane);
-    void setInputTracks(project::Id armed, std::optional<project::Id> monitored);
+    void setInputTracks(std::set<project::Id> armed, std::set<project::Id> monitored);
     [[nodiscard]] std::optional<DesktopController::ImportPlacement> importPlacement(juce::Point<int>) const;
     [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
     [[nodiscard]] const project::Id& selectedTrack() const { return selectedTrack_; }
@@ -158,8 +158,7 @@ private:
     std::shared_ptr<const project::Project> compSource_;
     project::CompClips comp_;
     project::Id primary_, selectedTrack_;
-    project::Id armedTrack_;
-    std::optional<project::Id> monitoredTrack_;
+    std::set<project::Id> armedTracks_, monitoredTracks_;
     std::set<project::Id> selected_;
     std::optional<project::ClipClipboard> clipboard_;
     juce::File clipboardFolder_;

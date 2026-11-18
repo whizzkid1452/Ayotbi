@@ -1,6 +1,8 @@
 #include "PianoRoll.h"
-#include <cmath>
 #include "WorkspaceColours.h"
+
+#include <charconv>
+#include <cmath>
 
 namespace ayotbi::desktop {
 namespace {
@@ -10,7 +12,67 @@ std::int64_t roundedWithin(long double value, std::int64_t minimum, std::int64_t
     if (value >= static_cast<long double>(maximum)) return maximum;
     return static_cast<std::int64_t>(std::round(value));
 }
+
+juce::PropertiesFile::Options groovePreferences()
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = "MIDI Groove";
+    options.folderName = "Ayotbi";
+    options.filenameSuffix = ".settings";
+    options.osxLibrarySubFolder = "Application Support";
+    options.millisecondsBeforeSaving = -1;
+    return options;
 }
+
+std::optional<project::MidiGroove> readSavedGroove()
+{
+    const juce::PropertiesFile preferences(groovePreferences());
+    const auto offsets = juce::StringArray::fromTokens(preferences.getValue("offsets"), ",", {});
+    project::MidiGroove groove {};
+    if (offsets.size() != static_cast<int>(groove.size())) return {};
+
+    for (std::size_t i = 0; i < groove.size(); ++i) {
+        const auto value = offsets[static_cast<int>(i)].toStdString();
+        const auto last = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), last, groove[i]);
+        if (parsed.ec != std::errc {} || parsed.ptr != last
+            || groove[i] < -project::maxGrooveOffset || groove[i] > project::maxGrooveOffset) return {};
+    }
+
+    return groove;
+}
+
+bool saveGroove(const project::MidiGroove& groove)
+{
+    juce::PropertiesFile preferences(groovePreferences());
+    juce::StringArray offsets;
+    for (const auto offset : groove) offsets.add(juce::String(offset));
+
+    preferences.setValue("offsets", offsets.joinIntoString(","));
+    return preferences.saveIfNeeded();
+}
+
+std::optional<project::MidiQuantizeOptions> readQuantizeOptions(juce::AlertWindow& dialog,
+    const std::optional<project::MidiGroove>& saved, std::uint32_t seed)
+{
+    project::MidiQuantizeOptions options;
+    options.seed = seed;
+    const auto read = [&](const char* id, int minimum, int maximum, int& value) {
+        const auto text = dialog.getTextEditorContents(id);
+        if (text.isEmpty() || !text.containsOnly("0123456789")) return false;
+
+        value = text.getIntValue();
+        return minimum <= value && value <= maximum;
+    };
+    if (!read("strength", 0, 100, options.strengthPercent) || !read("swing", 50, 75, options.swingPercent)
+        || !read("timing", 0, 25, options.timingJitterPercent) || !read("velocity", 0, 24, options.velocityJitter)) return {};
+
+    if (saved && dialog.getComboBoxComponent("groove")->getSelectedItemIndex() == 1) options.groove = saved;
+    return options;
+}
+
+}
+
 PianoRoll::PianoRoll(DesktopController& controller) : controller_(controller)
 {
     setWantsKeyboardFocus(true); setTitle(juce::String::fromUTF8("피아노롤 노트"));
@@ -28,12 +90,19 @@ const project::Pattern* PianoRoll::pattern(const project::ProjectSnapshot& sourc
 void PianoRoll::setClip(project::Id id)
 {
     if (clipId_ == id) return;
-    clipId_ = std::move(id); gesture_.reset(); selectNotes({}); refresh();
+    clipId_ = std::move(id);
+    gesture_.reset();
+    quantizePreview_.reset();
+    selectNotes({});
+    refresh();
 }
 void PianoRoll::refresh()
 {
     const auto source = controller_.snapshot();
     if (gesture_ && (gesture_->source.generation != source.generation || gesture_->source.revision != source.revision)) gesture_.reset();
+    if (quantizePreview_ && (quantizePreview_->source.generation != source.generation
+        || quantizePreview_->source.revision != source.revision)) quantizePreview_.reset();
+
     auto selected = selected_;
     const auto* current = pattern(source);
     for (auto it = selected.begin(); it != selected.end();) {
@@ -92,7 +161,8 @@ void PianoRoll::paint(juce::Graphics& g)
         }
     }
     if (current) for (const auto& [id, stored] : current->notes) {
-        const auto& note = gesture_ && gesture_->preview.contains(id) ? gesture_->preview.at(id) : stored;
+        const auto& note = gesture_ && gesture_->preview.contains(id) ? gesture_->preview.at(id)
+            : quantizePreview_ && quantizePreview_->notes.contains(id) ? quantizePreview_->notes.at(id) : stored;
         const auto area = bounds(note, source.project->ticksPerQuarter);
         if (!area.toNearestInt().intersects(visible)) continue;
         const bool selected = selected_.contains(id);
@@ -201,13 +271,77 @@ project::Ticks PianoRoll::snapStep(const project::Project& model) const
     return project::gridStep(model, division).value_or(project::Ticks {});
 }
 
-void PianoRoll::quantizeSelected()
+void PianoRoll::showQuantizeOptions()
 {
     const auto source = controller_.snapshot();
     const auto step = snapStep(*source.project);
-    if (step.value > 0 && !selected_.empty())
-        controller_.editMidi(project::QuantizeMidiNotes { clipId_, { selected_.begin(), selected_.end() }, step }, source);
-    refresh();
+    if (!pattern(source) || selected_.empty() || step.value <= 0) return;
+
+    const auto safe = juce::Component::SafePointer(this);
+    const auto clip = clipId_;
+    const auto selected = selected_;
+    const auto saved = readSavedGroove();
+    const auto seed = static_cast<std::uint32_t>(juce::Random::getSystemRandom().nextInt());
+    auto* dialog = new juce::AlertWindow(juce::String::fromUTF8("선택 노트 퀀타이즈"),
+        juce::String::fromUTF8("설정을 바꾸면 선택 노트의 결과를 미리 볼 수 있습니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("strength", "100", juce::String::fromUTF8("강도 0~100%"));
+    dialog->addTextEditor("swing", "50", juce::String::fromUTF8("스윙 50~75%"));
+    dialog->addTextEditor("timing", "0", juce::String::fromUTF8("타이밍 휴머나이즈 0~25%"));
+    dialog->addTextEditor("velocity", "0", juce::String::fromUTF8("벨로시티 휴머나이즈 0~24"));
+    if (saved) dialog->addComboBox("groove", { juce::String::fromUTF8("사용 안 함"),
+        juce::String::fromUTF8("저장한 그루브") }, juce::String::fromUTF8("그루브"));
+
+    const auto updatePreview = [safe, dialog, source, clip, selected, step, seed, saved] {
+        if (!safe || safe->clipId_ != clip) return;
+
+        const auto options = readQuantizeOptions(*dialog, saved, seed);
+        if (auto* apply = dialog->getButton(juce::String::fromUTF8("적용"))) apply->setEnabled(options.has_value());
+        safe->quantizePreview_.reset();
+        if (options) {
+            const auto planned = project::planMidiEdit(*source.project,
+                project::QuantizeMidiNotes { clip, { selected.begin(), selected.end() }, step, *options });
+            if (const auto* commands = std::get_if<project::Apply>(&planned)) {
+                const auto& notes = std::get<project::Put<project::Pattern>>(commands->commands.front()).value.notes;
+                QuantizePreview preview { source, {} };
+                for (const auto& id : selected) preview.notes.emplace(id, notes.at(id));
+                safe->quantizePreview_ = std::move(preview);
+            }
+        }
+        safe->refresh();
+    };
+
+    for (const auto* field : { "strength", "swing", "timing", "velocity" }) {
+        auto* input = dialog->getTextEditor(field);
+        input->setInputRestrictions(3, "0123456789");
+        input->onTextChange = updatePreview;
+    }
+    if (saved) dialog->getComboBoxComponent("groove")->onChange = updatePreview;
+
+    dialog->addButton(juce::String::fromUTF8("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(juce::String::fromUTF8("선택에서 그루브 저장"), 2);
+    dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe, dialog, source, clip, selected, step, seed, saved](int choice) {
+            if (!safe) return;
+
+            safe->quantizePreview_.reset();
+            safe->refresh();
+            const auto latest = safe->controller_.snapshot();
+            if (latest.generation != source.generation || latest.revision != source.revision || safe->clipId_ != clip) return;
+            if (choice == 1) {
+                if (const auto options = readQuantizeOptions(*dialog, saved, seed))
+                    safe->controller_.editMidi(project::QuantizeMidiNotes { clip, { selected.begin(), selected.end() }, step, *options }, source);
+            } else if (choice == 2) {
+                const auto groove = project::extractMidiGroove(*safe->pattern(source), selected, step);
+                const bool stored = groove && saveGroove(*groove);
+                juce::AlertWindow::showMessageBoxAsync(stored ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
+                    juce::String::fromUTF8("MIDI 그루브"),
+                    juce::String::fromUTF8(stored ? "선택에서 그루브를 저장했습니다." : "그루브를 저장할 수 없습니다."));
+            }
+            safe->refresh();
+        }), true);
+    updatePreview();
 }
 
 void PianoRoll::deleteSelected()

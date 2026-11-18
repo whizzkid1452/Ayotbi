@@ -1,5 +1,6 @@
 #pragma once
 #include "Editor.h"
+#include "MidiQuantize.h"
 
 namespace ayotbi::project {
 struct CreateMidiClip { Id clipId, patternId, trackId; Ticks position, length; };
@@ -10,7 +11,7 @@ struct DeleteMidiClip { Id clipId; };
 struct AddMidiNote { Id clipId, noteId; Note note; };
 struct ReplaceMidiNotes { Id clipId; std::map<Id, Note> notes; };
 struct EraseMidiNotes { Id clipId; std::vector<Id> noteIds; };
-struct QuantizeMidiNotes { Id clipId; std::vector<Id> noteIds; Ticks grid; };
+struct QuantizeMidiNotes { Id clipId; std::vector<Id> noteIds; Ticks grid; MidiQuantizeOptions options {}; };
 struct SetMidiControl { Id clipId, eventId; MidiControl control; PutMode mode; };
 struct EraseMidiControl { Id clipId, eventId; };
 using MidiEdit = std::variant<CreateMidiClip, MoveMidiClip, TrimMidiClip, SplitMidiClip, DeleteMidiClip, AddMidiNote, ReplaceMidiNotes, EraseMidiNotes, QuantizeMidiNotes, SetMidiControl, EraseMidiControl>;

@@ -208,14 +208,8 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
                     if constexpr (std::is_same_v<Operation, EraseMidiNotes>) {
                         for (const auto& id : selected) pattern.notes.erase(id);
                     } else if constexpr (std::is_same_v<Operation, QuantizeMidiNotes>) {
-                        if (operation.grid.value <= 0) return failure(operation.clipId, "invalid_grid", "Quantize grid must be positive");
-                        for (const auto& id : selected) {
-                            auto& note = pattern.notes.at(id);
-                            const auto snapped = snapTicks(note.position, operation.grid);
-                            const auto available = pattern.length.value - note.length.value;
-                            note.position = snapped.value <= available
-                                ? snapped : Ticks { note.position.value - note.position.value % operation.grid.value };
-                        }
+                        if (const auto error = quantizeMidiNotes(pattern, selected, operation.grid, operation.options))
+                            return failure(operation.clipId, error->code.c_str(), error->message.c_str());
                     }
                 }
                 return Apply { { Put<Pattern> { clip->second.patternId, std::move(pattern), PutMode::replace } } };

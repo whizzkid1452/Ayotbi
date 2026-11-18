@@ -143,6 +143,44 @@ void run()
     const auto quantized = editor.snapshot().project->patterns.at("pattern").notes;
     require(quantized.at("a").position.value == 240 && quantized.at("b").position.value == 720, "Nearest grid or half-up tie rule differs");
     require(quantized.at("a").length.value == 480 && quantized.at("a").velocity == 83, "Quantize changed length or velocity"); undo();
+
+    MidiQuantizeOptions half;
+    half.strengthPercent = 50;
+    execute(plan(original, QuantizeMidiNotes { "clip", { "a", "b" }, { 240 }, half }));
+    const auto halfSnapped = editor.snapshot().project;
+    require(halfSnapped->patterns.at("pattern").notes.at("a").position.value == 181
+        && halfSnapped->patterns.at("pattern").notes.at("b").position.value == 660,
+        "Strength did not blend the original and snapped position");
+    undo();
+
+    auto swingSource = original;
+    swingSource.patterns.at("pattern").notes.at("a").position = { 290 };
+    MidiQuantizeOptions swing;
+    swing.swingPercent = 75;
+    const auto swung = plan(swingSource, QuantizeMidiNotes { "clip", { "a" }, { 240 }, swing });
+    require(std::get<Put<Pattern>>(swung.commands.front()).value.notes.at("a").position.value == 360,
+        "Swing did not move the second step of the pair");
+
+    const auto extracted = extractMidiGroove(original.patterns.at("pattern"), { "a", "b" }, { 240 });
+    require(extracted && (*extracted)[1] == -496 && (*extracted)[3] == -499,
+        "Groove did not preserve the selected notes' fractional offsets");
+    MidiQuantizeOptions groove;
+    groove.groove = extracted;
+    const auto restoredRhythm = plan(swingSource, QuantizeMidiNotes { "clip", { "a" }, { 240 }, groove });
+    require(std::get<Put<Pattern>>(restoredRhythm.commands.front()).value.notes.at("a").position.value == 121,
+        "Stored groove did not move the note towards the stored grid offset");
+
+    MidiQuantizeOptions humanize;
+    humanize.timingJitterPercent = 25;
+    humanize.velocityJitter = 24;
+    humanize.seed = 10;
+    const auto preview = plan(original, QuantizeMidiNotes { "clip", { "a", "b" }, { 240 }, humanize });
+    execute(plan(original, QuantizeMidiNotes { "clip", { "b", "a" }, { 240 }, humanize }));
+    const auto humanized = editor.snapshot().project;
+    require(humanized->patterns.at("pattern") == std::get<Put<Pattern>>(preview.commands.front()).value,
+        "Preview and applied quantize disagreed on deterministic humanize");
+    undo();
+
     execute(plan(original, EraseMidiNotes { "clip", { "a", "b" } }));
     require(editor.snapshot().project->patterns.at("pattern").notes.empty(), "Delete did not remove notes together"); undo();
     execute(plan(original, CreateMidiClip { "new-clip", "new-pattern", "midi", { 960 }, { 15360 } }));

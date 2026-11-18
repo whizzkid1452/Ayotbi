@@ -32,6 +32,8 @@ public:
     [[nodiscard]] StoreResult<RecoveryRecord> read(std::int64_t sequence);
     [[nodiscard]] StoreResult<RecoveryMidi> midi(std::int64_t sequence);
 private:
+    friend class ProjectStore;
+    [[nodiscard]] StoreResult<RecoveryListing> listUnderWriterLock(bool checkContent = true);
     [[nodiscard]] StoreResult<RecoveryRecord> load(std::int64_t sequence, bool checkContent);
     std::filesystem::path root_;
 };

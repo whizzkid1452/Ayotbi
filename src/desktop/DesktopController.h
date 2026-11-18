@@ -60,6 +60,8 @@ struct TransportSettings {
     bool punch = false;
 };
 
+enum class UnusedMediaAction { list, quarantine, restore };
+
 class DesktopController : private juce::Timer {
 public:
     explicit DesktopController(juce::File workspaceFolder, juce::File pluginCatalogue = {});
@@ -68,7 +70,7 @@ public:
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
     [[nodiscard]] bool busy() const { return busy_ || preparingRuntime_ || rendering_ || versionWriting_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
-    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_; }
+    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_ || mediaMoving_; }
     [[nodiscard]] bool renderListening() const { return renderListening_; }
     [[nodiscard]] bool rendering() const { return rendering_; }
     [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }
@@ -170,6 +172,8 @@ public:
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
     void packProject(const juce::File& destination);
+    void updateUnusedMedia(UnusedMediaAction action, std::string hash,
+        std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion);
     void relinkMissingAudio(std::string hash, const juce::File& source);
     [[nodiscard]] const std::optional<storage::MissingAudioReport>& missingMedia() const { return missingMedia_; }
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
@@ -413,6 +417,7 @@ private:
     std::vector<engine::MidiBackup> midiBackups_;
     project::MidiCaptureOptions midiCaptureOptions_;
     bool busy_ = false;
+    bool mediaMoving_ = false;
     bool pristine_ = true;
     project::GridDivision gridDivision_ = project::GridDivision::sixteenth;
     double timelineZoom_ = 90.0;

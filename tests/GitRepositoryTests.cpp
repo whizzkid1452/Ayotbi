@@ -86,6 +86,7 @@ void run()
     require(git(tools, song, { "show", first.commit + ":assets/" + audioHash + ".wav" }).find("oid sha256:" + audioHash) != std::string::npos, "Audio not stored as LFS pointer");
     require(git(tools, song, { "show", first.commit + ":plugin-states/" + stateHash + ".bin" }).find("oid sha256:" + stateHash) != std::string::npos, "Plugin state not stored as LFS pointer");
     require(success(store.load()).documentHash == document && !git(tools, song, { "status", "--porcelain", "--untracked-files=no" }).size(), "Commit changed saved source or left tracked changes");
+    require(success(repository.trackedAudio()) == std::set { audioHash }, "Git index did not report its tracked WAV");
     auto history = success(repository.history()); require(history.size() == 1 && history[0].commit == first.commit && history[0].author.name == request.author.name
         && history[0].message == request.message && history[0].parents.empty(), "Initial history differs");
     request.expectedHead = first.commit; request.expectedDocumentHash = "stale";

@@ -875,6 +875,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             addButton(save_);
             add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);
             add(tr("누락 미디어 재연결"), [](Workspace& w) { w.showMissingMedia(); }, controller_.missingMedia().has_value());
+            add(tr("미사용 미디어 보관함"), [](Workspace& w) {
+                w.showTool(createUnusedMediaPanel(w.controller_), nullptr, tr("미사용 미디어 보관함"));
+            }, available);
             addButton(import_);
             addButton(render_, activeTab_ == &render_);
             addButton(recovery_, activeTab_ == &recovery_);

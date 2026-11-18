@@ -103,7 +103,32 @@ void testContentAndSave()
     expectError(store.load(), "missing_content");
     expectError(store.save(full, saved.documentHash), "missing_content");
     require(read(document) == originalBytes, "Missing content cannot replace last document");
-    success(store.importContent(ContentKind::audio, source));
+    const auto report = success(store.missingAudio());
+    require(report.documentHash == saved.documentHash && report.assets.size() == 1 && report.assets.front().hash == audioHash
+        && report.assets.front().tracks == std::vector<std::string> { "보컬" }, "Missing audio report lost document identity or usage");
+    const auto wrong = temp.path / "wrong.wav";
+    write(wrong, wav() + "different");
+    expectError(store.relinkAudio(audioHash, wrong, saved.documentHash), "replacement_hash_mismatch");
+    expectError(store.relinkAudio(audioHash, source, std::string(64, 'a')), "stale_document");
+    expectError(store.relinkAudio(audioHash, source, saved.documentHash, [] { return true; }), "cancelled");
+    require(!fs::exists(store.contentPath(ContentKind::audio, audioHash)), "Rejected or cancelled relink created an asset");
+
+    success(store.relinkAudio(audioHash, source, saved.documentHash));
+    require(success(store.missingAudio()).assets.empty() && success(store.load()).documentHash == saved.documentHash,
+        "Relinking did not restore the exact saved document");
+
+    const auto packed = temp.path / "Portable";
+    const auto cancelled = temp.path / "Cancelled";
+    expectError(store.pack(cancelled, saved.documentHash, [] { return true; }), "cancelled");
+    require(!fs::exists(cancelled), "Cancelled packing published a directory");
+    require(success(store.pack(packed, saved.documentHash)) == packed && !fs::exists(packed / ".local"),
+        "Packing copied local state or did not publish an independent folder");
+    ProjectStore portable(packed);
+    require(read(packed / "project.json") == originalBytes && success(portable.load()).project == project
+        && read(portable.contentPath(ContentKind::pluginState, pluginHash)) == "abc", "Portable folder lost document, audio or plugin state");
+    expectError(store.pack(packed, saved.documentHash), "pack_destination");
+    require(read(packed / "project.json") == originalBytes && read(source) == wav(), "Packing changed source or existing destination");
+
     auto future = originalBytes;
     future.replace(future.find("\"schemaVersion\": 1"), std::string("\"schemaVersion\": 1").size(), ("\"schemaVersion\": " + std::to_string(ayotbi::project::latestProjectSchema + 1)));
     write(document, future);

@@ -3,6 +3,7 @@
 #include "desktop/Workspace.h"
 #include "desktop/QuickPick.h"
 #include "desktop/SampleMetadata.h"
+#include "storage/JuceFilePath.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -346,6 +347,21 @@ private:
                             for (auto* child : component.getChildren()) self(self, *child);
                         };
                         selectFlac(selectFlac, w);
+                    } },
+                    { "missing-media", [portable = folder_.getChildFile("portable-snapshot")](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        w.controller().packProject(portable);
+                    }, [portable = folder_.getChildFile("portable-snapshot")](Workspace& w) {
+                        storage::ProjectStore store(storage::filePath(portable));
+                        const auto project = store.load();
+                        const auto* packed = std::get_if<storage::StoredProject>(&project);
+                        if (!packed || packed->project.audioClips.empty()) return false;
+
+                        const auto& hash = packed->project.audioClips.begin()->second.assetHash;
+                        if (!storage::juceFile(store.contentPath(storage::ContentKind::audio, hash)).deleteFile()) return false;
+
+                        w.controller().open(portable);
+                        return w.controller().busy();
                     } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 

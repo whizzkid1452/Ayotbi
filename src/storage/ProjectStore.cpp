@@ -59,6 +59,22 @@ void storeSnapshot(const fs::path& local, const std::string& text)
     }
 }
 StoreError ioError(const std::exception& error) { return { "storage_io", error.what(), {} }; }
+
+StoreResult<project::Project> parseDocument(const std::string& text)
+{
+    auto parsed = project::readProjectJson(text);
+    if (auto* issues = std::get_if<project::ValidationIssues>(&parsed)) {
+        const auto unsupported = std::ranges::any_of(*issues, [](const auto& issue) { return issue.code == "unsupported_schema"; });
+        return StoreError { unsupported ? "unsupported_schema" : "invalid_project", "Project document failed validation", std::move(*issues) };
+    }
+    return std::get<project::Project>(std::move(parsed));
+}
+
+StoreError staleMediaDocument()
+{
+    return { "stale_document", "Project changed. Reopen it before moving or reconnecting media.", {} };
+}
+
 }
 
 ProjectStore::ProjectStore(fs::path root) : root_(std::move(root)) {}
@@ -148,11 +164,9 @@ StoreResult<std::string> ProjectStore::importPluginState(std::span<const char> b
 
 StoreResult<project::Project> ProjectStore::validateDocument(const std::string& text, bool verifyHashes) const
 {
-    auto parsed = project::readProjectJson(text);
-    if (auto* issues = std::get_if<project::ValidationIssues>(&parsed)) {
-        const auto unsupported = std::any_of(issues->begin(), issues->end(), [](const auto& issue) { return issue.code == "unsupported_schema"; });
-        return StoreError { unsupported ? "unsupported_schema" : "invalid_project", "Project document failed validation", std::move(*issues) };
-    }
+    auto parsed = parseDocument(text);
+    if (const auto* error = std::get_if<StoreError>(&parsed)) return *error;
+
     auto candidate = std::get<project::Project>(std::move(parsed));
     const auto verify = [&](ContentKind kind, const std::string& hash) -> std::optional<StoreError> {
         const auto path = contentPath(kind, hash);
@@ -226,6 +240,147 @@ StoreResult<StoredProject> ProjectStore::load()
             recovered = true;
         }
         return StoredProject { std::get<project::Project>(std::move(candidate)), hash, recovered };
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<MissingAudioReport> ProjectStore::missingAudio()
+{
+    try {
+        prepare();
+        FileLock lock(root_ / ".local" / "write.lock");
+        const auto text = readText(root_ / "project.json");
+        auto parsed = parseDocument(text);
+        if (const auto* error = std::get_if<StoreError>(&parsed)) return *error;
+
+        const auto& project = std::get<project::Project>(parsed);
+        MissingAudioReport result { hashText(text), {} };
+        std::map<std::string, std::set<project::Id>> trackReferences;
+        for (const auto& [id, clip] : project.audioClips) {
+            (void)id;
+            trackReferences[clip.assetHash].insert(clip.trackId);
+        }
+        for (const auto& [id, group] : project.takeGroups) {
+            (void)id;
+            for (const auto& [take, clip] : group.audioTakes) {
+                (void)take;
+                trackReferences[clip.assetHash].insert(group.trackId);
+            }
+        }
+        for (const auto& [track, info] : project.tracks)
+            if (info.frozen) trackReferences[info.frozen->assetHash].insert(track);
+
+        for (const auto& [hash, asset] : project.assets) {
+            const auto file = contentPath(ContentKind::audio, hash);
+            rejectSymlink(file);
+            if (fs::exists(file)) continue;
+
+            MissingAudio missing { hash, asset, {} };
+            for (const auto& id : trackReferences[hash]) missing.tracks.push_back(project.tracks.at(id).name);
+            result.assets.push_back(std::move(missing));
+        }
+        return result;
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<std::monostate> ProjectStore::relinkAudio(const std::string& hash, const fs::path& candidate,
+    const std::string& expectedDocumentHash, const std::function<bool()>& cancelled)
+{
+    try {
+        prepare();
+        const auto local = root_ / ".local";
+        FileLock lock(local / "write.lock");
+        const auto text = readText(root_ / "project.json");
+        if (hashText(text) != expectedDocumentHash) return staleMediaDocument();
+
+        const auto parsed = parseDocument(text);
+        if (const auto* error = std::get_if<StoreError>(&parsed)) return *error;
+        if (!std::get<project::Project>(parsed).assets.contains(hash))
+            return StoreError { "unknown_audio", "Project does not reference this audio asset", {} };
+
+        const auto output = contentPath(ContentKind::audio, hash);
+        rejectSymlink(output);
+        if (fs::exists(output)) {
+            if (hashFile(output, cancelled) == hash) return std::monostate {};
+            return StoreError { "content_hash_mismatch", "Existing project audio differs from its recorded hash", {} };
+        }
+
+        requireRegularFile(candidate);
+        std::ifstream audio(candidate, std::ios::binary);
+        if (!audio) return StoreError { "invalid_source", "Cannot open replacement audio", {} };
+
+        StagedFile staged(local / "staging");
+        const auto restored = hashStream(audio, &staged, cancelled);
+        if (restored != hash) return StoreError { "replacement_hash_mismatch", "Selected audio differs from the original project media", {} };
+
+        staged.finish();
+        if (cancelled && cancelled()) return StoreError { "cancelled", "Audio reconnection cancelled", {} };
+        if (fs::exists(output)) {
+            if (hashFile(output, cancelled) == hash) return std::monostate {};
+            return StoreError { "content_hash_mismatch", "Project audio changed while reconnecting media", {} };
+        }
+
+        publishNewFile(staged.path(), output);
+        return std::monostate {};
+    } catch (const std::exception& error) {
+        if (cancelled && cancelled()) return StoreError { "cancelled", "Audio reconnection cancelled", {} };
+        return ioError(error);
+    }
+}
+
+StoreResult<fs::path> ProjectStore::pack(const fs::path& requested, const std::string& expectedDocumentHash,
+    const std::function<bool()>& cancelled)
+{
+    try {
+        const auto destination = fs::absolute(requested).lexically_normal();
+        const auto parent = destination.parent_path();
+        rejectSymlink(parent);
+        rejectSymlink(destination);
+        if (!fs::is_directory(parent) || fs::exists(destination))
+            return StoreError { "pack_destination", "Choose an unused folder in an existing destination directory", {} };
+
+        prepare();
+        const auto local = root_ / ".local";
+        FileLock lock(local / "write.lock");
+        if (fs::exists(local / "save-journal.json"))
+            return StoreError { "pending_recovery", "Reopen the project to recover its pending save before packing", {} };
+
+        const auto text = readText(root_ / "project.json");
+        if (hashText(text) != expectedDocumentHash) return staleMediaDocument();
+
+        const auto loaded = validateDocument(text, false);
+        if (const auto* error = std::get_if<StoreError>(&loaded)) return *error;
+
+        StagedDirectory staged(parent);
+        ProjectStore packed(staged.path());
+        packed.prepare();
+        const auto copyContent = [&](ContentKind kind, const std::string& hash) -> std::optional<StoreError> {
+            const auto copied = packed.importContent(kind, contentPath(kind, hash), cancelled);
+            if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
+            if (std::get<std::string>(copied) != hash)
+                return StoreError { "content_hash_mismatch", "Project content changed while packing", {} };
+
+            return {};
+        };
+        const auto& project = std::get<project::Project>(loaded);
+        for (const auto& [hash, asset] : project.assets) {
+            (void)asset;
+            if (auto error = copyContent(ContentKind::audio, hash)) return *error;
+        }
+        std::set<std::string> states;
+        for (const auto& [id, plugin] : project.plugins) {
+            (void)id;
+            if (plugin.stateHash && states.insert(*plugin.stateHash).second) {
+                if (auto error = copyContent(ContentKind::pluginState, *plugin.stateHash)) return *error;
+            }
+        }
+
+        atomicWrite(staged.path() / ".local/staging", staged.path() / "project.json", text);
+        fs::remove_all(staged.path() / ".local");
+        syncDirectory(staged.path());
+        if (cancelled && cancelled()) return StoreError { "cancelled", "Project packing cancelled", {} };
+
+        staged.publish(destination);
+        return destination;
     } catch (const std::exception& error) { return ioError(error); }
 }
 

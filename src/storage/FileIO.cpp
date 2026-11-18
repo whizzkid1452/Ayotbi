@@ -17,6 +17,12 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <stdio.h>
+#elif defined(__linux__)
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace ayotbi::storage::detail {
@@ -29,6 +35,21 @@ namespace {
     throw std::system_error(errno, std::generic_category(), operation);
 #endif
 }
+void renameNewEntry(const fs::path& source, const fs::path& destination)
+{
+#ifdef _WIN32
+    if (!MoveFileExW(source.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) fail("publish storage entry");
+#elif defined(__APPLE__)
+    if (::renamex_np(source.c_str(), destination.c_str(), RENAME_EXCL) != 0) fail("publish storage entry");
+#elif defined(__linux__)
+    if (::syscall(SYS_renameat2, AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE) != 0)
+        fail("publish storage entry");
+#else
+    throw std::runtime_error("Atomic storage publication is unavailable");
+#endif
+
+}
+
 std::string randomName()
 {
     std::random_device random;
@@ -84,6 +105,15 @@ void replaceFile(const fs::path& source, const fs::path& destination)
     syncDirectory(destination.parent_path());
     if (source.parent_path() != destination.parent_path()) syncDirectory(source.parent_path());
 }
+void publishNewFile(const fs::path& source, const fs::path& destination)
+{
+    requireRegularFile(source);
+    rejectSymlink(destination);
+    renameNewEntry(source, destination);
+    syncDirectory(destination.parent_path());
+    if (source.parent_path() != destination.parent_path()) syncDirectory(source.parent_path());
+}
+
 void removeFile(const fs::path& path)
 {
     rejectSymlink(path);
@@ -135,6 +165,30 @@ FileLock::FileLock(const fs::path& path) : impl_(std::make_unique<Impl>())
 #endif
 }
 FileLock::~FileLock() = default;
+
+StagedDirectory::StagedDirectory(const fs::path& parent) : path_(parent / (".ayotbi-" + randomName()))
+{
+    if (!fs::create_directory(path_)) throw std::runtime_error("Cannot reserve staging directory");
+}
+
+StagedDirectory::~StagedDirectory()
+{
+    if (path_.empty()) return;
+
+    std::error_code ignored;
+    fs::remove_all(path_, ignored);
+}
+
+void StagedDirectory::publish(const fs::path& destination)
+{
+    if (path_.empty() || destination.parent_path() != path_.parent_path())
+        throw std::invalid_argument("A staged directory must publish beside its source");
+
+    renameNewEntry(path_, destination);
+
+    path_.clear();
+    syncDirectory(destination.parent_path());
+}
 
 struct StagedFile::Impl {
     fs::path path;

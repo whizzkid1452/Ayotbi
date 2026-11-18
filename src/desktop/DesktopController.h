@@ -169,6 +169,9 @@ public:
     void importFile(const juce::File&, std::optional<ImportPlacement> = {});
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
+    void packProject(const juce::File& destination);
+    void relinkMissingAudio(std::string hash, const juce::File& source);
+    [[nodiscard]] const std::optional<storage::MissingAudioReport>& missingMedia() const { return missingMedia_; }
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
     void save(SaveCompletion = {});
     void saveAndExportAudio(project::RenderSettings, juce::File destinationParent);
@@ -284,8 +287,12 @@ public:
     [[nodiscard]] const juce::String& recoveryStatus() const { return recoveryStatus_; }
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
+    std::function<void()> onMissingMedia;
 
 private:
+    juce::File missingMediaFolder_;
+    std::optional<storage::MissingAudioReport> missingMedia_;
+
     enum class TrackRenderAction { bounce, folderBounce, freeze };
     void renderTrackAudio(std::vector<project::Id>, TrackRenderAction, std::function<void(project::Id)> onComplete = {});
 

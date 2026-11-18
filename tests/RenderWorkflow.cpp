@@ -794,20 +794,48 @@ private:
                 ++stage_;
                 return;
             }
-            require(*controller_->snapshot().project == *bouncedProject_, "Saved bounce did not reopen unchanged");
-            project::RenderSettings settings;
-            settings.endSeconds = 2.0;
-            settings.stems = { "a" };
-            const auto saved = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
-            const auto checked = stored(render::exportProject(song_, saved.documentHash, {}, settings, root_, [] { return false; }, progress_));
-            sample(checked.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
-
+            const auto portable = root_.getChildFile("portable");
+            if (stage_ == 15) {
+                require(*controller_->snapshot().project == *bouncedProject_, "Saved bounce did not reopen unchanged");
+                project::RenderSettings settings;
+                settings.endSeconds = 2.0;
+                settings.stems = { "a" };
+                const auto saved = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                const auto checked = stored(render::exportProject(song_, saved.documentHash, {}, settings, root_, [] { return false; }, progress_));
+                sample(checked.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
+                controller_->packProject(portable);
+                deadline_ = juce::Time::getMillisecondCounterHiRes() + 20000;
+                ++stage_;
+                return;
+            }
+            if (stage_ == 16) {
+                const auto packed = stored(storage::ProjectStore(portable.getFullPathName().toStdString()).load());
+                require(packed.project == *bouncedProject_ && packed.documentHash == *controller_->storedDocumentHash(),
+                    "Portable project did not retain the active saved document");
+                missingHash_ = packed.project.audioClips.at(bouncedClip_).assetHash;
+                const auto packedAsset = portable.getChildFile("assets").getChildFile(juce::String(missingHash_) + ".wav");
+                require(packedAsset.moveFileTo(root_.getChildFile("moved-original.wav")), "Cannot create missing-media fixture");
+                controller_->open(portable);
+                ++stage_;
+                return;
+            }
+            if (stage_ == 17) {
+                const auto& report = controller_->missingMedia();
+                require(report && report->assets.size() == 1 && report->assets.front().hash == missingHash_
+                    && controller_->folder() == song_, "Missing project replaced the active session or lost its report");
+                controller_->relinkMissingAudio(missingHash_, root_.getChildFile("moved-original.wav"));
+                ++stage_;
+                return;
+            }
+            require(!controller_->missingMedia() && controller_->folder() == portable && *controller_->snapshot().project == *bouncedProject_,
+                "Relinking did not reopen the portable project with its original arrangement");
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, packing, media relink, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;
     project::Id consolidatedClip_, bouncedClip_;
+    std::string missingHash_;
     project::ProjectSnapshot beforeBounce_;
     std::shared_ptr<const project::Project> beforeFreeze_, frozenProject_, bouncedProject_;
     bool cancelledClipApplied_ = false;

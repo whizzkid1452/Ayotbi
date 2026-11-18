@@ -241,6 +241,7 @@ public:
     void setTimelineZoom(double pixelsPerSecond);
     [[nodiscard]] project::Ticks snapArrangementPosition(const project::Project&, project::Ticks) const;
     bool applyClipCommands(project::ClipEditPlan, const project::ProjectSnapshot& expected);
+    void bounceTracks(std::vector<project::Id> tracks, bool group, std::function<void(project::Id)> onComplete = {});
     void consolidateClips(const std::set<project::Id>&, std::function<void(project::Id)> onComplete = {});
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;

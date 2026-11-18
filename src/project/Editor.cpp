@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -33,8 +34,10 @@ std::optional<ValidationIssue> validateRequest(const EditRequest& request, const
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
         if (apply->commands.size() > 4096)
             return ValidationIssue { "request", "too_many_commands", "A transaction may contain at most 4096 commands" };
-        if (apply->pluginUndoState && request.undoGroup)
-            return ValidationIssue { "request", "invalid_undo_group", "Preset replacement cannot be joined to other edits" };
+        if (apply->pluginUndoStates.size() > apply->commands.size())
+            return ValidationIssue { "request", "invalid_undo_state", "Each captured plugin state must correspond to a command" };
+        if (!apply->pluginUndoStates.empty() && request.undoGroup)
+            return ValidationIssue { "request", "invalid_undo_group", "Captured plugin state cannot be joined to other edits" };
     }
 
     return std::nullopt;
@@ -85,7 +88,10 @@ std::string fingerprint(const EditRequest& request)
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
         j["commands"] = Json::array();
         for (const auto& command : apply->commands) j["commands"].push_back(commandJson(command));
-        if (apply->pluginUndoState) j["pluginUndoState"] = commandJson(Command { *apply->pluginUndoState });
+        if (!apply->pluginUndoStates.empty()) {
+            j["pluginUndoStates"] = Json::array();
+            for (const auto& undo : apply->pluginUndoStates) j["pluginUndoStates"].push_back(commandJson(Command { undo }));
+        }
     }
     encodeFloatBits(j);
     return j.dump();
@@ -255,17 +261,27 @@ EditPreviewResult Editor::evaluate(const EditRequest& request) const
     auto target = source.project;
     std::shared_ptr<const Project> undoProject;
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
-        if (const auto& undo = apply->pluginUndoState) {
-            const auto current = target->plugins.find(undo->id);
-            const auto* preset = apply->commands.size() == 1 ? std::get_if<Put<Plugin>>(&apply->commands.front()) : nullptr;
-            if (current == target->plugins.end() || !preset || preset->id != undo->id
-                || preset->mode != PutMode::replace || undo->mode != PutMode::replace
-                || !preset->value.stateHash || !undo->value.stateHash
-                || !equivalentPluginAddress(preset->value, current->second) || !equivalentPluginAddress(undo->value, current->second))
-                return ValidationIssues { { "plugins/" + undo->id, "invalid_undo_state", "Preset and captured state must target the same plugin" } };
+        if (!apply->pluginUndoStates.empty()) {
+            std::set<Id> erased, restoredIds;
+            for (const auto& command : apply->commands)
+                if (const auto* plugin = std::get_if<Erase<Plugin>>(&command)) erased.insert(plugin->id);
 
+            const auto* preset = apply->commands.size() == 1 ? std::get_if<Put<Plugin>>(&apply->commands.front()) : nullptr;
             auto restored = *target;
-            restored.plugins.at(undo->id) = undo->value;
+            for (const auto& undo : apply->pluginUndoStates) {
+                const auto current = target->plugins.find(undo.id);
+                if (current == target->plugins.end() || undo.mode != PutMode::replace || !undo.value.stateHash
+                    || !restoredIds.insert(undo.id).second || !equivalentPluginAddress(undo.value, current->second))
+                    return ValidationIssues { { "plugins/" + undo.id, "invalid_undo_state", "Captured state must match an existing plugin" } };
+
+                const bool replacesPreset = preset && preset->id == undo.id && preset->mode == PutMode::replace
+                    && preset->value.stateHash && equivalentPluginAddress(preset->value, current->second);
+                if (!replacesPreset && !erased.contains(undo.id))
+                    return ValidationIssues { { "plugins/" + undo.id, "invalid_undo_state", "Captured state requires preset replacement or plugin removal" } };
+
+                restored.plugins.at(undo.id) = undo.value;
+            }
+
             auto validation = validateProject(restored);
             if (!validation.empty()) return validation;
 

@@ -54,7 +54,7 @@ project::EditResult ProjectSession::execute(const project::EditRequest& request)
     std::unique_ptr<ProjectRuntime> prepared;
     std::unique_ptr<PreparedRuntimeUpdate> update;
     const auto* apply = std::get_if<project::Apply>(&request.action);
-    const bool replacePluginState = apply && apply->pluginUndoState.has_value();
+    const bool replacePluginState = apply && !apply->pluginUndoStates.empty();
     const auto result = editor_->execute(request, [&](const project::ProjectSnapshot& candidate) {
         try {
             storage::StoreResult<std::unique_ptr<PreparedRuntimeUpdate>> staged;

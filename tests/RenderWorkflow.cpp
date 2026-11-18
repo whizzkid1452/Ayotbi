@@ -582,14 +582,75 @@ private:
                 ++stage_;
                 return;
             }
-            require(!cancelledClipApplied_ && *controller_->snapshot().project == *consolidatedProject_,
-                "Cancelled consolidation changed the project");
+            if (stage_ == 7) {
+                require(!cancelledClipApplied_ && *controller_->snapshot().project == *consolidatedProject_,
+                    "Cancelled consolidation changed the project");
+                controller_->scanEffect(plugin_);
+                ++stage_;
+                return;
+            }
+            if (stage_ == 8) {
+                controller_->open(song_);
+                deadline_ = juce::Time::getMillisecondCounterHiRes() + 30000;
+                ++stage_;
+                return;
+            }
+            if (stage_ == 9) {
+                require(controller_->snapshot().project->id == source_.id, "Did not open original VST3 project for bounce");
+                const auto before = controller_->snapshot();
+                auto track = before.project->tracks.at("a");
+                track.gainDb = -6;
+                require(controller_->execute(project::Apply { { project::Put<project::Track> { "a", track, project::PutMode::replace } } }),
+                    "Cannot set bounce fader");
+                beforeBounce_ = controller_->snapshot();
+                controller_->bounceTracks({ "a", "b" }, true, [this](project::Id id) { bouncedClip_ = std::move(id); });
+                require(controller_->busy(), "Bounce did not start: " + controller_->status().toStdString());
+                ++stage_;
+                return;
+            }
+            if (stage_ == 10) {
+                const auto after = controller_->snapshot();
+                require(!bouncedClip_.empty() && after.revision == beforeBounce_.revision + 1 && after.project->audioClips.size() == 2
+                    && after.project->takeGroups.empty() && after.project->plugins.empty()
+                    && after.project->tracks.at("a").gainDb == -6 && after.project->routes == beforeBounce_.project->routes,
+                    "Group bounce lost mixer state or did not apply in one revision: " + controller_->status().toStdString());
+                const auto& clip = after.project->audioClips.at(bouncedClip_);
+                require(clip.trackId == "a" && clip.position == project::Ticks { 0 } && clip.sourceLength == project::Samples { 96000 },
+                    "Bounced audio did not occupy the original arrangement range");
+                sample(controller_->audioFile(clip.assetHash), 0.1);
+
+                require(controller_->execute(project::Undo {}) && controller_->snapshot().project->tracks.at("a").pluginChain == std::vector<project::Id> { "gain-plugin" }
+                    && controller_->snapshot().project->takeGroups == beforeBounce_.project->takeGroups
+                    && controller_->snapshot().project->plugins.at("gain-plugin").stateHash.has_value(),
+                    "Bounce Undo lost plugins, takes, or opaque effect state");
+                require(controller_->execute(project::Redo {}) && controller_->snapshot().project == after.project,
+                    "Bounce Redo lost generated audio");
+                bouncedProject_ = after.project;
+                controller_->save();
+                ++stage_;
+                return;
+            }
+            if (stage_ == 11) {
+                controller_->open(song_);
+                ++stage_;
+                return;
+            }
+            require(*controller_->snapshot().project == *bouncedProject_, "Saved bounce did not reopen unchanged");
+            project::RenderSettings settings;
+            settings.endSeconds = 2.0;
+            settings.stems = { "a" };
+            const auto saved = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+            const auto checked = stored(render::exportProject(song_, saved.documentHash, {}, settings, root_, [] { return false; }, progress_));
+            sample(checked.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
+
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, 16/24/32 WAV, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce, 16/24/32 WAV, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;
-    project::Id consolidatedClip_;
+    project::Id consolidatedClip_, bouncedClip_;
+    project::ProjectSnapshot beforeBounce_;
+    std::shared_ptr<const project::Project> bouncedProject_;
     bool cancelledClipApplied_ = false;
     juce::File plugin_; std::function<void(bool, juce::String)> completion_;
     juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-render-" + juce::Uuid().toString());

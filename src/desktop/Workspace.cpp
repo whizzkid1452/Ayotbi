@@ -21,6 +21,7 @@
 #include "RemoteSyncPanel.h"
 #include "ReviewListPanel.h"
 #include "GitHubReviews.h"
+#include "project/TrackFolderEdit.h"
 
 #include <cmath>
 
@@ -940,14 +941,33 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("모든 트랙 높이 초기화"), [](Workspace& w) { w.timeline_.setTrackHeights({}); w.refresh(); w.storeProjectPreferences(); },
                 !timeline_.trackHeights().empty());
             break;
-        case 4:
+        case 4: {
             add(tr("오디오 트랙 추가"), [](Workspace& w) { w.controller_.addAudioTrack(); }, available);
             add(tr("MIDI 트랙 추가"), [](Workspace& w) { w.controller_.addMidiTrack(); }, available);
+            menu.addSeparator();
+            const auto id = timeline_.selectedTrack();
+            const auto track = source.project->tracks.find(id);
+            const auto selectBouncedClip = [safe](project::Id clip) {
+                if (!safe) return;
+
+                safe->timeline_.selectClip(std::move(clip));
+                safe->openDetail(DetailTab::clip);
+            };
+            add(tr("제자리 바운스"), [id, selectBouncedClip](Workspace& w) {
+                w.controller_.bounceTracks({ id }, false, selectBouncedClip);
+            }, available && track != source.project->tracks.end() && track->second.kind != project::TrackKind::bus);
+            if (track != source.project->tracks.end() && track->second.folderId) {
+                auto group = project::tracksInFolder(*source.project, *track->second.folderId);
+                add(tr("폴더 트랙 바운스"), [group = std::move(group), selectBouncedClip](Workspace& w) {
+                    w.controller_.bounceTracks(group, true, selectBouncedClip);
+                }, available);
+            }
             menu.addSeparator();
             addButton(input_, activeTab_ == &input_);
             addButton(midi_, activeTab_ == &midi_);
             addButton(takes_, activeTab_ == &takes_);
             break;
+        }
         case 5:
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
             break;

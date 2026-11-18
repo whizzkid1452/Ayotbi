@@ -1,4 +1,5 @@
 #include "project/AudioClipEdit.h"
+#include "project/ClipSelection.h"
 #include "project/TimeGrid.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
@@ -78,6 +79,34 @@ void testSampleTiming()
 
     reject(original, AdjustAudioSample { "clip", 0.0, 0 });
     reject(original, AdjustAudioSample { "clip", {}, 49 });
+}
+
+void testAudioClipLoop()
+{
+    const auto original = fixture();
+    Editor editor(original, "audio-loop");
+    auto loop = std::get<Apply>(planClipRepetition(original, "clip", 3));
+    require(editor.execute({ "repeat", "audio-loop", 0, loop }).accepted, "Audio loop transaction failed");
+    const auto repeated = editor.snapshot();
+    const auto& clip = repeated.project->audioClips.at("clip");
+    require(repeated.project->schemaVersion == clipLoopProjectSchema && clip.playbackLength().value == 132300
+        && clip.sourceLength.value == 44100 && clip.sourceOffset.value == 4410, "Audio loop altered its original source window");
+    require(std::abs(audioClipSecondsAtSample(*repeated.project, clip, clip.playbackLength().value) - 3.5) < 0.000001,
+        "Audio clip length did not include the repeats");
+
+    const auto split = plan(*repeated.project, SplitAudioClip { "clip", "second", { 3360 } });
+    require(editor.execute({ "split", "audio-loop", 1, split }).accepted, "Splitting on a repeated clip failed");
+    const auto divided = editor.snapshot();
+    const auto& first = divided.project->audioClips.at("clip");
+    const auto& second = divided.project->audioClips.at("second");
+    require(first.playbackLength().value == 55125 && first.fadeOut.value == 0 && second.playbackLength().value == 77175
+        && second.loop->phase.value == 11025 && second.sourceOffset == clip.sourceOffset && second.fadeIn.value == 0,
+        "Splitting repeated audio lost source continuity or outer fades");
+    const auto bytes = std::get<std::string>(writeProjectJson(*divided.project));
+    require(std::get<Project>(readProjectJson(bytes)) == *divided.project, "Audio loop did not survive save and reopen");
+    require(editor.execute({ "undo-split", "audio-loop", 2, Undo {} }).accepted && *editor.snapshot().project == *repeated.project
+        && editor.execute({ "undo-loop", "audio-loop", 3, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Audio loop edits lost their Undo states");
 }
 
 void run()
@@ -184,6 +213,6 @@ void run()
 
 int main()
 {
-    try { run(); testSampleTiming(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testSampleTiming(); testAudioClipLoop(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

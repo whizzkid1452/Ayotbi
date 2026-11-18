@@ -5,7 +5,13 @@
 namespace ayotbi::project {
 
 struct MoveAudioClip { Id clipId; Id trackId; Ticks position; };
-struct TrimAudioClip { Id clipId; Ticks position; Samples sourceOffset; Samples sourceLength; };
+struct TrimAudioClip {
+    Id clipId;
+    Ticks position;
+    Samples sourceOffset;
+    Samples sourceLength;
+    std::optional<ClipLoop<Samples>> loop {};
+};
 struct SplitAudioClip { Id clipId; Id rightClipId; Ticks position; };
 struct FadeAudioClip { Id clipId; Samples fadeIn; Samples fadeOut; };
 struct GainAudioClip { Id clipId; double gainDb; };

@@ -138,8 +138,10 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     for (const auto& [id, clip] : arrangement.audio) {
         const auto& asset = project.assets.at(clip.assetHash);
         const double start = model::secondsAtTicks(project, clip.position);
-        const double end = model::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
-        const double sourceOffset = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
+        const double end = model::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
+        const double loopStart = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
+        const double loopEnd = static_cast<double>(clip.sourceOffset.value + clip.sourceLength.value) / asset.sampleRateHz;
+        const double sourceOffset = loopStart + (clip.loop ? static_cast<double>(clip.loop->phase.value) / asset.sampleRateHz : 0.0);
         const auto editStart = TimePosition::fromSeconds(start);
         // Tracktion converts offset seconds into source beats using the BPM at the clip start.
         const double offset = clip.sourceBpm ? sourceOffset * *clip.sourceBpm / edit->tempoSequence.getBpmAt(editStart) : sourceOffset;
@@ -174,12 +176,21 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
                 loop.setNumBeats(static_cast<double>(asset.length.value) / asset.sampleRateHz * *clip.sourceBpm / 60.0);
                 target->setAutoTempo(true);
             }
-            target->setPosition(position);
         }
+        if (clip.loop) {
+            if (clip.sourceBpm) {
+                const double beatsPerSecond = *clip.sourceBpm / 60.0;
+                target->setLoopRangeBeats({ tracktion::BeatPosition::fromBeats(loopStart * beatsPerSecond),
+                    tracktion::BeatPosition::fromBeats(loopEnd * beatsPerSecond) });
+            } else {
+                target->setLoopRange({ TimePosition::fromSeconds(loopStart), TimePosition::fromSeconds(loopEnd) });
+            }
+        }
+        if (clip.loop || clip.hasSampleAdjustment()) target->setPosition(position);
         target->setGainDB(static_cast<float>(clip.gainDb));
         target->setFadeIn(TimeDuration::fromSeconds(model::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start));
         target->setFadeOut(TimeDuration::fromSeconds(end - model::audioClipSecondsAtSample(
-            project, clip, clip.sourceLength.value - clip.fadeOut.value)));
+            project, clip, clip.playbackLength().value - clip.fadeOut.value)));
     }
 
     const auto beatAtTick = [&](model::Ticks tick) {

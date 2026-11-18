@@ -1,4 +1,5 @@
 #include "TakeEdit.h"
+#include "ClipLoop.h"
 
 #include "AudioClipEdit.h"
 
@@ -20,7 +21,7 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
     if (asset == project.assets.end() || asset->second.sampleRateHz <= 0 || clip.sourceLength.value <= 0
         || clip.position.value < 0 || clip.position.value == std::numeric_limits<std::int64_t>::max()) return {};
 
-    const auto stop = audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+    const auto stop = audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
     auto end = ticksAtSeconds(project, stop);
     if (!end) return {};
 
@@ -31,11 +32,12 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
 std::int64_t sampleAt(const Project& project, const AudioClip& clip, const TakeRange& range, Ticks tick)
 {
     if (tick == range.begin) return 0;
-    if (tick == range.end) return clip.sourceLength.value;
+    const auto length = clip.playbackLength().value;
+    if (tick == range.end) return length;
 
     const auto value = std::round(audioClipSampleAtSeconds(project, clip, secondsAtTicks(project, tick)));
     if (value <= 0) return 0;
-    if (value >= static_cast<long double>(clip.sourceLength.value)) return clip.sourceLength.value;
+    if (value >= static_cast<long double>(length)) return length;
     return static_cast<std::int64_t>(value);
 }
 
@@ -88,10 +90,11 @@ std::optional<TakeRange> clipTickRange(const Project& project, const AudioClip& 
 
 std::optional<TakeRange> clipTickRange(const Project&, const MidiClip& clip)
 {
-    if (clip.position.value < 0 || clip.length.value <= 0
-        || clip.length.value > std::numeric_limits<std::int64_t>::max() - clip.position.value) return {};
+    const auto length = clip.playbackLength().value;
+    if (clip.position.value < 0 || length <= 0
+        || length > std::numeric_limits<std::int64_t>::max() - clip.position.value) return {};
 
-    return TakeRange { clip.position, { clip.position.value + clip.length.value } };
+    return TakeRange { clip.position, { clip.position.value + length } };
 }
 
 std::optional<TakeRange> takeRange(const Project& project, const TakeGroup& group, const Id& id)
@@ -116,11 +119,16 @@ std::optional<AudioClip> sliceClip(const Project& project, const AudioClip& orig
 
     auto clip = original;
     clip.position = begin;
-    clip.sourceOffset.value += first;
-    clip.sourceLength.value = last - first;
-    clip.fadeIn.value = first == 0 ? std::min(clip.fadeIn.value, clip.sourceLength.value) : 0;
-    clip.fadeOut.value = last == original.sourceLength.value
-        ? std::min(clip.fadeOut.value, clip.sourceLength.value - clip.fadeIn.value) : 0;
+    const auto duration = last - first;
+    if (original.loop) {
+        clip.loop = sliceClipLoop(original.sourceLength, *original.loop, Samples { first }, Samples { duration });
+    } else {
+        clip.sourceOffset.value += first;
+        clip.sourceLength.value = duration;
+    }
+    clip.fadeIn.value = first == 0 ? std::min(clip.fadeIn.value, duration) : 0;
+    clip.fadeOut.value = last == original.playbackLength().value
+        ? std::min(clip.fadeOut.value, duration - clip.fadeIn.value) : 0;
     return clip;
 }
 
@@ -134,9 +142,15 @@ std::optional<MidiClip> sliceClip(const Project& project, const MidiClip& origin
     if (begin >= end) return {};
 
     auto clip = original;
-    clip.sourceOffset.value += begin.value - range->begin.value;
+    const Ticks offset { begin.value - range->begin.value };
+    const Ticks duration { end.value - begin.value };
     clip.position = begin;
-    clip.length.value = end.value - begin.value;
+    if (original.loop) {
+        clip.loop = sliceClipLoop(original.length, *original.loop, offset, duration);
+    } else {
+        clip.sourceOffset.value += offset.value;
+        clip.length = duration;
+    }
     return clip;
 }
 
@@ -255,6 +269,21 @@ CompClips arrangementClips(const Project& project)
     auto arrangement = compileCompClips(project);
     arrangement.audio.insert(project.audioClips.begin(), project.audioClips.end());
     arrangement.midi.insert(project.midiClips.begin(), project.midiClips.end());
+
+    std::map<Id, MidiClip> windows;
+    for (auto& [id, clip] : arrangement.midi) {
+        if (!clip.loop) {
+            windows.emplace(id, std::move(clip));
+            continue;
+        }
+
+        visitClipWindows(clip.length, clip.loop, [&](const ClipWindow<Ticks>& window) {
+            windows.emplace(id + "/loop/" + std::to_string(window.playback.value), MidiClip { clip.trackId,
+                clip.patternId, { clip.position.value + window.playback.value }, { clip.sourceOffset.value + window.source.value },
+                window.length });
+        });
+    }
+    arrangement.midi = std::move(windows);
     return arrangement;
 }
 

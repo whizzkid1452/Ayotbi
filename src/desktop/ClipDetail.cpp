@@ -152,7 +152,7 @@ void ClipDetail::refresh()
     colour_ = trackColourOf(project, clip.trackId);
     heading_.setText(juce::String::fromUTF8(project.tracks.at(clip.trackId).name.c_str()), juce::dontSendNotification);
     const auto start = project::secondsAtTicks(project, clip.position);
-    const auto end = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+    const auto end = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
     auto info = tr("시작 ") + juce::String(start, 3) + tr("초 · 길이 ") + juce::String(end - start, 3) + tr("초 · ")
         + juce::String(asset.sampleRateHz / 1000.0, 1) + " kHz";
     if (clip.sourceBpm) info += tr(" · 원본 ") + juce::String(*clip.sourceBpm) + " BPM";
@@ -160,7 +160,7 @@ void ClipDetail::refresh()
     info_.setText(info, juce::dontSendNotification);
     gain_.setValue(clip.gainDb);
     fadeIn_.setValue((project::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start) * 1000.0);
-    const auto fadeOutAt = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value - clip.fadeOut.value);
+    const auto fadeOutAt = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value - clip.fadeOut.value);
     fadeOut_.setValue((end - fadeOutAt) * 1000.0);
     for (auto* component : std::initializer_list<juce::Component*> { &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_ })
         component->setEnabled(editable);
@@ -192,7 +192,7 @@ void ClipDetail::applyFades()
     const auto& clip = found->second;
     const auto& project = *snapshot.project;
     const auto start = project::secondsAtTicks(project, clip.position);
-    const auto end = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+    const auto end = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
     const auto fadeInSeconds = fadeIn_.value() / 1000.0;
     const auto fadeOutSeconds = fadeOut_.value() / 1000.0;
     if (fadeInSeconds + fadeOutSeconds > end - start) {
@@ -203,7 +203,7 @@ void ClipDetail::applyFades()
 
     const auto fadeIn = std::llround(project::audioClipSampleAtSeconds(project, clip, std::min(end, start + fadeInSeconds)));
     const auto fadeOutStart = std::llround(project::audioClipSampleAtSeconds(project, clip, std::max(start, end - fadeOutSeconds)));
-    controller_.editClip(project::FadeAudioClip { found->first, { fadeIn }, { clip.sourceLength.value - fadeOutStart } }, snapshot);
+    controller_.editClip(project::FadeAudioClip { found->first, { fadeIn }, { clip.playbackLength().value - fadeOutStart } }, snapshot);
 }
 
 void ClipDetail::editSampleAdjustment()

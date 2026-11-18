@@ -197,13 +197,13 @@ std::optional<std::string> objectPolicy(const std::string& path, const Sides& va
     if (directObject(path, "/audioClips/")) {
         constexpr std::array source { "assetHash" };
         constexpr std::array window { "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples",
-            "sourceBpm", "transposeSemitones" };
+            "sourceBpm", "transposeSemitones", "loop" };
         if (changes(source) && ((!fieldsEqual(base, left, source) && !fieldsEqual(base, right, window))
             || (!fieldsEqual(base, right, source) && !fieldsEqual(base, left, window)))) return "audio_source_context";
     }
     if (directObject(path, "/midiClips/")) {
         constexpr std::array source { "patternId" };
-        constexpr std::array window { "sourceOffsetTicks", "lengthTicks" };
+        constexpr std::array window { "sourceOffsetTicks", "lengthTicks", "loop" };
         if (changes(source) && ((!fieldsEqual(base, left, source) && !fieldsEqual(base, right, window))
             || (!fieldsEqual(base, right, source) && !fieldsEqual(base, left, window)))) return "midi_source_context";
     }

@@ -51,6 +51,15 @@ struct AudioAsset {
     bool operator==(const AudioAsset&) const = default;
 };
 
+template <typename Unit>
+struct ClipLoop {
+    Unit phase;
+    Unit length;
+    bool operator==(const ClipLoop&) const = default;
+};
+
+inline constexpr int maxClipRepetitions = 128;
+
 struct AudioClip {
     Id trackId;
     std::string assetHash;
@@ -62,6 +71,8 @@ struct AudioClip {
     double gainDb = 0.0;
     std::optional<double> sourceBpm;
     int transposeSemitones = 0;
+    std::optional<ClipLoop<Samples>> loop {};
+    [[nodiscard]] Samples playbackLength() const { return loop ? loop->length : sourceLength; }
     [[nodiscard]] bool hasSampleAdjustment() const { return sourceBpm || transposeSemitones != 0; }
     bool operator==(const AudioClip&) const = default;
 };
@@ -95,6 +106,8 @@ struct MidiClip {
     Ticks position;
     Ticks sourceOffset;
     Ticks length;
+    std::optional<ClipLoop<Ticks>> loop {};
+    [[nodiscard]] Ticks playbackLength() const { return loop ? loop->length : length; }
     bool operator==(const MidiClip&) const = default;
 };
 
@@ -185,7 +198,8 @@ struct MusicalKey {
 
 inline constexpr int musicalKeyProjectSchema = 5;
 inline constexpr int audioSampleProjectSchema = 6;
-inline constexpr int latestProjectSchema = audioSampleProjectSchema;
+inline constexpr int clipLoopProjectSchema = 7;
+inline constexpr int latestProjectSchema = clipLoopProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 

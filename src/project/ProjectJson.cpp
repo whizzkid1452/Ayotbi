@@ -167,18 +167,25 @@ void to_json(Json& j, const AudioClip& v)
           { "fadeInSamples", v.fadeIn.value }, { "fadeOutSamples", v.fadeOut.value }, { "gainDb", v.gainDb } };
     if (v.sourceBpm) j["sourceBpm"] = *v.sourceBpm;
     if (v.transposeSemitones != 0) j["transposeSemitones"] = v.transposeSemitones;
+    if (v.loop) j["loop"] = { { "phaseSamples", v.loop->phase.value }, { "lengthSamples", v.loop->length.value } };
 }
 
 void from_json(const Json& j, AudioClip& v)
 {
     fields(j, { "trackId", "assetHash", "positionTicks", "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples", "gainDb" },
-        { "sourceBpm", "transposeSemitones" });
+        { "sourceBpm", "transposeSemitones", "loop" });
     v.trackId = text(j, "trackId"); v.assetHash = text(j, "assetHash");
     v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetSamples") };
     v.sourceLength = { integer(j, "sourceLengthSamples") }; v.fadeIn = { integer(j, "fadeInSamples") };
     v.fadeOut = { integer(j, "fadeOutSamples") }; v.gainDb = number(j, "gainDb");
     v.sourceBpm = j.contains("sourceBpm") ? std::optional(number(j, "sourceBpm")) : std::nullopt;
     v.transposeSemitones = j.contains("transposeSemitones") ? smallInteger(j, "transposeSemitones") : 0;
+    v.loop.reset();
+    if (j.contains("loop")) {
+        const auto& loop = j.at("loop");
+        fields(loop, { "phaseSamples", "lengthSamples" });
+        v.loop = ClipLoop<Samples> { { integer(loop, "phaseSamples") }, { integer(loop, "lengthSamples") } };
+    }
 }
 
 void to_json(Json& j, const Note& v)
@@ -224,14 +231,21 @@ void to_json(Json& j, const MidiClip& v)
 {
     j = { { "trackId", v.trackId }, { "patternId", v.patternId }, { "positionTicks", v.position.value },
           { "sourceOffsetTicks", v.sourceOffset.value }, { "lengthTicks", v.length.value } };
+    if (v.loop) j["loop"] = { { "phaseTicks", v.loop->phase.value }, { "lengthTicks", v.loop->length.value } };
 }
 
 void from_json(const Json& j, MidiClip& v)
 {
-    fields(j, { "trackId", "patternId", "positionTicks", "sourceOffsetTicks", "lengthTicks" });
+    fields(j, { "trackId", "patternId", "positionTicks", "sourceOffsetTicks", "lengthTicks" }, { "loop" });
     v.trackId = text(j, "trackId"); v.patternId = text(j, "patternId");
     v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetTicks") };
     v.length = { integer(j, "lengthTicks") };
+    v.loop.reset();
+    if (j.contains("loop")) {
+        const auto& loop = j.at("loop");
+        fields(loop, { "phaseTicks", "lengthTicks" });
+        v.loop = ClipLoop<Ticks> { { integer(loop, "phaseTicks") }, { integer(loop, "lengthTicks") } };
+    }
 }
 
 void to_json(Json& j, const Plugin& v)

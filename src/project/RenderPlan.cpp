@@ -15,7 +15,7 @@ double projectEndSeconds(const Project& model)
     const auto arrangement = arrangementClips(model);
     for (const auto& [id, clip] : arrangement.audio) {
         (void) id;
-        end = std::max(end, audioClipSecondsAtSample(model, clip, clip.sourceLength.value));
+        end = std::max(end, audioClipSecondsAtSample(model, clip, clip.playbackLength().value));
     }
     for (const auto& [id, clip] : arrangement.midi) {
         (void) id;

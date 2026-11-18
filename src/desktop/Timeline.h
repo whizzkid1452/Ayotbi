@@ -73,8 +73,10 @@ private:
     void selectAll();
     void copySelected(bool cut);
     void pasteCopied();
-    void duplicateSelected();
-    void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&);
+    void duplicateSelected(project::MidiPasteMode = project::MidiPasteMode::copyPattern);
+    void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&,
+        project::MidiPasteMode = project::MidiPasteMode::copyPattern);
+    void editClipRepetitions();
     void showEditMenu(juce::Point<int> screenPosition);
     void showTimeMenu(const juce::MouseEvent&, const project::ProjectSnapshot&);
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);

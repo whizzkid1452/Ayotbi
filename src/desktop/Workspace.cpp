@@ -943,6 +943,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 3:
+            add(tr("작업 화면 세트…"), [](Workspace& w) { w.showWorkspaceLayouts(); });
+            menu.addSeparator();
             add(menuLabel(tr("소리 탐색"), ShortcutAction::browser), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); },
                 true, sidebarView_ == SidebarView::browser);
             add(menuLabel(tr("소스 제어"), ShortcutAction::sourceControl), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); },

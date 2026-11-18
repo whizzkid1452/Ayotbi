@@ -8,6 +8,7 @@
 #include "desktop/SamplePreview.h"
 #include "desktop/TakeLanes.h"
 #include "desktop/ShortcutSettings.h"
+#include "desktop/WorkspaceLayouts.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -62,6 +63,7 @@ private:
                     verifyAutomationControls();
                     verifySampleLibrary();
                     verifyShortcuts();
+                    verifyWorkspaceLayouts();
                     {
                         const auto status = controller_.pluginLatencyStatus();
                         require(std::holds_alternative<PluginLatencyStatus>(status) && std::get<PluginLatencyStatus>(status).plugins.empty()
@@ -745,6 +747,50 @@ private:
         restored.save(reopened);
         require(restored.actionFor(original) == Action::save && restored.actionFor(Key(Key::spaceKey)) == Action::playPause
             && !reopened.containsKey("shortcut.save"), "Default shortcut reset did not clear overrides");
+    }
+
+    void verifyWorkspaceLayouts()
+    {
+        WorkspaceLayout layout;
+        layout.sidebar = SidebarView::none;
+        layout.lastSidebar = SidebarView::sourceControl;
+        layout.sidebarWidth = 370;
+        layout.detailHeight = 310;
+        layout.detailTab = 2;
+        layout.detailOpen = true;
+        layout.zoom = 114.5;
+        layout.timelineScroll = { 120, 80 };
+
+        juce::Displays::Display primary {};
+        primary.isMain = true;
+        primary.totalArea = { 0, 0, 1440, 900 };
+        primary.userArea = { 0, 24, 1440, 860 };
+        primary.scale = 2.0;
+        juce::Displays::Display external {};
+        external.totalArea = { 1440, -40, 1920, 1080 };
+        external.userArea = { 1440, -12, 1920, 1052 };
+        external.scale = 1.0;
+        layout.window = { { 1580, 100, 1200, 680 }, external.totalArea, external.scale, false };
+
+        const auto saved = juce::JSON::toString(encodeWorkspaceLayout(layout));
+        const auto reloaded = decodeWorkspaceLayout(juce::JSON::parse(saved));
+        require(reloaded && *reloaded == layout, "Workspace layout settings did not round-trip");
+        require(!decodeWorkspaceLayout(juce::JSON::parse(R"({"version":2})")), "Unsupported layout schema was accepted");
+        require(restoreWorkspaceWindow(layout.window, { primary, external }) == layout.window.windowBounds,
+            "Existing monitor did not retain the saved window bounds");
+
+        external.totalArea.setPosition(-1920, 0);
+        external.userArea.setPosition(-1920, 28);
+        require(restoreWorkspaceWindow(layout.window, { primary, external }) == juce::Rectangle<int>(-1780, 140, 1200, 680),
+            "Moving a matching monitor lost window placement relative to it");
+        require(restoreWorkspaceWindow(layout.window, { primary }) == juce::Rectangle<int>(140, 140, 1200, 680),
+            "Missing monitor did not fall back to the main screen");
+
+        auto oversized = layout.window;
+        oversized.windowBounds.setSize(3840, 2160);
+        require(restoreWorkspaceWindow(oversized, { primary }) == primary.userArea,
+            "Oversized window did not stay inside the usable area");
+        require(restoreWorkspaceWindow(oversized, {}).isEmpty(), "Window positioning invented a missing display");
     }
 
     void verifyGestures()

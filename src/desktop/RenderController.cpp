@@ -146,7 +146,7 @@ void DesktopController::startPreview(std::unique_ptr<juce::AudioFormatReader> re
     changed(std::move(status));
 }
 
-void DesktopController::previewAudio(const juce::File& file, std::optional<std::string> expectedHash)
+void DesktopController::previewAudio(const juce::File& file, std::optional<std::string> expectedHash, std::optional<AudioPreviewRange> range)
 {
     if (busy() || inputActive() || editingLocked() || playing()) {
         changed(juce::String::fromUTF8("재생과 입력을 멈춘 뒤 미리 들어주세요."));
@@ -156,7 +156,7 @@ void DesktopController::previewAudio(const juce::File& file, std::optional<std::
     stopPreview();
     const auto request = juce::Uuid().toString().toStdString();
     previewRequest_ = request;
-    io_.addJob([target = std::weak_ptr(completion_), file, request, expectedHash] {
+    io_.addJob([target = std::weak_ptr(completion_), file, request, expectedHash, range] {
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
         auto result = std::make_shared<std::unique_ptr<juce::AudioFormatReader>>();
@@ -166,6 +166,18 @@ void DesktopController::previewAudio(const juce::File& file, std::optional<std::
             } else if (auto input = file.createInputStream();
                 input && juce::SHA256(*input).toHexString().toStdString() == *expectedHash && input->setPosition(0)) {
                 result->reset(formats.createReaderFor(std::move(input)));
+            }
+            if (*result && range) {
+                const auto offset = range->offset.value;
+                const auto length = range->length.value;
+                if (offset >= 0 && length > 0 && offset <= (*result)->lengthInSamples && length <= (*result)->lengthInSamples - offset) {
+                    auto source = std::move(*result);
+                    auto subsection = std::make_unique<juce::AudioSubsectionReader>(source.get(), offset, length, true);
+                    source.release();
+                    *result = std::move(subsection);
+                } else {
+                    result->reset();
+                }
             }
         } catch (const std::exception&) {
             result->reset();

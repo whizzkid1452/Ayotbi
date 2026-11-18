@@ -31,7 +31,7 @@ public:
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
     void save() { controller_.save(); }
     [[nodiscard]] DesktopController& controller() { return controller_; }
-    enum class DetailTab { clip, device, mixer, automation };
+    enum class DetailTab { clip, device, mixer, automation, takes };
     void showSidebar(SidebarView);
     void openDetail(DetailTab);
     // Opens the branch picker the status bar branch item shows.

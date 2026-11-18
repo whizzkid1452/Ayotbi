@@ -27,6 +27,7 @@ namespace ayotbi::desktop {
 enum class KeyboardSource : unsigned { screen = 1, pad = 2, computer = 4 };
 struct SampleMetadata;
 
+struct AudioPreviewRange { project::Samples offset, length; };
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
 struct MixerValues { double gainDb = 0, pan = 0; bool muted = false, solo = false; };
@@ -169,7 +170,7 @@ public:
     void saveAndExportWav(project::RenderSettings, juce::File destinationParent);
     void createProject();
     void createDemo();
-    void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {});
+    void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {}, std::optional<AudioPreviewRange> range = {});
     void previewMatchedSample(const juce::File&, const SampleMetadata&);
     void stopPreview();
     [[nodiscard]] bool previewing() const { return previewRequest_.has_value() || previewTransport_.isPlaying(); }

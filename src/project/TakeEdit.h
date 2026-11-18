@@ -27,6 +27,8 @@ struct CompClips {
 [[nodiscard]] bool usedByTake(const Project&, const Id& patternId);
 [[nodiscard]] bool isTakeObjectId(const Project&, const Id&);
 [[nodiscard]] TakeEditResult planTakeEdit(const Project&, const TakeEdit&);
+[[nodiscard]] std::vector<Id> linkedTakeGroups(const Project&, const Id& groupId);
+[[nodiscard]] TakeEditResult planLinkedCompEdit(const Project&, const TakeEdit&);
 [[nodiscard]] CompClips compileCompClips(const Project&);
 [[nodiscard]] CompClips arrangementClips(const Project&);
 

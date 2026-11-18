@@ -1,4 +1,6 @@
 #include "TakeEdit.h"
+
+#include <iterator>
 #include "ClipLoop.h"
 
 #include "AudioClipEdit.h"
@@ -241,6 +243,79 @@ TakeEditResult planTakeEdit(const Project& project, const TakeEdit& edit)
             }
         }
     }, edit);
+}
+
+std::vector<Id> linkedTakeGroups(const Project& project, const Id& groupId)
+{
+    const auto current = project.takeGroups.find(groupId);
+    if (current == project.takeGroups.end() || !current->second.captureGroup) return {};
+
+    std::vector<Id> result;
+    for (const auto& [id, group] : project.takeGroups)
+        if (group.captureGroup == current->second.captureGroup) result.push_back(id);
+
+    return result;
+}
+
+TakeEditResult planLinkedCompEdit(const Project& project, const TakeEdit& edit)
+{
+    const auto* whole = std::get_if<UseWholeTake>(&edit);
+    const auto* range = std::get_if<ReplaceCompRange>(&edit);
+    if (!whole && !range) return planTakeEdit(project, edit);
+
+    const auto& groupId = whole ? whole->groupId : range->groupId;
+    const auto ids = linkedTakeGroups(project, groupId);
+    if (ids.size() < 2) return planTakeEdit(project, edit);
+
+    const auto& original = project.takeGroups.at(groupId);
+    const auto& takeId = whole ? whole->takeId : range->section.takeId;
+    const auto take = std::ranges::find(original.takeOrder, takeId);
+    if (take == original.takeOrder.end()) return failure(groupId, "missing_linked_take", "함께 적용할 녹음 패스를 선택해주세요.");
+
+    const auto pass = static_cast<std::size_t>(take - original.takeOrder.begin());
+    struct Pass {
+        Id group, take;
+        TakeRange available;
+    };
+    std::vector<Pass> passes;
+    TakeRange overlap { {}, { std::numeric_limits<std::int64_t>::max() } };
+    for (const auto& id : ids) {
+        const auto& related = project.takeGroups.at(id);
+        if (pass >= related.takeOrder.size())
+            return failure(id, "missing_linked_take", "같은 녹음 패스가 없는 트랙이 있습니다.");
+
+        const auto& peer = related.takeOrder[pass];
+        const auto span = takeRange(project, related, peer);
+        if (!span) return failure(id, "invalid_take_range", "함께 선택할 테이크 범위를 계산할 수 없습니다.");
+
+        passes.push_back({ id, peer, *span });
+        overlap.begin = std::max(overlap.begin, span->begin);
+        overlap.end = std::min(overlap.end, span->end);
+    }
+    const auto selected = whole ? overlap : TakeRange { range->section.begin, range->section.end };
+    if (selected.begin < overlap.begin || selected.end > overlap.end || selected.end <= selected.begin || (range && range->section.wholeTake))
+        return failure(groupId, "invalid_linked_take_range", "모든 연결 트랙에 녹음된 공통 범위를 선택해주세요.");
+
+    Apply result;
+    for (const auto& peer : passes) {
+        const bool entire = whole && peer.available.begin == selected.begin && peer.available.end == selected.end;
+        const TakeSection section { peer.take, selected.begin, selected.end, entire };
+        if (whole) {
+            auto group = project.takeGroups.at(peer.group);
+            if (!validTakeSection(project, group, section))
+                return failure(peer.group, "invalid_linked_take_range", "공통 범위에 해당 트랙의 녹음 샘플이 없습니다.");
+
+            group.sections = { section };
+            result.commands.emplace_back(Put<TakeGroup> { peer.group, std::move(group), PutMode::replace });
+            continue;
+        }
+        auto planned = planTakeEdit(project, ReplaceCompRange { peer.group, section });
+        if (const auto* issues = std::get_if<ValidationIssues>(&planned)) return *issues;
+
+        auto& commands = std::get<Apply>(planned).commands;
+        result.commands.insert(result.commands.end(), std::make_move_iterator(commands.begin()), std::make_move_iterator(commands.end()));
+    }
+    return result;
 }
 
 CompClips compileCompClips(const Project& project)

@@ -86,9 +86,11 @@ private:
         runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_, std::nullopt, cutoff);
         auto& edit = runtime_->edit();
         require(engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() == nullptr, "오프라인 렌더에서 장치가 열렸습니다.");
-        name_ = output_ == 0 ? "mix.wav" : "stem-" + settings.stems.at(output_ - 1) + ".wav";
+        name_ = outputFileName(settings, output_);
         te::Renderer::Parameters parameters(edit); parameters.destFile = folder_.getChildFile(name_);
-        parameters.audioFormat = engine_->getAudioFileFormatManager().getWavFormat(); parameters.bitDepth = settings.bitDepth;
+        format_ = outputFormat(settings.format);
+        parameters.audioFormat = format_.get();
+        parameters.bitDepth = settings.bitDepth;
         parameters.sampleRateForAudio = settings.sampleRateHz; parameters.blockSizeForAudio = settings.blockSize;
         const auto renderEnd = static_cast<double>(plan_.firstFrame + plan_.frames) / settings.sampleRateHz;
         parameters.time = { tracktion::TimePosition::fromSeconds(settings.beginSeconds), tracktion::TimePosition::fromSeconds(renderEnd) };
@@ -99,7 +101,7 @@ private:
         parameters.canRenderInMono = settings.channels == 1; parameters.mustRenderInMono = settings.channels == 1;
         parameters.checkNodesForAudio = false;
         rendering_ = std::make_unique<te::Edit::ScopedRenderStatus>(edit, true);
-        task_ = std::make_unique<te::Renderer::RenderTask>("WAV export", parameters, nullptr, nullptr);
+        task_ = std::make_unique<te::Renderer::RenderTask>("Audio export", parameters, nullptr, nullptr);
     }
     void handleAsyncUpdate() override
     {
@@ -114,7 +116,7 @@ private:
             }
             if (status == juce::ThreadPoolJob::jobNeedsRunningAgain) { triggerAsyncUpdate(); return; }
             task_.reset(); rendering_.reset(); runtime_.reset();
-            outputs_.push_back(inspectWav(folder_.getChildFile(name_), plan_));
+            outputs_.push_back(inspectAudio(folder_.getChildFile(name_), plan_));
             if (++output_ <= plan_.settings.stems.size()) { triggerAsyncUpdate(); return; }
             Json plugins = Json::array();
             for (const auto& [id, plugin] : source_.plugins) {
@@ -122,7 +124,8 @@ private:
                 plugins.push_back({ { "id", id }, { "identity", plugin.identifier }, { "version", description.version.toStdString() },
                     { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) }, { "bypassed", plugin.bypassed } });
             }
-            json("render.json", { { "version", currentRenderPackageVersion }, { "complete", true },
+            const auto version = plan_.settings.format == project::RenderFormat::wav ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
+            json("render.json", { { "version", version }, { "complete", true },
                 { "sourceHash", sourceHash_ }, { "sourceDocumentHash", sourceDocumentHash_ }, { "settings", settingsJson(plan_.settings) },
                 { "outputs", outputs_ }, { "plugins", plugins }, { "environment", { { "appVersion", build::version }, { "juce", build::juceRevision },
                     { "tracktion", build::tracktionRevision }, { "patch", build::tracktionPatchSha256 },
@@ -140,6 +143,7 @@ private:
     std::unique_ptr<te::Engine> engine_;
     std::unique_ptr<engine::TracktionProjectRuntime> runtime_;
     std::unique_ptr<te::Edit::ScopedRenderStatus> rendering_;
+    std::unique_ptr<juce::AudioFormat> format_;
     std::unique_ptr<te::Renderer::RenderTask> task_;
     Json outputs_ = Json::array();
     std::size_t output_ = 0;

@@ -74,7 +74,7 @@ public:
     [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }
     [[nodiscard]] const juce::String& renderStatus() const { return renderStatus_; }
     [[nodiscard]] const juce::File& lastRenderFolder() const { return lastRenderFolder_; }
-    void exportWav(const project::RenderSettings&, const juce::File& destinationParent);
+    void exportAudio(const project::RenderSettings&, const juce::File& destinationParent);
     void cancelRender();
     void openRenderedProject(const juce::File& packageFolder);
     void loadRemoteConnection();
@@ -171,7 +171,7 @@ public:
     void open(const juce::File& projectFolder);
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
     void save(SaveCompletion = {});
-    void saveAndExportWav(project::RenderSettings, juce::File destinationParent);
+    void saveAndExportAudio(project::RenderSettings, juce::File destinationParent);
     void createProject();
     void createDemo();
     void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {}, std::optional<AudioPreviewRange> range = {});

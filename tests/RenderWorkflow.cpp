@@ -482,10 +482,54 @@ private:
             + std::to_string(reference * 32768) + " undithered steps, " + std::to_string(noise * 32768) + " dithered steps");
     }
 
+    void verifyLosslessOutputs()
+    {
+        const auto cacheFolder = root_.getChildFile("lossless-listening");
+        storage::ProjectStore cache(cacheFolder.getFullPathName().toStdString());
+        for (const auto format : { project::RenderFormat::aiff, project::RenderFormat::flac }) {
+            project::RenderSettings settings;
+            settings.endSeconds = 1.0;
+            settings.format = format;
+            settings.bitDepth = format == project::RenderFormat::aiff ? 24 : 16;
+            settings.stems = { "a" };
+            const auto result = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
+            const auto ext = format == project::RenderFormat::aiff ? "aiff" : "flac";
+            const auto manifest = nlohmann::json::parse(result.folder.getChildFile("render.json").loadFileAsString().toStdString());
+            require(manifest.at("version") == render::multiFormatRenderPackageVersion && result.mixFile().hasFileExtension(ext)
+                && !result.folder.getChildFile("mix.wav").exists()
+                && render::verifyPackage(result.folder).plan.settings.format == format
+                && result.sourceDocumentHash == documentHash_, "Lossless format version, name, or provenance differs");
+
+            const auto verifySamples = [&](const juce::File& file, double level) {
+                auto decoder = render::outputFormat(format);
+                auto stream = file.createInputStream();
+                require(stream != nullptr, "Cannot open lossless output");
+                std::unique_ptr<juce::AudioFormatReader> reader(decoder->createReaderFor(stream.release(), true));
+                juce::AudioBuffer<float> audio(2, 4096);
+                require(reader && reader->lengthInSamples == 48000 && reader->bitsPerSample == settings.bitDepth
+                    && reader->read(&audio, 0, audio.getNumSamples(), 24000, true, true), "Cannot decode lossless audio");
+                for (int channel = 0; channel < 2; ++channel)
+                    require(std::abs(audio.getRMSLevel(channel, 0, audio.getNumSamples()) - level) < 0.001,
+                        "Lossless render samples differ");
+            };
+            verifySamples(result.mixFile(), 0.25);
+            verifySamples(result.folder.getChildFile("stem-a." + juce::String(ext)), 0.1);
+            const auto hash = stored(render::importForListening(result, cache));
+            require(hash != result.mixHash, "Listening cache was not converted to canonical WAV");
+            sample(juce::File(cache.contentPath(storage::ContentKind::audio, hash).string()), 0.25);
+
+            const project::ProjectSnapshot source { std::make_shared<const project::Project>(result.source), "lossless-listening", 0 };
+            engine::TracktionProjectRuntime native(*engine_, source, cache, {}, render::playbackModel(result, hash));
+            require(native.pluginSnapshots().runtime().identity.projectId == result.source.id,
+                "Converted playback did not retain the original source identity");
+        }
+    }
+
     void exports()
     {
         prepare();
         verifyOutputFinishing();
+        verifyLosslessOutputs();
         verifySampleTiming();
         verifySidechain();
         verifyMultiOutput();
@@ -501,7 +545,7 @@ private:
             storage::ProjectStore cache(root_.getChildFile("listening").getFullPathName().toStdString());
             stored(cache.importContent(storage::ContentKind::audio, full_.folder.getChildFile("mix.wav").getFullPathName().toStdString()));
             project::ProjectSnapshot source { std::make_shared<const project::Project>(source_), "render-listening", 0 };
-            engine::TracktionProjectRuntime listening(*engine_, source, cache, {}, render::playbackModel(full_));
+            engine::TracktionProjectRuntime listening(*engine_, source, cache, {}, render::playbackModel(full_, full_.mixHash));
             require(listening.pluginSnapshots().runtime().identity.projectId == source_.id
                 && std::holds_alternative<storage::StoreError>(listening.pluginSnapshots().capture("gain-plugin")), "Listening lost identity or captured absent plugin");
             auto& edit = listening.edit(); te::Renderer::Parameters parameters(edit); const auto output = root_.getChildFile("listening.wav");
@@ -759,7 +803,7 @@ private:
             sample(checked.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
 
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;

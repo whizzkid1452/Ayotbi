@@ -174,7 +174,7 @@ private:
         settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
         settings_.stems = { audioTrack_, midiTrack_ };
         require(std::abs(settings_.endSeconds - 3.0) < 0.000001, "Song arrangement length differs");
-        controller_->exportWav(settings_, output_);
+        controller_->exportAudio(settings_, output_);
         require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
         renderSong();
     }
@@ -189,7 +189,7 @@ private:
             require(controller_->execute(std::get<project::Apply>(std::move(planned))), "Cannot set the song meter");
         }
 
-        controller_->saveAndExportWav(settings_, output_);
+        controller_->saveAndExportAudio(settings_, output_);
         phase_ = Phase::saveAndRender;
     }
 
@@ -216,7 +216,7 @@ private:
 
         settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
         require(std::abs(settings_.endSeconds - 4.75) < 0.000001, "Variable-tempo arrangement length differs");
-        controller_->saveAndExportWav(settings_, output_);
+        controller_->saveAndExportAudio(settings_, output_);
     }
 
     void verifyWavs(const juce::File& folder, int frames)
@@ -399,7 +399,7 @@ private:
             case Phase::productionReopened:
                 require(!controller_->dirty() && *controller_->snapshot().project == saved_.project,
                     "Reopening lost sample timing or consolidated MIDI");
-                controller_->exportWav(settings_, output_);
+                controller_->exportAudio(settings_, output_);
                 phase_ = Phase::productionRendered;
                 break;
             case Phase::productionRendered: {

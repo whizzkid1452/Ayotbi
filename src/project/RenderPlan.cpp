@@ -35,8 +35,12 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     const auto reject = [&](const char* path, const char* message) { issues.push_back({ path, "render_settings", message }); };
     if (input.sampleRateHz != 44100 && input.sampleRateHz != 48000 && input.sampleRateHz != 96000)
         reject("sampleRateHz", "샘플레이트는 44100, 48000, 96000 Hz 중 선택해주세요.");
+    if (input.format != RenderFormat::wav && input.format != RenderFormat::aiff && input.format != RenderFormat::flac)
+        reject("format", "WAV, AIFF 또는 FLAC 포맷을 선택해주세요.");
     if (input.bitDepth != 16 && input.bitDepth != 24 && input.bitDepth != 32)
-        reject("bitDepth", "WAV는 16·24비트 PCM 또는 32비트 실수를 지원합니다.");
+        reject("bitDepth", "16·24비트 PCM 또는 32비트 WAV를 선택해주세요.");
+    if (input.format != RenderFormat::wav && input.bitDepth == 32)
+        reject("bitDepth", "AIFF와 FLAC은 16·24비트 PCM을 지원합니다.");
     if (input.channels != 1 && input.channels != 2) reject("channels", "모노 또는 스테레오를 선택해주세요.");
     if (input.blockSize != 128 && input.blockSize != 256 && input.blockSize != 512 && input.blockSize != 1024)
         reject("blockSize", "블록 크기는 128, 256, 512, 1024 중 선택해주세요.");
@@ -62,7 +66,7 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     result.frames = mainFrames + tailFrames;
     constexpr std::uintmax_t headerAllowance = 65536;
     const auto bytes = static_cast<std::uintmax_t>(result.frames) * input.channels * (input.bitDepth / 8) + headerAllowance;
-    if (mainFrames <= 0 || bytes >= 0xffffffffULL) return ValidationIssues { { "range", "render_size", "샘플 단위로 유효한 범위와 4GiB 미만의 WAV를 선택해주세요." } };
+    if (mainFrames <= 0 || bytes >= 0xffffffffULL) return ValidationIssues { { "range", "render_size", "샘플 단위로 유효한 범위와 4GiB 미만의 출력을 선택해주세요." } };
     result.estimatedBytes = bytes * (1 + input.stems.size());
     result.settings.beginSeconds = static_cast<double>(result.firstFrame) / input.sampleRateHz;
     result.settings.endSeconds = static_cast<double>(result.firstFrame + mainFrames) / input.sampleRateHz;

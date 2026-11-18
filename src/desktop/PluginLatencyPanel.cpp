@@ -11,11 +11,12 @@ public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
         setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
-        for (auto* button : { &editor_, &parameters_, &preset_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
+        for (auto* button : { &editor_, &parameters_, &preset_, &sidechain_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
 
         editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
         parameters_.onClick = [this] { chooseParameter(); };
         preset_.onClick = [this] { choosePresetAction(); };
+        sidechain_.onClick = [this] { chooseSidechainSource(); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
         earlier_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::earlier, source_); };
         later_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::later, source_); };
@@ -37,14 +38,28 @@ public:
         delay_ = juce::String(latency.samples) + text(" 샘플");
         if (latency.sampleRateHz > 0) delay_ += text(" · ") + juce::String(latency.samples * 1000.0 / latency.sampleRateHz, 3) + " ms";
         else delay_ += text(" · 재생 준비 전 보고값");
-        bypass_.setTitle(name_ + text(" 우회")); bypass_.setToggleState(source.project->plugins.at(id_).bypassed, juce::dontSendNotification);
+        const auto& plugin = source.project->plugins.at(id_);
+        bypass_.setTitle(name_ + text(" 우회"));
+        bypass_.setToggleState(plugin.bypassed, juce::dontSendNotification);
         const bool available = !controller_.busy() && !controller_.inputActive();
         bypass_.setEnabled(available);
         editor_.setTitle(name_ + text(" 편집기 열기"));
         editor_.setEnabled(available);
         parameters_.setEnabled(available);
         preset_.setEnabled(available && !controller_.playing() && !controller_.editingLocked()
-            && source.project->plugins.at(id_).format == project::PluginFormat::vst3);
+            && plugin.format == project::PluginFormat::vst3);
+
+        const bool hasKeyInput = plugin.sidechainSource.has_value() || controller_.hasPluginSidechainInput(id_);
+        sidechain_.setVisible(hasKeyInput);
+        sidechain_.setEnabled(available && !controller_.playing() && !controller_.editingLocked());
+        sidechain_.setTitle(name_ + text(" 사이드체인 입력 선택"));
+        if (plugin.sidechainSource) {
+            const auto& key = source.project->tracks.at(*plugin.sidechainSource);
+            sidechain_.setButtonText(text("키 · ") + juce::String::fromUTF8(key.name.c_str()));
+        } else {
+            sidechain_.setButtonText(text("사이드체인"));
+        }
+        sidechain_.setTooltip(sidechain_.getButtonText());
         earlier_.setTitle(name_ + text(" 위로 이동"));
         later_.setTitle(name_ + text(" 아래로 이동"));
         replace_.setTitle(name_ + text(" 교체"));
@@ -58,8 +73,15 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(workspaceColours::raised); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
-        g.drawFittedText(name_, 348, 10, 155, 42, juce::Justification::centredLeft, 2);
-        g.setColour(workspaceColours::secondary); g.drawText(delay_, 510, 18, 125, 28, juce::Justification::centredLeft);
+        if (sidechain_.isVisible()) {
+            g.drawFittedText(name_, 468, 7, 164, 30, juce::Justification::centredLeft, 2);
+            g.setColour(workspaceColours::secondary);
+            g.drawText(delay_, 468, 38, 164, 18, juce::Justification::centredLeft);
+        } else {
+            g.drawFittedText(name_, 348, 10, 155, 42, juce::Justification::centredLeft, 2);
+            g.setColour(workspaceColours::secondary);
+            g.drawText(delay_, 510, 18, 125, 28, juce::Justification::centredLeft);
+        }
     }
     void resized() override
     {
@@ -67,6 +89,7 @@ public:
         editor_.setBounds(82, 16, 80, 32);
         parameters_.setBounds(166, 16, 92, 32);
         preset_.setBounds(264, 16, 78, 32);
+        sidechain_.setBounds(348, 16, 112, 32);
         earlier_.setBounds(645, 16, 62, 32);
         later_.setBounds(714, 16, 62, 32);
         replace_.setBounds(783, 16, 62, 32);
@@ -110,6 +133,26 @@ private:
                 const auto value = static_cast<float>(input.getDoubleValue());
                 safe->controller_.setPluginParameter(safe->id_, key, value, source);
             }), false);
+    }
+
+    void chooseSidechainSource()
+    {
+        const auto selected = source_.project->plugins.at(id_).sidechainSource;
+        const auto safe = juce::Component::SafePointer<PluginRow>(this);
+        const auto setSource = [safe, source = source_](std::optional<project::Id> key) {
+            if (safe) safe->controller_.setPluginSidechain(safe->id_, std::move(key), source);
+        };
+
+        juce::PopupMenu menu;
+        menu.addItem(text("연결 해제"), selected.has_value(), false, [setSource] { setSource({}); });
+        menu.addSeparator();
+        for (const auto& id : source_.project->trackOrder) {
+            if (id == trackId_) continue;
+
+            const auto& track = source_.project->tracks.at(id);
+            menu.addItem(juce::String::fromUTF8(track.name.c_str()), track.enabled, selected == id, [setSource, id] { setSource(id); });
+        }
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(sidechain_));
     }
 
     void choosePresetAction()
@@ -165,6 +208,7 @@ private:
     project::ProjectSnapshot source_;
     juce::ToggleButton bypass_;
     juce::TextButton parameters_ { text("파라미터") }, preset_ { text("프리셋") };
+    juce::TextButton sidechain_ { text("사이드체인") };
     juce::TextButton editor_ { text("편집기") }, earlier_ { text("위로") }, later_ { text("아래로") };
     juce::TextButton replace_ { text("교체") }, remove_ { text("삭제") };
     juce::String name_, delay_;

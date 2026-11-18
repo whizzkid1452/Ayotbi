@@ -23,7 +23,9 @@ bool onlyControlsChanged(const project::Project& before, const project::Project&
     for (const auto& [id, previous] : before.plugins) {
         const auto found = after.plugins.find(id);
         if (found == after.plugins.end() || previous.format != found->second.format || previous.identifier != found->second.identifier
-            || previous.stateHash != found->second.stateHash) return false;
+            || previous.stateHash != found->second.stateHash || previous.sidechainSource != found->second.sidechainSource) return false;
+        if (previous.sidechainSource && before.tracks.at(*previous.sidechainSource).enabled != after.tracks.at(*previous.sidechainSource).enabled)
+            return false;
 
         for (const auto& [parameterId, value] : previous.parameterSettings()) {
             (void)value;

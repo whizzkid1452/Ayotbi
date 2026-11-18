@@ -248,7 +248,18 @@ if(AYOTBI_BUILD_DESKTOP)
         target_sources(AyotbiTestDelay PRIVATE tests/plugins/DelayProcessor.cpp)
         target_compile_definitions(AyotbiTestDelay PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
         target_link_libraries(AyotbiTestDelay PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
-        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3)
+        juce_add_plugin(AyotbiTestSidechain
+            COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-sidechain"
+            PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atsc
+            FORMATS VST3 PRODUCT_NAME "Ayotbi Test Sidechain" COPY_PLUGIN_AFTER_BUILD FALSE
+            IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE)
+        target_sources(AyotbiTestSidechain PRIVATE tests/plugins/SidechainProcessor.cpp)
+        target_compile_definitions(AyotbiTestSidechain PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(AyotbiTestSidechain PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        get_target_property(AYOTBI_TEST_SIDECHAIN_BUNDLE AyotbiTestSidechain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        set_source_files_properties(tests/RenderWorkflow.cpp tests/UiSnapshot.cpp PROPERTIES
+            COMPILE_DEFINITIONS "AYOTBI_TEST_SIDECHAIN_BUNDLE=\"${AYOTBI_TEST_SIDECHAIN_BUNDLE}\"")
+        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3 AyotbiTestSidechain_VST3)
     endif()
 
     set(AYOTBI_ASIO_SDK_PATH "" CACHE PATH "ASIO SDK directory for Windows audio probes")

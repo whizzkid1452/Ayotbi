@@ -134,6 +134,18 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
             external->setEnabled(!plugin.bypassed);
         }
     }
+    for (const auto& [id, track] : tracks) {
+        (void)id;
+        for (auto* external : track->pluginList.getPluginsOfType<te::ExternalPlugin>()) {
+            const auto pluginId = external->state.getProperty("ayotbiId").toString().toStdString();
+            const auto& sourceId = project.plugins.at(pluginId).sidechainSource;
+            if (!sourceId) continue;
+
+            require(hasSidechainInput(*external), "Saved VST3 sidechain input is unavailable");
+            if (project.tracks.at(*sourceId).enabled) configureSidechain(*external, *tracks.at(*sourceId));
+        }
+    }
+
     const auto arrangement = model::arrangementClips(project);
     for (const auto& [id, clip] : arrangement.audio) {
         const auto& asset = project.assets.at(clip.assetHash);

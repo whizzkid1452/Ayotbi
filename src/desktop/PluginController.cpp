@@ -108,6 +108,32 @@ bool DesktopController::replacePlugin(const project::Id& trackId, const project:
         juce::Uuid().toString().toStdString(), std::move(plugin) }, expected);
 }
 
+bool DesktopController::hasPluginSidechainInput(const project::Id& id) const
+{
+    const auto* plugin = findNativePlugin(runtime().edit(), id);
+    return plugin && engine::hasSidechainInput(*plugin);
+}
+
+bool DesktopController::setPluginSidechain(const project::Id& id, std::optional<project::Id> key,
+    const project::ProjectSnapshot& expected)
+{
+    if (editingLocked() || busy() || inputActive() || playing()) return false;
+
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision
+        || !current.project->plugins.contains(id) || (key && !hasPluginSidechainInput(id))) {
+        changed(juce::String::fromUTF8("사이드체인 입력 또는 프로젝트가 변경되었습니다. 다시 선택해주세요."));
+        return false;
+    }
+    if (!applyPluginParameterEdits()) return false;
+
+    auto plugin = snapshot().project->plugins.at(id);
+    if (plugin.sidechainSource == key) return true;
+
+    plugin.sidechainSource = std::move(key);
+    return execute(project::Apply { { project::Put<project::Plugin> { id, std::move(plugin), project::PutMode::replace } } });
+}
+
 std::vector<std::pair<std::string, juce::String>> DesktopController::pluginParameters(const project::Id& id) const
 {
     std::vector<std::pair<std::string, juce::String>> parameters;

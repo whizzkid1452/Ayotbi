@@ -32,6 +32,19 @@ void run()
     require(result.masterSamples == 800 && result.tracks.at("a").accumulatedSamples == 100 && result.tracks.at("bus").processingSamples == 200 && result.tracks.at("bus").accumulatedSamples == 800, "Nested bus critical path differs");
     require(result.routeCompensationSamples.at("a-out") == 500 && result.routeCompensationSamples.at("b-send") == 0
         && result.routeCompensationSamples.at("b-out") == 200 && result.routeCompensationSamples.at("fx-out") == 300, "Parallel route alignment differs");
+    auto keyed = project;
+    keyed.schemaVersion = sidechainProjectSchema;
+    keyed.tracks.at("a").pluginChain.push_back("keyed");
+    keyed.plugins.emplace("keyed", Plugin { PluginFormat::vst3, "test" }).first->second.sidechainSource = "b";
+    auto keyedReports = reports;
+    keyedReports.emplace("keyed", 50);
+    const auto keyedPlan = plan(keyed, keyedReports);
+    require(keyedPlan.tracks.at("a").processingSamples == 150 && keyedPlan.tracks.at("a").accumulatedSamples == 650
+        && keyedPlan.masterSamples == 1050 && keyedPlan.routeCompensationSamples.at("b-send") == 50,
+        "Key latency was not aligned at its plugin slot");
+    keyed.tracks.at("b").enabled = false;
+    require(plan(keyed, keyedReports).tracks.at("a").accumulatedSamples == 150, "Disabled sidechain delayed its target");
+
     auto bypassed = project; bypassed.plugins.at("a-plugin").bypassed = true; bypassed.plugins.at("bus-plugin").bypassed = true;
     require(plan(bypassed, reports).masterSamples == result.masterSamples, "Bypass changed retained-latency policy");
     auto bad = reports; bad.erase("a-plugin"); require(std::holds_alternative<ValidationIssues>(planLatency(project, bad)), "Missing plugin report accepted");

@@ -74,6 +74,7 @@ private:
     struct Shot {
         juce::String name;
         std::function<void(Workspace&)> prepare;
+        std::function<bool(Workspace&)> afterLoad {};
     };
 
     void timerCallback() override
@@ -274,6 +275,20 @@ private:
                         };
                         selectTouch(selectTouch, w);
                     } },
+                    { "sidechain", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = controller.snapshot().project->trackOrder.at(1);
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        w.openDetail(Workspace::DetailTab::device);
+                        controller.scanEffect(juce::File(AYOTBI_TEST_SIDECHAIN_BUNDLE), target);
+                    }, [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto& tracks = source.project->trackOrder;
+                        const auto& chain = source.project->tracks.at(tracks.at(1)).pluginChain;
+                        return !chain.empty() && controller.setPluginSidechain(chain.back(), tracks.front(), source);
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };
@@ -303,6 +318,17 @@ private:
             prepared_ = true;
             workspace_->setSize(sizes[0].first, sizes[0].second);
             waitTicks_ = 15;
+            return;
+        }
+
+        if (shot.afterLoad) {
+            const auto setup = std::exchange(shot.afterLoad, {});
+            if (!setup(*workspace_)) {
+                finish(false, "Cannot set up snapshot " + shot.name);
+                return;
+            }
+
+            waitTicks_ = 4;
             return;
         }
 

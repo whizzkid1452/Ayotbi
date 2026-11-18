@@ -172,6 +172,7 @@ ValidationIssues validateProject(const Project& project)
     }
 
     std::map<Id, int> pluginOwners;
+    std::map<Id, Id> pluginTracks;
     for (const auto& [id, track] : project.tracks) {
         const auto path = "tracks/" + id;
         registerId(id, path);
@@ -187,6 +188,7 @@ ValidationIssues validateProject(const Project& project)
         for (const auto& pluginId : track.pluginChain) {
             check(project.plugins.contains(pluginId), path + "/pluginChain", "missing_plugin", "Referenced plugin does not exist");
             ++pluginOwners[pluginId];
+            pluginTracks.try_emplace(pluginId, id);
         }
     }
     for (const auto& [id, plugin] : project.plugins) {
@@ -362,6 +364,16 @@ ValidationIssues validateProject(const Project& project)
     for (const auto& [id, track] : project.tracks) {
         (void)track;
         check(outputs[id] == 1, "tracks/" + id, "invalid_output_count", "Every track must have exactly one output route");
+    }
+    for (const auto& [id, plugin] : project.plugins) {
+        if (!plugin.sidechainSource) continue;
+
+        const auto path = "plugins/" + id + "/sidechainSource";
+        check(project.schemaVersion >= sidechainProjectSchema, path, "unsupported_sidechain", "Sidechain inputs require schema 10 or newer");
+        check(plugin.format == PluginFormat::vst3, path, "invalid_sidechain_plugin", "Sidechain inputs require a VST3 plugin");
+        trackExists(*plugin.sidechainSource, path);
+        if (const auto owner = pluginTracks.find(id); owner != pluginTracks.end())
+            adjacency[*plugin.sidechainSource].push_back(owner->second);
     }
     // Kahn's algorithm avoids recursion for deeply nested imported routing graphs.
     std::map<Id, std::size_t> indegree;

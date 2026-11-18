@@ -2,6 +2,7 @@
 #include "desktop/DesktopController.h"
 #include "desktop/SamplePreview.h"
 #include "engine/ProjectEngineBehaviour.h"
+#include "engine/DeviceUpdates.h"
 #include "project/SongForm.h"
 #include "render/RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
@@ -9,8 +10,10 @@
 
 #include <juce_cryptography/juce_cryptography.h>
 
+#include <chrono>
 #include <cmath>
 #include <numbers>
+#include <thread>
 
 namespace ayotbi::desktop::testing {
 namespace {
@@ -214,10 +217,144 @@ private:
         }
     }
 
+    void verifyLiveSidechain(const project::Project& model, const storage::ProjectStore& store,
+        const engine::PluginRegistry& registry)
+    {
+        te::Engine liveEngine(std::make_unique<Properties>(root_.getChildFile("sidechain-live")), nullptr,
+            std::make_unique<Behaviour>());
+        for (const auto& [id, description] : registry) {
+            (void)id;
+            liveEngine.getPluginManager().knownPluginList.addType(description);
+        }
+
+        constexpr int blockSize = 256;
+        constexpr double rate = 48000.0;
+        auto& hosted = liveEngine.getDeviceManager().getHostedAudioDeviceInterface();
+        te::HostedAudioDeviceInterface::Parameters device;
+        device.sampleRate = rate;
+        device.blockSize = blockSize;
+        device.outputChannels = 2;
+        hosted.initialise(device);
+        hosted.prepareToPlay(rate, blockSize);
+        engine::flushDeviceUpdates(liveEngine);
+
+        const auto isolated = project::isolateRenderTrack(model, "carrier");
+        const project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(isolated), "sidechain-live", 0 };
+        engine::TracktionProjectRuntime native(liveEngine, snapshot, store, registry);
+        auto& edit = native.edit();
+        auto& transport = edit.getTransport();
+        transport.ensureContextAllocated();
+        edit.dispatchPendingUpdatesSynchronously();
+
+        juce::AudioBuffer<float> captured(2, 304 * blockSize);
+        transport.play(false);
+        std::thread audio([&] {
+            juce::AudioBuffer<float> block(2, blockSize);
+            juce::MidiBuffer midi;
+            auto next = std::chrono::steady_clock::now();
+            for (int offset = 0; offset < captured.getNumSamples(); offset += blockSize) {
+                block.clear();
+                midi.clear();
+                hosted.processBlock(block, midi);
+                for (int channel = 0; channel < 2; ++channel)
+                    captured.copyFrom(channel, offset, block, channel, 0, blockSize);
+
+                next += std::chrono::microseconds(5333);
+                std::this_thread::sleep_until(next);
+            }
+        });
+        audio.join();
+        transport.stop(false, false);
+
+        for (int channel = 0; channel < 2; ++channel) {
+            require(std::abs(captured.getRMSLevel(channel, 24000, 4096) - 0.0625) < 0.002,
+                "Hosted solo playback lost sidechain detection or leaked the key");
+            require(std::abs(captured.getRMSLevel(channel, 67200, 4096) - 0.25) < 0.002,
+                "Hosted solo playback did not restore full gain after the key ended");
+        }
+    }
+
+    void verifySidechain()
+    {
+        const auto descriptions = stored(plugins::scanPlugin(juce::File(AYOTBI_TEST_SIDECHAIN_BUNDLE)));
+        require(descriptions.size() == 1, "Sidechain test plugin scan differs");
+        const auto identity = plugins::pluginIdentity(descriptions.front());
+        const engine::PluginRegistry registry { { identity, descriptions.front() } };
+        const auto folder = root_.getChildFile("sidechain-song");
+        storage::ProjectStore store(folder.getFullPathName().toStdString());
+        const auto hash = stored(store.importContent(storage::ContentKind::audio,
+            root_.getChildFile("source.wav").getFullPathName().toStdString()));
+
+        project::Project model;
+        model.id = "sidechain-test";
+        model.schemaVersion = project::sidechainProjectSchema;
+        model.trackOrder = { "carrier", "pulse", "key" };
+        model.tracks.emplace("carrier", project::Track { "Carrier" });
+        model.tracks.emplace("pulse", project::Track { "Pulse" });
+        model.tracks.emplace("key", project::Track { "Key bus", project::TrackKind::bus });
+        model.tracks.at("carrier").pluginChain.push_back("sidechain");
+        model.routes.emplace("carrier-out", project::Route { "carrier" });
+        model.routes.emplace("pulse-out", project::Route { "pulse", "key" });
+        model.routes.emplace("key-out", project::Route { "key" });
+        model.assets.emplace(hash, project::AudioAsset { 48000, 2, { 96000 } });
+        model.audioClips.emplace("carrier-clip", project::AudioClip { "carrier", hash, {}, {}, { 96000 } });
+        model.audioClips.emplace("pulse-clip", project::AudioClip { "pulse", hash, {}, {}, { 48000 } });
+        auto& processor = model.plugins.emplace("sidechain", project::Plugin { project::PluginFormat::vst3, identity }).first->second;
+
+        engine_->getPluginManager().knownPluginList.addType(descriptions.front());
+        {
+            project::Editor editor(model, "sidechain-plugin-state");
+            const auto snapshot = editor.snapshot();
+            engine::TracktionProjectRuntime native(*engine_, snapshot, store, registry);
+            const auto capture = stored(storage::captureProjectSnapshot(editor, native.pluginSnapshots()));
+            const auto materialised = stored(storage::materialiseProjectSnapshot(capture, snapshot, store));
+            processor.stateHash = materialised.project->plugins.at("sidechain").stateHash;
+        }
+
+        project::RenderSettings settings;
+        settings.endSeconds = 2.0;
+        settings.stems = { "carrier" };
+        std::optional<std::string> previousHash;
+        std::uint64_t revision = 0;
+        const auto render = [&] {
+            const auto saved = stored(store.save({ std::make_shared<const project::Project>(model), "sidechain", revision++ }, previousHash));
+            previousHash = saved.documentHash;
+            require(stored(store.load()).project == model, "Sidechain model changed on reopen");
+
+            return stored(render::exportProject(folder, saved.documentHash, registry, settings, root_, [] { return false; }, progress_));
+        };
+
+        const auto unconnected = render();
+        sample(unconnected.folder.getChildFile("stem-carrier.wav"), 0.25);
+
+        processor.sidechainSource = "key";
+        const auto connected = render();
+        sample(connected.folder.getChildFile("mix.wav"), 0.3125);
+        sample(connected.folder.getChildFile("stem-carrier.wav"), 0.0625);
+        sample(connected.folder.getChildFile("stem-carrier.wav"), 0.25, 1.5);
+        verifyLiveSidechain(model, store, registry);
+
+        storage::RecoveryStore recovery(folder.getFullPathName().toStdString());
+        storage::RecoveryRecord draft;
+        draft.source = { std::make_shared<const project::Project>(model), "sidechain", revision };
+        const auto checkpoint = stored(recovery.save(draft));
+        require(*stored(recovery.read(checkpoint.sequence)).source.project == model,
+            "Recovery checkpoint lost the connected sidechain");
+
+        model.tracks.at("key").muted = true;
+        const auto muted = render();
+        sample(muted.folder.getChildFile("mix.wav"), 0.0625);
+
+        model.tracks.at("key").enabled = false;
+        const auto disabled = render();
+        sample(disabled.folder.getChildFile("mix.wav"), 0.25);
+    }
+
     void exports()
     {
         prepare();
         verifySampleTiming();
+        verifySidechain();
         const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
         project::RenderSettings settings; settings.endSeconds = 2; settings.stems = { "a", "b", "bus" };
         full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
@@ -388,7 +525,7 @@ private:
             require(!cancelledClipApplied_ && *controller_->snapshot().project == *consolidatedProject_,
                 "Cancelled consolidation changed the project");
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, 16/24/32 WAV, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain, 16/24/32 WAV, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;

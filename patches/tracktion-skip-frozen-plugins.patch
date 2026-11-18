@@ -1,0 +1,7 @@
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -1228,3 +1228,3 @@
+
+-    if (plugin.isDisabled())
++    if (static_cast<bool> (plugin.state.getProperty ("ayotbiFrozenPlugin")) || plugin.isDisabled())
+         return node;

@@ -7,6 +7,7 @@
 #include "project/PluginChainEdit.h"
 #include "project/RenderPlan.h"
 #include "project/TrackBounce.h"
+#include "project/TakeEdit.h"
 
 #include <algorithm>
 #include <iostream>
@@ -606,7 +607,7 @@ void testTrackBounce()
     auto captured = source;
     captured.plugins.at("gain-plugin").stateHash = std::string(64, 'c');
     captured.plugins.at("au-plugin").stateHash = std::string(64, 'd');
-    const BouncedTrack result { "vocal", "printed", std::string(64, 'e'), { 48000, 2, { plan.plan.frames } }, plan.position };
+    const RenderedTrack result { "vocal", "printed", std::string(64, 'e'), { 48000, 2, { plan.plan.frames } }, plan.position };
     const auto edit = std::get<Apply>(applyTrackBounce(source, captured, { result }));
     Editor editor(source, "bounce");
     require(editor.execute({ "execute", "bounce", 0, edit }).accepted, "Bounce did not commit");
@@ -619,6 +620,49 @@ void testTrackBounce()
         "Bounce Undo lost source arrangement or opaque plugin states");
     require(editor.execute({ "redo-bounce", "bounce", 2, Redo {} }).accepted && editor.snapshot().project == after,
         "Bounce Redo did not restore generated clip");
+}
+
+void testTrackFreeze()
+{
+    const auto source = fixture();
+    auto captured = source;
+    captured.plugins.at("gain-plugin").stateHash = std::string(64, 'a');
+    captured.plugins.at("au-plugin").stateHash = std::string(64, 'b');
+    const RenderedTrack output { "vocal", "unused-clip-id", std::string(64, 'e'), { 48000, 2, { 48000 } }, { 960 } };
+    const auto edit = std::get<Apply>(applyTrackFreeze(source, captured, output));
+    Editor editor(source, "freeze");
+    require(editor.execute({ "freeze", "freeze", 0, edit }).accepted, "Freeze did not commit");
+    const auto frozen = editor.snapshot().project;
+    require(frozen->schemaVersion == frozenTrackProjectSchema && frozen->audioClips == source.audioClips
+        && frozen->midiClips == source.midiClips && frozen->plugins == captured.plugins
+        && std::get<Project>(readProjectJson(serialise(*frozen))) == *frozen, "Freeze did not preserve original content across save/open");
+    const auto audio = playbackClips(*frozen).audio;
+    require(audio.size() == 1 && audio.begin()->second.assetHash == output.hash && audio.begin()->second.position == output.position,
+        "Freeze playback did not replace the original clip by the generated WAV");
+
+    auto originalClip = frozen->audioClips.at("vocal-clip");
+    originalClip.gainDb = -5;
+    const auto illegal = editor.execute({ "frozen-clip-edit", "freeze", 1,
+        Apply { { Put<AudioClip> { "vocal-clip", originalClip, PutMode::replace } } } });
+    require(!illegal.accepted && illegal.errors.front().code == "frozen_track", "A frozen track accepted original clip edits");
+
+    auto track = frozen->tracks.at("vocal");
+    track.gainDb = -12;
+    require(editor.execute({ "freeze-fader", "freeze", 1, Apply { { Put<Track> { "vocal", track, PutMode::replace } } } }).accepted,
+        "A frozen track lost mixer control");
+    require(editor.execute({ "undo-fader", "freeze", 2, Undo {} }).accepted
+        && editor.execute({ "undo-freeze", "freeze", 3, Undo {} }).accepted && *editor.snapshot().project == captured,
+        "Undo did not restore the original track and captured state");
+
+    const auto diff = std::get<std::vector<MusicChange>>(diffMusicProjects(source, *frozen));
+    require(std::ranges::any_of(diff, [](const MusicChange& entry) {
+        return entry.object.kind == MusicObjectKind::track && entry.property == "/frozen";
+    }), "Music diff missed the freeze state");
+    auto renamed = source;
+    renamed.name = "Renamed while frozen";
+    const auto merged = mergeProjects(source, *frozen, renamed);
+    require(merged.project && merged.project->tracks.at("vocal").frozen == frozen->tracks.at("vocal").frozen,
+        "Merge discarded the frozen playback asset");
 }
 
 void testDeepRouting()
@@ -655,6 +699,7 @@ int main()
         testSidechainRouting();
         testInstrumentOutputRouting();
         testTrackBounce();
+        testTrackFreeze();
         std::cout << checks << " project checks passed\n";
         return 0;
     } catch (const std::exception& error) {

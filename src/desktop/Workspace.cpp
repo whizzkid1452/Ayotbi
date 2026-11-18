@@ -393,7 +393,7 @@ void Workspace::refresh()
     }
     std::erase_if(armedTracks_, [&](const auto& id) {
         const auto track = source.project->tracks.find(id);
-        return track == source.project->tracks.end() || !track->second.enabled;
+        return track == source.project->tracks.end() || !track->second.enabled || track->second.frozen.has_value();
     });
     timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
 
@@ -947,6 +947,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             menu.addSeparator();
             const auto id = timeline_.selectedTrack();
             const auto track = source.project->tracks.find(id);
+            const bool hasAudioTrack = track != source.project->tracks.end() && track->second.kind != project::TrackKind::bus;
+            const bool frozen = hasAudioTrack && track->second.frozen.has_value();
             const auto selectBouncedClip = [safe](project::Id clip) {
                 if (!safe) return;
 
@@ -955,7 +957,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             };
             add(tr("제자리 바운스"), [id, selectBouncedClip](Workspace& w) {
                 w.controller_.bounceTracks({ id }, false, selectBouncedClip);
-            }, available && track != source.project->tracks.end() && track->second.kind != project::TrackKind::bus);
+            }, available && hasAudioTrack && !frozen);
+            add(tr(frozen ? "트랙 고정 해제" : "트랙 고정"), [id, frozen](Workspace& w) {
+                w.controller_.setTrackFrozen(id, !frozen);
+            }, available && hasAudioTrack);
             if (track != source.project->tracks.end() && track->second.folderId) {
                 auto group = project::tracksInFolder(*source.project, *track->second.folderId);
                 add(tr("폴더 트랙 바운스"), [group = std::move(group), selectBouncedClip](Workspace& w) {
@@ -987,6 +992,10 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
     const auto source = controller_.snapshot();
     const auto track = source.project->tracks.find(id);
     if (track == source.project->tracks.end() || track->second.kind == project::TrackKind::bus || !track->second.enabled) return;
+    if (track->second.frozen) {
+        showStatus(tr("녹음하려면 트랙 고정을 해제해주세요."));
+        return;
+    }
 
     const bool midi = track->second.kind == project::TrackKind::midi;
     auto& tab = midi ? midi_ : input_;

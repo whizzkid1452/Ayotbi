@@ -30,6 +30,12 @@ enum class AutomationTarget { trackGain, trackPan, pluginParameter };
 
 inline constexpr int trackColourCount = 16;
 
+struct FrozenTrackAudio {
+    std::string assetHash;
+    Ticks position;
+    bool operator==(const FrozenTrackAudio&) const = default;
+};
+
 struct Track {
     std::string name;
     TrackKind kind = TrackKind::audio;
@@ -42,6 +48,7 @@ struct Track {
     // Index into the desktop track palette. Empty means the colour follows the track position.
     std::optional<int> colour;
     std::optional<Id> folderId;
+    std::optional<FrozenTrackAudio> frozen {};
     bool operator==(const Track&) const = default;
 };
 
@@ -226,7 +233,8 @@ inline constexpr int trackFolderProjectSchema = 8;
 inline constexpr int cycleTakeProjectSchema = 9;
 inline constexpr int sidechainProjectSchema = 10;
 inline constexpr int instrumentOutputProjectSchema = 11;
-inline constexpr int latestProjectSchema = instrumentOutputProjectSchema;
+inline constexpr int frozenTrackProjectSchema = 12;
+inline constexpr int latestProjectSchema = frozenTrackProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 

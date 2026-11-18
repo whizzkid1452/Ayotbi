@@ -132,12 +132,14 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 
             external->flushPluginStateToValueTree();
             external->setEnabled(!plugin.bypassed);
+            if (source.frozen) external->state.setProperty("ayotbiFrozenPlugin", true, nullptr);
             if (!instrumentOutputBuses(*external).empty())
                 external->state.setProperty("ayotbiInstrumentMainChannels", processor->getChannelCountOfBus(false, 0), nullptr);
         }
     }
     for (const auto& [id, track] : tracks) {
-        (void)id;
+        if (project.tracks.at(id).frozen) continue;
+
         for (auto* external : track->pluginList.getPluginsOfType<te::ExternalPlugin>()) {
             const auto pluginId = external->state.getProperty("ayotbiId").toString().toStdString();
             const auto& sourceId = project.plugins.at(pluginId).sidechainSource;
@@ -148,7 +150,7 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         }
     }
 
-    const auto arrangement = model::arrangementClips(project);
+    const auto arrangement = model::playbackClips(project);
     for (const auto& [id, clip] : arrangement.audio) {
         const auto& asset = project.assets.at(clip.assetHash);
         const double start = model::secondsAtTicks(project, clip.position);

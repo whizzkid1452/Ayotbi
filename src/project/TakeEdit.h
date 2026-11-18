@@ -31,5 +31,6 @@ struct CompClips {
 [[nodiscard]] TakeEditResult planLinkedCompEdit(const Project&, const TakeEdit&);
 [[nodiscard]] CompClips compileCompClips(const Project&);
 [[nodiscard]] CompClips arrangementClips(const Project&);
+[[nodiscard]] CompClips playbackClips(const Project&);
 
 }

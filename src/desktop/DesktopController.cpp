@@ -698,7 +698,8 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
     const auto current = snapshot();
     const auto validTrack = [&](const model::Id& id) {
         const auto found = current.project->tracks.find(id);
-        return found != current.project->tracks.end() && found->second.kind == model::TrackKind::audio && found->second.enabled;
+        return found != current.project->tracks.end() && found->second.kind == model::TrackKind::audio
+            && found->second.enabled && !found->second.frozen;
     };
     const std::set<model::Id> distinct(targets.begin(), targets.end());
     if (targets.empty() || distinct.size() != targets.size() || !std::ranges::all_of(targets, validTrack)) {

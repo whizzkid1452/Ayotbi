@@ -11,6 +11,8 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
     std::map<Id, std::vector<Id>> outgoing;
     for (const auto& [id, track] : project.tracks) {
         auto& latency = plan.tracks[id]; indegree[id] = 0;
+        if (track.frozen) continue;
+
         for (const auto& plugin : track.pluginChain) {
             const auto found = plugins.find(plugin);
             if (found == plugins.end() || found->second < 0) return ValidationIssues { { "plugins/" + plugin, "invalid_plugin_latency", "플러그인의 지연 보고값이 없거나 음수입니다." } };
@@ -20,6 +22,8 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
     }
     std::map<Id, std::vector<Id>> keyTargets;
     for (const auto& [id, track] : project.tracks) {
+        if (track.frozen) continue;
+
         for (const auto& pluginId : track.pluginChain) {
             const auto& source = project.plugins.at(pluginId).sidechainSource;
             if (!source || !project.tracks.at(*source).enabled) continue;
@@ -47,13 +51,16 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
         const auto& id = ready[index];
         auto& latency = plan.tracks.at(id);
         latency.accumulatedSamples = inputSamples[id];
-        for (const auto& pluginId : project.tracks.at(id).pluginChain) {
-            const auto& source = project.plugins.at(pluginId).sidechainSource;
-            if (source && project.tracks.at(*source).enabled)
-                latency.accumulatedSamples = std::max(latency.accumulatedSamples, plan.tracks.at(*source).accumulatedSamples);
+        const auto& track = project.tracks.at(id);
+        if (!track.frozen) {
+            for (const auto& pluginId : track.pluginChain) {
+                const auto& source = project.plugins.at(pluginId).sidechainSource;
+                if (source && project.tracks.at(*source).enabled)
+                    latency.accumulatedSamples = std::max(latency.accumulatedSamples, plan.tracks.at(*source).accumulatedSamples);
 
-            latency.accumulatedSamples += plugins.at(pluginId);
-            pluginOutputs.emplace(pluginId, latency.accumulatedSamples);
+                latency.accumulatedSamples += plugins.at(pluginId);
+                pluginOutputs.emplace(pluginId, latency.accumulatedSamples);
+            }
         }
         if (latency.accumulatedSamples > std::numeric_limits<int>::max())
             return ValidationIssues { { "tracks/" + id, "latency_overflow", "출력 경로 지연이 엔진의 샘플 범위를 넘었습니다." } };

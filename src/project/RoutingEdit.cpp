@@ -136,9 +136,11 @@ RoutingAudibility routingAudibility(const Project& project)
     };
     for (std::size_t index = 0; index < keyQueue.size(); ++index) {
         const auto& track = project.tracks.at(keyQueue[index]);
-        for (const auto& id : track.pluginChain) {
-            const auto& plugin = project.plugins.at(id);
-            if (!plugin.bypassed && plugin.sidechainSource) addKeyTrack(*plugin.sidechainSource);
+        if (!track.frozen) {
+            for (const auto& id : track.pluginChain) {
+                const auto& plugin = project.plugins.at(id);
+                if (!plugin.bypassed && plugin.sidechainSource) addKeyTrack(*plugin.sidechainSource);
+            }
         }
         if (result.tracks.contains(keyQueue[index])) continue;
 

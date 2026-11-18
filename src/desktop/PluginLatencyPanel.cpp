@@ -42,7 +42,8 @@ public:
         const auto& plugin = source.project->plugins.at(id_);
         bypass_.setTitle(name_ + text(" 우회"));
         bypass_.setToggleState(plugin.bypassed, juce::dontSendNotification);
-        const bool available = !controller_.busy() && !controller_.inputActive();
+        const bool available = !controller_.busy() && !controller_.inputActive()
+            && owner != source.project->tracks.end() && !owner->second.frozen;
         bypass_.setEnabled(available);
         editor_.setTitle(name_ + text(" 편집기 열기"));
         editor_.setEnabled(available);
@@ -371,7 +372,11 @@ private:
         maximum_.setText(maximum, juce::dontSendNotification);
         driver_.setText(report.sampleRateHz > 0 ? text("드라이버 보고 · 입력 ") + (report.inputSamples ? juce::String(*report.inputSamples) : text("보고 없음"))
             + text(" · 출력 ") + (report.outputSamples ? juce::String(*report.outputSamples) : text("보고 없음")) + text(" 샘플 · ") + juce::String(report.sampleRateHz, 0) + " Hz" : text("드라이버: 장치 닫힘"), juce::dontSendNotification);
-        const bool available = !controller_.busy() && !controller_.inputActive(); scan_.setEnabled(available && !selectedTrack().empty()); connect_.setEnabled(available && !selectedTrack().empty() && !effectIds_.empty());
+        const bool available = !controller_.busy() && !controller_.inputActive();
+        const auto selected = source.project->tracks.find(selectedTrack());
+        const bool canAttach = available && selected != source.project->tracks.end() && !selected->second.frozen;
+        scan_.setEnabled(canAttach);
+        connect_.setEnabled(canAttach && !effectIds_.empty());
         undo_.setEnabled(available && controller_.canUndo()); redo_.setEnabled(available && controller_.canRedo()); status_.setText(controller_.status(), juce::dontSendNotification);
         play_.setEnabled(available); play_.setButtonText(controller_.playing() ? text("정지") : text("재생")); save_.setEnabled(available);
         generation_ = source.generation; revision_ = source.revision;

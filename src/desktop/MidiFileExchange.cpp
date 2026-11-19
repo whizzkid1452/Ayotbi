@@ -2,6 +2,7 @@
 
 #include "project/MidiEdit.h"
 #include "project/TakeEdit.h"
+#include "project/TimeGrid.h"
 #include "storage/FileIO.h"
 
 #include <algorithm>
@@ -66,6 +67,83 @@ void add(std::vector<juce::MidiMessage>& sequence, juce::MidiMessage message, st
     sequence.push_back(std::move(message));
 }
 
+class ImportedTimeMap {
+public:
+    void read(const juce::MidiMessage& message, int type, int sourcePpq, int destinationPpq)
+    {
+        const auto position = scaledTick(message.getTimeStamp(), sourcePpq, destinationPpq);
+        if (!position || message.getMetaEventLength() != (type == 0x51 ? 3 : 4)) {
+            issue_ = error("midi_time_map_event", "MIDI 템포·박자표 이벤트를 읽을 수 없습니다.");
+            return;
+        }
+
+        const auto* data = message.getMetaEventData();
+        if (type == 0x51) {
+            const int microseconds = (data[0] << 16) | (data[1] << 8) | data[2];
+            constexpr auto fastest = static_cast<int>(60000000.0 / model::maxEditableBpm);
+            constexpr auto slowest = static_cast<int>(60000000.0 / model::minEditableBpm);
+            if (microseconds < fastest || microseconds > slowest) {
+                issue_ = error("midi_time_map_tempo", "파일의 BPM이 20~300 범위를 벗어났습니다.");
+                return;
+            }
+
+            const auto [at, inserted] = tempos_.emplace(*position, microseconds);
+            if (!inserted && at->second != microseconds)
+                issue_ = error("midi_time_map_conflict", "같은 위치에 서로 다른 MIDI 템포가 있습니다.");
+            return;
+        }
+
+        const int numerator = data[0];
+        const int denominator = data[1] < std::numeric_limits<int>::digits ? 1 << data[1] : 0;
+        if (!model::supportedMeter(numerator, denominator)) {
+            issue_ = error("midi_time_map_meter", "파일에 지원하지 않는 MIDI 박자표가 있습니다.");
+            return;
+        }
+
+        const std::pair meter { numerator, denominator };
+        const auto [at, inserted] = meters_.emplace(*position, meter);
+        if (!inserted && at->second != meter)
+            issue_ = error("midi_time_map_conflict", "같은 위치에 서로 다른 MIDI 박자표가 있습니다.");
+    }
+
+    void finish(const model::Project& source, MidiFileImport& imported)
+    {
+        if (issue_) {
+            imported.timeMap = std::move(*issue_);
+            return;
+        }
+        if (tempos_.empty() && meters_.empty()) return;
+
+        const model::Project smfDefaults;
+        tempos_.try_emplace(model::Ticks {}, static_cast<int>(60000000.0 / smfDefaults.tempoMap.front().bpm));
+        meters_.try_emplace(model::Ticks {}, smfDefaults.timeSignatures.front().numerator,
+            smfDefaults.timeSignatures.front().denominator);
+
+        auto candidate = source;
+        candidate.tempoMap.clear();
+        candidate.timeSignatures.clear();
+        const auto& firstTempo = source.tempoMap.empty() ? smfDefaults.tempoMap.front() : source.tempoMap.front();
+        const auto& firstMeter = source.timeSignatures.empty() ? smfDefaults.timeSignatures.front() : source.timeSignatures.front();
+        for (const auto& [position, microseconds] : tempos_)
+            candidate.tempoMap.push_back({ position.value == 0 ? firstTempo.id : newId(),
+                position, 60000000.0 / microseconds });
+        for (const auto& [position, meter] : meters_)
+            candidate.timeSignatures.push_back({ position.value == 0 ? firstMeter.id : newId(), position, meter.first, meter.second });
+
+        if (auto failure = model::validatePlaybackTimeMap(candidate)) {
+            imported.timeMap = storage::StoreError { failure->code, failure->message, { *failure } };
+            return;
+        }
+
+        imported.timeMap = model::SetTimeMap { std::move(candidate.tempoMap), std::move(candidate.timeSignatures) };
+    }
+
+private:
+    std::map<model::Ticks, int> tempos_;
+    std::map<model::Ticks, std::pair<int, int>> meters_;
+    std::optional<storage::StoreError> issue_;
+};
+
 juce::MidiMessageSequence sortedTrack(std::vector<juce::MidiMessage> messages)
 {
     const auto priority = [](const auto& event) {
@@ -82,6 +160,20 @@ juce::MidiMessageSequence sortedTrack(std::vector<juce::MidiMessage> messages)
     return track;
 }
 
+}
+
+storage::StoreResult<project::Apply> MidiFileImport::takeEdit(bool replaceTimeMap) &&
+{
+    if (!replaceTimeMap) return std::move(edit);
+    if (const auto* failure = std::get_if<storage::StoreError>(&timeMap)) return *failure;
+
+    auto* map = std::get_if<project::SetTimeMap>(&timeMap);
+    if (!map) return error("midi_time_map_missing", "파일에 가져올 템포·박자표가 없습니다.");
+
+    for (auto& command : edit.commands)
+        if (auto* clip = std::get_if<project::Put<project::MidiClip>>(&command)) clip->value.position = {};
+    edit.commands.push_back(std::move(*map));
+    return std::move(edit);
 }
 
 storage::StoreResult<MidiFileImport> readMidiFile(const juce::File& path, const project::Project& project, project::Ticks start)
@@ -105,6 +197,7 @@ storage::StoreResult<MidiFileImport> readMidiFile(const juce::File& path, const 
         return error("midi_file_format", "PPQ 시간 형식의 Type 0 또는 Type 1 MIDI 파일을 선택해주세요.");
 
     MidiFileImport result;
+    ImportedTimeMap parsedTimeMap;
     auto order = project.trackOrder;
     auto remaining = maxEvents;
     for (int index = 0; index < file.getNumTracks(); ++index) {
@@ -122,6 +215,14 @@ storage::StoreResult<MidiFileImport> readMidiFile(const juce::File& path, const 
                 continue;
             }
             if (message.isEndOfTrackMetaEvent()) continue;
+            const auto type = message.getMetaEventType();
+            if (type == 0x51 || type == 0x58) {
+                parsedTimeMap.read(message, type, file.getTimeFormat(), project.ticksPerQuarter);
+                ++result.timeEvents;
+                ++result.skipped;
+                continue;
+            }
+
             if (!message.isNoteOnOrOff() && !message.isController() && !message.isPitchWheel()) {
                 ++result.skipped;
                 continue;
@@ -166,6 +267,7 @@ storage::StoreResult<MidiFileImport> readMidiFile(const juce::File& path, const 
     if (result.trackCount == 0) return error("midi_file_empty", "가져올 노트 또는 표현 이벤트가 없습니다.");
 
     result.edit.commands.push_back(model::SetTrackOrder { std::move(order) });
+    parsedTimeMap.finish(project, result);
     return result;
 }
 

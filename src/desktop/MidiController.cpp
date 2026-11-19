@@ -290,9 +290,9 @@ void DesktopController::importMidiFile(const juce::File& file)
 
     busy_ = true;
     changed(juce::String::fromUTF8("MIDI 파일 읽는 중…"));
-    io_.addJob([target = std::weak_ptr(completion_), source, file, start = *start] {
-        auto result = readMidiFile(file, *source.project, start);
-        post(target, [source, result = std::move(result)](DesktopController& self) mutable {
+    io_.addJob([receiver = std::weak_ptr(completion_), source, file, insertAt = *start] {
+        auto read = readMidiFile(file, *source.project, insertAt);
+        post(receiver, [source, result = std::move(read)](DesktopController& self) mutable {
             self.busy_ = false;
             const auto current = self.snapshot();
             if (source.generation != current.generation || source.revision != current.revision) {
@@ -304,14 +304,65 @@ void DesktopController::importMidiFile(const juce::File& file)
                 return;
             }
 
-            auto imported = std::get<MidiFileImport>(std::move(result));
-            if (!self.execute(std::move(imported.edit))) return;
+            auto imported = std::make_shared<MidiFileImport>(std::get<MidiFileImport>(std::move(result)));
+            const auto applyImport = [reviewReceiver = std::weak_ptr(self.completion_), source, imported](int choice) {
+                if (choice != 1 && choice != 2) return;
 
-            auto status = juce::String(static_cast<juce::int64>(imported.trackCount))
-                + juce::String::fromUTF8("개 MIDI 트랙 가져옴 · 현재 프로젝트 템포 사용");
-            if (imported.skipped > 0)
-                status += juce::String::fromUTF8(" · 가져오지 않은 이벤트 ") + juce::String(static_cast<juce::int64>(imported.skipped));
-            self.changed(status);
+                const auto completion = reviewReceiver.lock();
+                if (!completion || !completion->owner) return;
+
+                auto& controller = *completion->owner;
+                const auto latest = controller.snapshot();
+                if (latest.generation != source.generation || latest.revision != source.revision
+                    || controller.busy() || controller.inputActive() || controller.editingLocked()) {
+                    controller.changed(juce::String::fromUTF8("프로젝트 상태가 바뀌었습니다. MIDI 가져오기를 다시 시도해주세요."));
+                    return;
+                }
+
+                const bool usingFileMap = choice == 2;
+                auto commands = std::move(*imported).takeEdit(usingFileMap);
+                if (const auto* error = std::get_if<storage::StoreError>(&commands)) {
+                    controller.changed(error->message);
+                    return;
+                }
+                if (!controller.execute(std::get<project::Apply>(std::move(commands)))) return;
+
+                auto status = juce::String(static_cast<juce::int64>(imported->trackCount))
+                    + juce::String::fromUTF8(usingFileMap ? "개 MIDI 트랙 가져옴 · 파일 시간맵 적용" : "개 MIDI 트랙 가져옴 · 현재 시간맵 유지");
+                const auto skipped = imported->skipped - (usingFileMap ? imported->timeEvents : 0);
+                if (skipped > 0)
+                    status += juce::String::fromUTF8(" · 가져오지 않은 이벤트 ") + juce::String(static_cast<juce::int64>(skipped));
+                controller.changed(status);
+            };
+
+            const auto* map = std::get_if<project::SetTimeMap>(&imported->timeMap);
+            const auto* failure = std::get_if<storage::StoreError>(&imported->timeMap);
+            if (!map && !failure) {
+                applyImport(1);
+                return;
+            }
+
+            auto title = juce::String::fromUTF8("MIDI 시간맵 가져오기");
+            auto message = juce::String {};
+            if (map) {
+                const auto& meter = map->meters.front();
+                message = juce::String::fromUTF8("파일 시작: ") + juce::String(map->tempo.front().bpm, 2) + " BPM · "
+                    + juce::String(meter.numerator) + "/" + juce::String(meter.denominator)
+                    + juce::String::fromUTF8("\n템포 ") + juce::String(static_cast<juce::int64>(map->tempo.size()))
+                    + juce::String::fromUTF8("개 · 박자표 ") + juce::String(static_cast<juce::int64>(map->meters.size()))
+                    + juce::String::fromUTF8("개\n\n파일 시간맵을 사용하면 곡 전체의 템포와 박자표를 바꾸고 MIDI를 곡 시작에 넣습니다."
+                        "\n현재 시간맵을 유지하면 MIDI를 현재 재생 위치에 넣습니다.");
+            } else {
+                title = juce::String::fromUTF8("MIDI 시간맵을 적용할 수 없습니다");
+                message = juce::String::fromUTF8(failure->message.c_str());
+            }
+
+            auto* dialog = new juce::AlertWindow(title, message,
+                map ? juce::MessageBoxIconType::NoIcon : juce::MessageBoxIconType::WarningIcon);
+            dialog->addButton(juce::String::fromUTF8("현재 시간맵 유지"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+            if (map) dialog->addButton(juce::String::fromUTF8("파일 시간맵 사용"), 2);
+            dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+            dialog->enterModalState(true, juce::ModalCallbackFunction::create(applyImport), true);
         });
     });
 }

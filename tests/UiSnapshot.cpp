@@ -289,6 +289,22 @@ private:
                         const auto& chain = source.project->tracks.at(tracks.at(1)).pluginChain;
                         return !chain.empty() && controller.setPluginSidechain(chain.back(), tracks.front(), source);
                     } },
+                    { "instrument-outputs", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        controller.addMidiTrack();
+                        const auto target = controller.snapshot().project->trackOrder.back();
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        w.openDetail(Workspace::DetailTab::device);
+                        controller.editRouting(project::CreateBus { "snapshot-aux", "snapshot-aux-out", "Aux Stereo" }, controller.snapshot());
+                        controller.scanInstrument(juce::File(AYOTBI_TEST_MULTI_OUTPUT_BUNDLE), target);
+                    }, [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = w.timeline().selectedTrack();
+                        const auto source = controller.snapshot();
+                        const auto& chain = source.project->tracks.at(target).pluginChain;
+                        return !chain.empty() && controller.setInstrumentOutput(chain.front(), 1, "snapshot-aux", source);
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };

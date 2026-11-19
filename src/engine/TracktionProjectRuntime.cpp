@@ -132,6 +132,8 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
 
             external->flushPluginStateToValueTree();
             external->setEnabled(!plugin.bypassed);
+            if (!instrumentOutputBuses(*external).empty())
+                external->state.setProperty("ayotbiInstrumentMainChannels", processor->getChannelCountOfBus(false, 0), nullptr);
         }
     }
     for (const auto& [id, track] : tracks) {

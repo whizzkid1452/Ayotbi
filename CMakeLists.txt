@@ -259,7 +259,18 @@ if(AYOTBI_BUILD_DESKTOP)
         get_target_property(AYOTBI_TEST_SIDECHAIN_BUNDLE AyotbiTestSidechain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
         set_source_files_properties(tests/RenderWorkflow.cpp tests/UiSnapshot.cpp PROPERTIES
             COMPILE_DEFINITIONS "AYOTBI_TEST_SIDECHAIN_BUNDLE=\"${AYOTBI_TEST_SIDECHAIN_BUNDLE}\"")
-        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3 AyotbiTestSidechain_VST3)
+        juce_add_plugin(AyotbiTestMultiOutput
+            COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-multi-output"
+            PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atmo
+            FORMATS VST3 PRODUCT_NAME "Ayotbi Test Multi Output" COPY_PLUGIN_AFTER_BUILD FALSE
+            IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT FALSE)
+        target_sources(AyotbiTestMultiOutput PRIVATE tests/plugins/MultiOutputProcessor.cpp)
+        target_compile_definitions(AyotbiTestMultiOutput PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(AyotbiTestMultiOutput PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        get_target_property(AYOTBI_TEST_MULTI_OUTPUT_BUNDLE AyotbiTestMultiOutput_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        set_property(SOURCE tests/RenderWorkflow.cpp tests/UiSnapshot.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS "AYOTBI_TEST_MULTI_OUTPUT_BUNDLE=\"${AYOTBI_TEST_MULTI_OUTPUT_BUNDLE}\"")
+        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3 AyotbiTestSidechain_VST3 AyotbiTestMultiOutput_VST3)
     endif()
 
     set(AYOTBI_ASIO_SDK_PATH "" CACHE PATH "ASIO SDK directory for Windows audio probes")

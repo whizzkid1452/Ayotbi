@@ -89,14 +89,17 @@ private:
         documentHash_ = stored(storage::saveProjectSnapshot(capture, session_->editor().snapshot(), store, {})).documentHash;
         source_ = stored(store.load()).project;
     }
-    void sample(const juce::File& file, double expected, double seconds = 0.5)
+    void sample(const juce::File& file, double expected, double seconds = 0.5, std::optional<double> right = {})
     {
         juce::WavAudioFormat wav; std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
         require(reader != nullptr, "Cannot reopen output"); juce::AudioBuffer<float> audio(static_cast<int>(reader->numChannels), 4096);
         require(reader->read(&audio, 0, 4096, static_cast<juce::int64>(reader->sampleRate * seconds), true, true), "Cannot decode output samples");
-        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
-            require(std::abs(audio.getRMSLevel(channel, 0, audio.getNumSamples()) - expected) < 0.002, "Output sample level differs for " + file.getFileName().toStdString()
-                + ": " + std::to_string(audio.getRMSLevel(channel, 0, audio.getNumSamples())) + " vs " + std::to_string(expected));
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel) {
+            const auto level = audio.getRMSLevel(channel, 0, audio.getNumSamples());
+            const auto target = channel == 1 ? right.value_or(expected) : expected;
+            require(std::abs(level - target) < 0.002, "Output sample level differs for " + file.getFileName().toStdString()
+                + ": " + std::to_string(level) + " vs " + std::to_string(target));
+        }
     }
     void verifySampleTiming()
     {
@@ -350,11 +353,68 @@ private:
         sample(disabled.folder.getChildFile("mix.wav"), 0.25);
     }
 
+    void verifyMultiOutput()
+    {
+        const auto descriptions = stored(plugins::scanPlugin(juce::File(AYOTBI_TEST_MULTI_OUTPUT_BUNDLE)));
+        require(descriptions.size() == 1 && descriptions.front().isInstrument, "Multichannel VST3 instrument scan differs");
+        const auto identity = plugins::pluginIdentity(descriptions.front());
+        const engine::PluginRegistry registry { { identity, descriptions.front() } };
+        const auto folder = root_.getChildFile("instrument-output-song");
+        storage::ProjectStore store(folder.getFullPathName().toStdString());
+
+        project::Project model;
+        model.id = "multi-output-test";
+        model.schemaVersion = project::instrumentOutputProjectSchema;
+        model.trackOrder = { "keys", "aux-stereo", "aux-mono" };
+        auto& keys = model.tracks.emplace("keys", project::Track { "Keys", project::TrackKind::midi }).first->second;
+        keys.gainDb = -6;
+        keys.pluginChain.push_back("instrument");
+        model.tracks.emplace("aux-stereo", project::Track { "Stereo output", project::TrackKind::bus });
+        model.tracks.emplace("aux-mono", project::Track { "Mono output", project::TrackKind::bus });
+        for (const auto& track : model.trackOrder)
+            model.routes.emplace(track + "-out", project::Route { track });
+
+        model.patterns.emplace("phrase", project::Pattern { { 1920 }, { { "note", { {}, { 1920 }, 60, 100 } } } });
+        model.midiClips.emplace("clip", project::MidiClip { "keys", "phrase", {}, {}, { 1920 } });
+        auto& instrument = model.plugins.emplace("instrument", project::Plugin { project::PluginFormat::vst3, identity }).first->second;
+        engine_->getPluginManager().knownPluginList.addType(descriptions.front());
+        {
+            project::Editor editor(model, "multi-output-state");
+            const auto snapshot = editor.snapshot();
+            engine::TracktionProjectRuntime native(*engine_, snapshot, store, registry);
+            const auto capture = stored(storage::captureProjectSnapshot(editor, native.pluginSnapshots()));
+            instrument.stateHash = stored(storage::materialiseProjectSnapshot(capture, snapshot, store)).project->plugins.at("instrument").stateHash;
+        }
+
+        project::RenderSettings settings;
+        settings.endSeconds = 2.0;
+        const auto saved = stored(store.save({ std::make_shared<const project::Project>(model), "multi-output", 0 }, {}));
+        const auto mainOnly = stored(render::exportProject(folder, saved.documentHash, registry, settings, root_, [] { return false; }, progress_));
+        const auto mainLevel = 0.1 * std::pow(10.0, -6.0 / 20.0);
+        sample(mainOnly.folder.getChildFile("mix.wav"), mainLevel);
+
+        model.routes.emplace("aux-one", project::Route { "keys", "aux-stereo", project::RouteKind::instrumentOutput, 0, false,
+            project::InstrumentOutput { "instrument", 1 } });
+        model.routes.emplace("aux-two", project::Route { "keys", "aux-mono", project::RouteKind::instrumentOutput, 0, false,
+            project::InstrumentOutput { "instrument", 2 } });
+        const auto routed = stored(store.save({ std::make_shared<const project::Project>(model), "multi-output", 1 }, saved.documentHash));
+        require(stored(store.load()).project == model, "Output bindings did not survive reopen");
+
+        settings.stems = model.trackOrder;
+        const auto rendered = stored(render::exportProject(folder, routed.documentHash, registry, settings, root_, [] { return false; }, progress_));
+        sample(rendered.folder.getChildFile("mix.wav"), mainLevel + 0.25, 0.5, mainLevel + 0.275);
+        sample(rendered.folder.getChildFile("stem-keys.wav"), mainLevel);
+        sample(rendered.folder.getChildFile("stem-aux-stereo.wav"), 0.2, 0.5, 0.225);
+        sample(rendered.folder.getChildFile("stem-aux-mono.wav"), 0.05);
+        sample(rendered.folder.getChildFile("mix.wav"), 0, 1.5);
+    }
+
     void exports()
     {
         prepare();
         verifySampleTiming();
         verifySidechain();
+        verifyMultiOutput();
         const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
         project::RenderSettings settings; settings.endSeconds = 2; settings.stems = { "a", "b", "bus" };
         full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
@@ -525,7 +585,7 @@ private:
             require(!cancelledClipApplied_ && *controller_->snapshot().project == *consolidatedProject_,
                 "Cancelled consolidation changed the project");
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain, 16/24/32 WAV, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, 16/24/32 WAV, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;

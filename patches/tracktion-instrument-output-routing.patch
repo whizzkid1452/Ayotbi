@@ -1,0 +1,58 @@
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -51,4 +51,10 @@
+         constexpr size_t sidechainMagicNum = 0xb2275e7216a2;
+         return static_cast<int> (hash (sidechainMagicNum, sidechainSourceID.getRawID()));
++    }
++
++    int getInstrumentOutputBusID (EditItemID pluginID)
++    {
++        constexpr size_t instrumentOutputMagicNum = 0x61796f746269;
++        return static_cast<int> (hash (instrumentOutputMagicNum, pluginID.getRawID()));
+     }
+
+@@ -1238,6 +1244,7 @@
+     int maxNumChannels = -1;
+
+-    // If this plugin is on a track or clip and doesn't have a sidechain input we can limit the number of channels it uses
+-    if (plugin.getOwnerTrack() != nullptr || plugin.getOwnerClip() != nullptr)
++    // Keep the native multichannel outputs only until their tap and stereo remap.
++    const auto instrumentMainChannels = static_cast<int> (plugin.state.getProperty ("ayotbiInstrumentMainChannels"));
++    if (instrumentMainChannels == 0 && (plugin.getOwnerTrack() != nullptr || plugin.getOwnerClip() != nullptr))
+         if (! plugin.getSidechainSourceID().isValid())
+             maxNumChannels = 2;
+@@ -1250,4 +1257,11 @@
+                                                    params.forRendering, params.includeBypassedPlugins,
+                                                    maxNumChannels);
++
++    if (instrumentMainChannels > 0)
++    {
++        node = makeNode<SendNode> (std::move (node), getInstrumentOutputBusID (plugin.itemID));
++        node = makeNode<ChannelRemappingNode> (std::move (node),
++                                               makeChannelMap ({{ 0, 0 }, { instrumentMainChannels - 1, 1 }}), true);
++    }
+
+     return node;
+@@ -1312,6 +1326,21 @@
+         else if (auto returnPlugin = dynamic_cast<AuxReturnPlugin*> (p))
+         {
+-            if (returnPlugin->isEnabled())
++            if (! returnPlugin->isEnabled())
++                continue;
++
++            const auto source = EditItemID::fromProperty (returnPlugin->state, "ayotbiInstrumentSource");
++            if (source.isValid())
++            {
++                const auto left = static_cast<int> (returnPlugin->state.getProperty ("ayotbiInstrumentOutputLeft"));
++                const auto right = static_cast<int> (returnPlugin->state.getProperty ("ayotbiInstrumentOutputRight"));
++                auto audio = makeNode<ChannelRemappingNode> (makeNode<ReturnNode> (getInstrumentOutputBusID (source),
++                                                                                    static_cast<size_t> (returnPlugin->itemID.getRawID())),
++                                                              makeChannelMap ({{ left, 0 }, { right, 1 }}), false);
++                node = makeSummingNode ({ node.release(), audio.release() });
++            }
++            else
++            {
+                 node = makeNode<ReturnNode> (std::move (node), returnPlugin->busNumber);
++            }
+         }
+         else if (auto rackInstance = dynamic_cast<RackInstance*> (p))

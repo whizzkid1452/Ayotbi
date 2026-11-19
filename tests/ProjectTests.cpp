@@ -4,6 +4,8 @@
 #include "project/TrackFolderEdit.h"
 #include "project/SongForm.h"
 #include "project/RoutingEdit.h"
+#include "project/PluginChainEdit.h"
+#include "project/RenderPlan.h"
 
 #include <algorithm>
 #include <iostream>
@@ -546,6 +548,48 @@ void testSidechainRouting()
         "Isolated target lost the key signal or included the key in its audible mix");
 }
 
+void testInstrumentOutputRouting()
+{
+    auto original = fixture();
+    original.tracks.at("synth").pluginChain = { "instrument" };
+    original.plugins.emplace("instrument", Plugin { PluginFormat::vst3, "test.multiout" });
+    const Route auxiliary { "synth", "mix", RouteKind::instrumentOutput, -3.0, false, InstrumentOutput { "instrument", 1 } };
+    const auto connection = planRoutingEdit(original, SetRoute { "aux", auxiliary, PutMode::create });
+    Editor editor(original, "instrument-output");
+    require(editor.execute({ "connect", "instrument-output", 0, std::get<Apply>(connection) }).accepted, "Multi-output connection did not commit");
+    const auto routed = *editor.snapshot().project;
+    require(routed.schemaVersion == instrumentOutputProjectSchema && std::get<Project>(readProjectJson(serialise(routed))) == routed,
+        "Multi-output route did not survive save/open");
+    require(editor.execute({ "undo-output", "instrument-output", 1, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Undo did not remove the auxiliary output");
+
+    auto invalid = routed;
+    invalid.routes.at("aux").destinationTrackId.reset();
+    expectIssue(invalid, "invalid_instrument_output_target");
+    invalid = routed;
+    invalid.routes.at("aux").instrumentOutput->busIndex = 0;
+    expectIssue(invalid, "invalid_instrument_output_bus");
+    invalid = routed;
+    invalid.routes.emplace("aux-duplicate", auxiliary);
+    expectIssue(invalid, "duplicate_instrument_output");
+
+    const auto removeInstrument = planPluginChainEdit(routed, "synth", "instrument", RemovePluginFromChain {});
+    Editor deleting(routed, "remove-instrument");
+    require(deleting.execute({ "delete", "remove-instrument", 0, std::get<Apply>(removeInstrument) }).accepted
+        && !deleting.snapshot().project->routes.contains("aux"), "Removing the instrument left an auxiliary output route");
+    const auto removeBus = planRoutingEdit(routed, RemoveTrack { "mix" });
+    require(std::holds_alternative<Apply>(removeBus), "Removing the destination bus left an invalid auxiliary output route");
+
+    auto renamed = original;
+    renamed.tracks.at("mix").name = "Aux Bus";
+    const auto merged = mergeProjects(original, routed, renamed);
+    require(merged.project && merged.project->routes.at("aux") == auxiliary && merged.project->tracks.at("mix").name == "Aux Bus",
+        "Merge discarded the auxiliary output route");
+    const auto solo = isolateRenderTrack(routed, "synth");
+    require(!solo.routes.contains("aux") && isolateRenderTrack(routed, "mix").routes.contains("aux"),
+        "Instrument and auxiliary stems were not isolated");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -578,6 +622,7 @@ int main()
         testLinkedComp();
         testDeepRouting();
         testSidechainRouting();
+        testInstrumentOutputRouting();
         std::cout << checks << " project checks passed\n";
         return 0;
     } catch (const std::exception& error) {

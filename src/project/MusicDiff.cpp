@@ -106,6 +106,7 @@ public:
             break;
         case Kind::route: {
             const auto& route = project_.routes.at(id);
+            if (route.instrumentOutput) result.pluginId = route.instrumentOutput->pluginId;
             result.trackIds = { route.sourceTrackId };
             if (route.destinationTrackId) result.trackIds.push_back(*route.destinationTrackId);
             break;

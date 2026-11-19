@@ -33,7 +33,12 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
         if (route.destinationTrackId) ++indegree[*route.destinationTrackId];
     }
 
-    std::map<Id, std::int64_t> inputSamples;
+    std::map<Id, std::int64_t> inputSamples, pluginOutputs;
+    const auto sourceDelay = [&](const Route& route) {
+        if (route.instrumentOutput) return pluginOutputs.at(route.instrumentOutput->pluginId);
+
+        return plan.tracks.at(route.sourceTrackId).accumulatedSamples;
+    };
     std::vector<Id> ready;
     for (const auto& [id, count] : indegree)
         if (!count) ready.push_back(id);
@@ -48,6 +53,7 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
                 latency.accumulatedSamples = std::max(latency.accumulatedSamples, plan.tracks.at(*source).accumulatedSamples);
 
             latency.accumulatedSamples += plugins.at(pluginId);
+            pluginOutputs.emplace(pluginId, latency.accumulatedSamples);
         }
         if (latency.accumulatedSamples > std::numeric_limits<int>::max())
             return ValidationIssues { { "tracks/" + id, "latency_overflow", "출력 경로 지연이 엔진의 샘플 범위를 넘었습니다." } };
@@ -56,7 +62,7 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
             const auto& route = project.routes.at(routeId);
             if (route.destinationTrackId) {
                 auto& arrival = inputSamples[*route.destinationTrackId];
-                arrival = std::max(arrival, latency.accumulatedSamples);
+                arrival = std::max(arrival, sourceDelay(route));
                 if (--indegree[*route.destinationTrackId] == 0) ready.push_back(*route.destinationTrackId);
             } else {
                 plan.masterSamples = std::max(plan.masterSamples, latency.accumulatedSamples);
@@ -67,7 +73,7 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
     }
 
     for (const auto& [id, route] : project.routes) {
-        const auto source = plan.tracks.at(route.sourceTrackId).accumulatedSamples;
+        const auto source = sourceDelay(route);
         const auto arrival = route.destinationTrackId ? inputSamples.at(*route.destinationTrackId) : plan.masterSamples;
         plan.routeCompensationSamples.emplace(id, arrival - source);
     }

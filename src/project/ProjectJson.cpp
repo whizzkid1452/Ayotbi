@@ -295,15 +295,27 @@ void from_json(const Json& j, Plugin& v)
 
 void to_json(Json& j, const Route& v)
 {
+    auto kind = "output";
+    if (v.kind == RouteKind::send) kind = "send";
+    if (v.kind == RouteKind::instrumentOutput) kind = "instrumentOutput";
+
     j = { { "sourceTrackId", v.sourceTrackId }, { "destinationTrackId", v.destinationTrackId ? Json(*v.destinationTrackId) : Json(nullptr) },
-          { "kind", v.kind == RouteKind::output ? "output" : "send" }, { "gainDb", v.gainDb }, { "preFader", v.preFader } };
+          { "kind", kind }, { "gainDb", v.gainDb }, { "preFader", v.preFader } };
+    if (v.instrumentOutput)
+        j["instrumentOutput"] = { { "pluginId", v.instrumentOutput->pluginId }, { "busIndex", v.instrumentOutput->busIndex } };
 }
 
 void from_json(const Json& j, Route& v)
 {
-    fields(j, { "sourceTrackId", "destinationTrackId", "kind", "gainDb", "preFader" });
+    fields(j, { "sourceTrackId", "destinationTrackId", "kind", "gainDb", "preFader" }, { "instrumentOutput" });
     v.sourceTrackId = text(j, "sourceTrackId"); v.destinationTrackId = optionalText(j, "destinationTrackId");
-    v.kind = enumValue<RouteKind>(j, "kind", { { "output", RouteKind::output }, { "send", RouteKind::send } });
+    v.kind = enumValue<RouteKind>(j, "kind",
+        { { "output", RouteKind::output }, { "send", RouteKind::send }, { "instrumentOutput", RouteKind::instrumentOutput } });
+    if (j.contains("instrumentOutput")) {
+        const auto& output = j.at("instrumentOutput");
+        fields(output, { "pluginId", "busIndex" });
+        v.instrumentOutput = InstrumentOutput { text(output, "pluginId"), smallInteger(output, "busIndex") };
+    }
     v.gainDb = number(j, "gainDb"); v.preFader = j.at("preFader").get<bool>();
 }
 

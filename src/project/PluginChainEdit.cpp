@@ -62,6 +62,10 @@ PluginChainPlan planPluginChainEdit(const Project& project, const Id& trackId, c
         if (lane.target == AutomationTarget::pluginParameter && lane.targetId == pluginId)
             result.commands.push_back(Erase<AutomationLane> { id });
     }
+    for (const auto& [id, route] : project.routes)
+        if (route.instrumentOutput && route.instrumentOutput->pluginId == pluginId)
+            result.commands.push_back(Erase<Route> { id });
+
     result.commands.push_back(Erase<Plugin> { pluginId });
     return result;
 }

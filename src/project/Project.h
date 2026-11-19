@@ -25,7 +25,7 @@ struct Samples {
 
 enum class TrackKind { audio, midi, bus };
 enum class PluginFormat { vst3, audioUnit };
-enum class RouteKind { output, send };
+enum class RouteKind { output, send, instrumentOutput };
 enum class AutomationTarget { trackGain, trackPan, pluginParameter };
 
 inline constexpr int trackColourCount = 16;
@@ -139,12 +139,21 @@ struct Plugin {
     bool operator==(const Plugin&) const = default;
 };
 
+inline constexpr int maxInstrumentOutputBus = 128;
+
+struct InstrumentOutput {
+    Id pluginId;
+    int busIndex = 0;
+    bool operator==(const InstrumentOutput&) const = default;
+};
+
 struct Route {
     Id sourceTrackId;
     std::optional<Id> destinationTrackId; // No track means the master output.
     RouteKind kind = RouteKind::output;
     double gainDb = 0.0;
     bool preFader = false;
+    std::optional<InstrumentOutput> instrumentOutput {};
     bool operator==(const Route&) const = default;
 };
 
@@ -216,7 +225,8 @@ inline constexpr int clipLoopProjectSchema = 7;
 inline constexpr int trackFolderProjectSchema = 8;
 inline constexpr int cycleTakeProjectSchema = 9;
 inline constexpr int sidechainProjectSchema = 10;
-inline constexpr int latestProjectSchema = sidechainProjectSchema;
+inline constexpr int instrumentOutputProjectSchema = 11;
+inline constexpr int latestProjectSchema = instrumentOutputProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 

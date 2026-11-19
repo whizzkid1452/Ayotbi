@@ -407,11 +407,85 @@ private:
         sample(rendered.folder.getChildFile("stem-aux-stereo.wav"), 0.2, 0.5, 0.225);
         sample(rendered.folder.getChildFile("stem-aux-mono.wav"), 0.05);
         sample(rendered.folder.getChildFile("mix.wav"), 0, 1.5);
+
+        settings.endSeconds = 0.5;
+        settings.tailSeconds = 0.5;
+        settings.stems.clear();
+        const auto tail = stored(render::exportProject(folder, routed.documentHash, registry, settings, root_, [] { return false; }, progress_));
+        sample(tail.folder.getChildFile("mix.wav"), mainLevel + 0.25, 0.25, mainLevel + 0.275);
+        sample(tail.folder.getChildFile("mix.wav"), 0, 0.75);
+
+        const auto sine = stored(plugins::scanPlugin(plugins::bundledSine()));
+        require(sine.size() == 1, "Bundled release fixture is unavailable");
+        const auto sineIdentity = plugins::pluginIdentity(sine.front());
+        const engine::PluginRegistry sineRegistry { { sineIdentity, sine.front() } };
+        engine_->getPluginManager().knownPluginList.addType(sine.front());
+        model.routes.erase("aux-one");
+        model.routes.erase("aux-two");
+        model.tracks.at("keys").gainDb = 0;
+        model.patterns.at("phrase").controls.emplace("sustain", project::MidiControl { {}, 64, 127, 0 });
+        model.plugins.at("instrument") = project::Plugin { project::PluginFormat::vst3, sineIdentity };
+        {
+            project::Editor editor(model, "tail-release-state");
+            const auto snapshot = editor.snapshot();
+            engine::TracktionProjectRuntime native(*engine_, snapshot, store, sineRegistry);
+            const auto capture = stored(storage::captureProjectSnapshot(editor, native.pluginSnapshots()));
+            model = *stored(storage::materialiseProjectSnapshot(capture, snapshot, store)).project;
+        }
+        const auto sineSaved = stored(store.save({ std::make_shared<const project::Project>(model), "multi-output", 2 }, routed.documentHash));
+        const auto released = stored(render::exportProject(folder, sineSaved.documentHash, sineRegistry, settings, root_, [] { return false; }, progress_));
+        const auto mix = released.folder.getChildFile("mix.wav");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(mix.createInputStream().release(), true));
+        juce::AudioBuffer<float> tailRelease(2, 240);
+        require(reader && reader->read(&tailRelease, 0, 240, 24120, true, true) && tailRelease.getRMSLevel(0, 0, 240) > 0.01f,
+            "MIDI input cutoff truncated the instrument release");
+        sample(mix, 0, 0.75);
+    }
+
+    void verifyOutputFinishing()
+    {
+        project::RenderSettings settings;
+        settings.endSeconds = 0.501337;
+        settings.tailSeconds = 0.25;
+        settings.bitDepth = 16;
+        const auto output = [&] {
+            return stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
+        };
+
+        const auto withTail = output();
+        require(withTail.plan.frames == 36064 && withTail.plan.settings.tailSeconds == 0.25,
+            "Tail duration or sample quantization changed");
+        sample(withTail.folder.getChildFile("mix.wav"), 0.25, 0.3);
+        sample(withTail.folder.getChildFile("mix.wav"), 0, 0.6);
+
+        const auto levels = [&](const juce::File& file, std::int64_t position) {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
+            juce::AudioBuffer<float> audio(2, 4096);
+            require(reader && reader->read(&audio, 0, 4096, position, true, true), "Cannot read PCM output");
+            return audio.findMinMax(0, 0, 4096);
+        };
+        require(levels(withTail.folder.getChildFile("mix.wav"), 26880) == juce::Range<float> {},
+            "Later source material entered the silent tail");
+
+        settings.normalisePeak = true;
+        settings.dither = true;
+        const auto finished = output();
+        require(finished.plan.settings.normalisePeak && finished.plan.settings.dither
+            && render::verifyPackage(finished.folder).plan.settings == finished.plan.settings, "Output finishing settings did not round-trip");
+        sample(finished.folder.getChildFile("mix.wav"), 0.887, 0.3);
+        const auto reference = levels(withTail.folder.getChildFile("mix.wav"), 14400).getLength();
+        const auto noise = levels(finished.folder.getChildFile("mix.wav"), 14400).getLength();
+        // Tracktion shapes dither with a two-sample feedback filter. Its peak-to-peak bound is five PCM steps.
+        require(reference == 0 && noise > 0 && noise <= 5.0f / 32768, "PCM dither was absent or exceeded the noise range: "
+            + std::to_string(reference * 32768) + " undithered steps, " + std::to_string(noise * 32768) + " dithered steps");
     }
 
     void exports()
     {
         prepare();
+        verifyOutputFinishing();
         verifySampleTiming();
         verifySidechain();
         verifyMultiOutput();
@@ -685,7 +759,7 @@ private:
             sample(checked.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
 
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, 16/24/32 WAV, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;

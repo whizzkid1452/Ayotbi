@@ -13,9 +13,10 @@ set(AYOTBI_TRACKTION_CYCLE_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion
 set(AYOTBI_TRACKTION_SIDECHAIN_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-sidechain-output-tap.patch")
 set(AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-instrument-output-routing.patch")
 set(AYOTBI_TRACKTION_FREEZE_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-skip-frozen-plugins.patch")
+set(AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-render-source-end.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${AYOTBI_TRACKTION_PATCH}" "${AYOTBI_TRACKTION_MIDI_PATCH}" "${AYOTBI_TRACKTION_WAVE_PATCH}" "${AYOTBI_TRACKTION_COUNT_IN_PATCH}" "${AYOTBI_TRACKTION_CYCLE_PATCH}"
-    "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}" "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}" "${AYOTBI_TRACKTION_FREEZE_PATCH}")
+    "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}" "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}" "${AYOTBI_TRACKTION_FREEZE_PATCH}" "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}")
 file(SHA256 "${AYOTBI_TRACKTION_PATCH}" tracktion_flush_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_MIDI_PATCH}" tracktion_midi_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_WAVE_PATCH}" tracktion_wave_patch_hash)
@@ -24,7 +25,8 @@ file(SHA256 "${AYOTBI_TRACKTION_CYCLE_PATCH}" tracktion_cycle_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}" tracktion_sidechain_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}" tracktion_instrument_output_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_FREEZE_PATCH}" tracktion_freeze_patch_hash)
-string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}:${tracktion_wave_patch_hash}:${tracktion_count_in_patch_hash}:${tracktion_cycle_patch_hash}:${tracktion_sidechain_patch_hash}:${tracktion_instrument_output_patch_hash}:${tracktion_freeze_patch_hash}")
+file(SHA256 "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}" tracktion_render_source_end_patch_hash)
+string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}:${tracktion_wave_patch_hash}:${tracktion_count_in_patch_hash}:${tracktion_cycle_patch_hash}:${tracktion_sidechain_patch_hash}:${tracktion_instrument_output_patch_hash}:${tracktion_freeze_patch_hash}:${tracktion_render_source_end_patch_hash}")
 
 function(ayotbi_apply_tracktion_patch source patch)
     get_filename_component(source_parent "${source}" DIRECTORY)
@@ -99,7 +101,9 @@ function(ayotbi_load_audio_dependencies)
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}")
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}")
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_FREEZE_PATCH}")
+    ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}")
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp" patched_graph_hash)
+    file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp" patched_render_context_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_TransportControl.cpp" patched_transport_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.h" patched_header_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp" patched_source_hash)
@@ -114,7 +118,8 @@ function(ayotbi_load_audio_dependencies)
         OR NOT patched_context_hash STREQUAL "451fa88f3ed9b3079aa24bf7584c31f264a1c4e74d434e64c9249e2da49ca53a"
         OR NOT patched_context_header_hash STREQUAL "d25a1b0c8ca6155aece560f7e867c48c15b91ae09d2ddd1a9007318a44a2966c"
         OR NOT patched_wave_hash STREQUAL "47b8655e3a00a152a3f8b7e5c045ecba7913ed9e4b297fd26f6f0fe665140759"
-        OR NOT patched_graph_hash STREQUAL "03c7fa32fd096daa8b739d99d6dec93fed61afd82ed38f8fae075e45df92b241")
+        OR NOT patched_graph_hash STREQUAL "9fb8aa7f8cd9a0f8cf21ff39608b33fb8d18e81ea46952b23f7a67cc82f5e16b"
+        OR NOT patched_render_context_hash STREQUAL "16b954b23fe91e2a32f7e686e942351bf31b9b65196703701560afc7f8420202")
         message(FATAL_ERROR "Tracktion patch source verification failed")
     endif()
 endfunction()

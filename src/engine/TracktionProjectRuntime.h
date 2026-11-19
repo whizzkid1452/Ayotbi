@@ -12,7 +12,8 @@ using PluginRegistry = std::map<std::string, juce::PluginDescription>;
 class TracktionProjectRuntime final : public session::ProjectRuntime {
 public:
     TracktionProjectRuntime(tracktion::engine::Engine&, const project::ProjectSnapshot&,
-        const storage::ProjectStore&, const PluginRegistry&, const std::optional<project::Project>& renderedPlayback = {});
+        const storage::ProjectStore&, const PluginRegistry&, const std::optional<project::Project>& renderedPlayback = {},
+        std::optional<double> renderSourceEnd = {});
     [[nodiscard]] storage::PluginSnapshotSource& pluginSnapshots() override;
     void stop() override;
     [[nodiscard]] storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> prepareUpdate(const project::ProjectSnapshot&) override;

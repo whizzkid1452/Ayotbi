@@ -24,12 +24,25 @@ void run()
     const auto plan = std::get<RenderPlan>(result);
     require(plan.firstFrame == 5926 && plan.frames == 53333 && plan.settings.endSeconds == 59259.0 / 48000, "Sample boundary rounding differs");
     require(plan.estimatedBytes == (53333ULL * 2 * 3 + 65536) * 3, "Disk estimate omits stems/header");
+    auto finished = settings;
+    finished.tailSeconds = 0.312503;
+    finished.normalisePeak = true;
+    finished.dither = true;
+    const auto withTail = std::get<RenderPlan>(planRender(model, finished));
+    require(withTail.frames == plan.frames + 15000 && withTail.firstFrame == plan.firstFrame
+        && withTail.settings.endSeconds == plan.settings.endSeconds && withTail.settings.tailSeconds == 0.3125
+        && withTail.settings.normalisePeak && withTail.settings.dither, "Tail did not preserve sample-aligned source range and settings");
     auto isolated = isolateRenderTrack(model, "a");
     require(isolated.tracks.at("a").solo && !isolated.tracks.at("b").solo && !isolated.tracks.at("bus").solo, "Stem retained unrelated solo");
     require(model == original && isolated.routes == model.routes, "Stem changed source/routing");
     require(routingAudibility(isolated).tracks.contains("a") && routingAudibility(isolated).tracks.contains("bus") && !routingAudibility(isolated).tracks.contains("b"), "Stem bus path is wrong");
     const auto bad = [&](RenderSettings value) { require(std::holds_alternative<ValidationIssues>(planRender(model, value)), "Invalid settings accepted"); };
-    auto value = settings; value.sampleRateHz = 192000; bad(value); value = settings; value.channels = 0; bad(value);
+    auto value = settings;
+    value.tailSeconds = -0.1; bad(value);
+    value.tailSeconds = std::numeric_limits<double>::infinity(); bad(value);
+    value.tailSeconds = 86400; bad(value);
+    value = settings; value.bitDepth = 32; value.dither = true; bad(value);
+    value = settings; value.sampleRateHz = 192000; bad(value); value = settings; value.channels = 0; bad(value);
     value = settings; value.bitDepth = 20; bad(value); value = settings; value.blockSize = 64; bad(value);
     value = settings; value.beginSeconds = -1; bad(value); value = settings; value.endSeconds = value.beginSeconds; bad(value);
     value = settings; value.endSeconds = std::numeric_limits<double>::infinity(); bad(value);

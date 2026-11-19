@@ -81,14 +81,20 @@ private:
     {
         auto model = output_ == 0 ? source_ : project::isolateRenderTrack(source_, plan_.settings.stems.at(output_ - 1));
         project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(std::move(model)), "render", 0 };
-        runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_);
-        auto& edit = runtime_->edit(); const auto& settings = plan_.settings;
+        const auto& settings = plan_.settings;
+        const auto cutoff = settings.tailSeconds > 0 ? std::optional(settings.endSeconds) : std::nullopt;
+        runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_, std::nullopt, cutoff);
+        auto& edit = runtime_->edit();
         require(engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() == nullptr, "오프라인 렌더에서 장치가 열렸습니다.");
         name_ = output_ == 0 ? "mix.wav" : "stem-" + settings.stems.at(output_ - 1) + ".wav";
         te::Renderer::Parameters parameters(edit); parameters.destFile = folder_.getChildFile(name_);
         parameters.audioFormat = engine_->getAudioFileFormatManager().getWavFormat(); parameters.bitDepth = settings.bitDepth;
         parameters.sampleRateForAudio = settings.sampleRateHz; parameters.blockSizeForAudio = settings.blockSize;
-        parameters.time = { tracktion::TimePosition::fromSeconds(settings.beginSeconds), tracktion::TimePosition::fromSeconds(settings.endSeconds) };
+        const auto renderEnd = static_cast<double>(plan_.firstFrame + plan_.frames) / settings.sampleRateHz;
+        parameters.time = { tracktion::TimePosition::fromSeconds(settings.beginSeconds), tracktion::TimePosition::fromSeconds(renderEnd) };
+        parameters.shouldNormalise = settings.normalisePeak;
+        parameters.normaliseToLevelDb = -1.0f;
+        parameters.ditheringEnabled = settings.dither;
         parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit)); parameters.usePlugins = true; parameters.useMasterPlugins = true;
         parameters.canRenderInMono = settings.channels == 1; parameters.mustRenderInMono = settings.channels == 1;
         parameters.checkNodesForAudio = false;

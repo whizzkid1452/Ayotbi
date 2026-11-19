@@ -96,9 +96,13 @@ std::string textHash(const std::string& text) { return juce::SHA256(text.data(),
 
 nlohmann::json settingsJson(const project::RenderSettings& value)
 {
-    return { { "beginSeconds", value.beginSeconds }, { "endSeconds", value.endSeconds }, { "sampleRateHz", value.sampleRateHz },
+    Json result { { "beginSeconds", value.beginSeconds }, { "endSeconds", value.endSeconds }, { "sampleRateHz", value.sampleRateHz },
         { "bitDepth", value.bitDepth }, { "channels", value.channels }, { "blockSize", value.blockSize },
         { "timeoutSeconds", value.timeoutSeconds }, { "stems", value.stems } };
+    if (value.tailSeconds > 0) result["tailSeconds"] = value.tailSeconds;
+    if (value.normalisePeak) result["normalisePeak"] = true;
+    if (value.dither) result["dither"] = true;
+    return result;
 }
 project::RenderSettings readSettings(const Json& json)
 {
@@ -107,6 +111,9 @@ project::RenderSettings readSettings(const Json& json)
     value.sampleRateHz = json.at("sampleRateHz").get<int>(); value.bitDepth = json.at("bitDepth").get<int>();
     value.channels = json.at("channels").get<int>(); value.blockSize = json.at("blockSize").get<int>();
     value.timeoutSeconds = json.at("timeoutSeconds").get<int>(); value.stems = json.at("stems").get<std::vector<std::string>>();
+    value.tailSeconds = json.value("tailSeconds", 0.0);
+    value.normalisePeak = json.value("normalisePeak", false);
+    value.dither = json.value("dither", false);
     return value;
 }
 

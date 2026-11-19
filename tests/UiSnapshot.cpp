@@ -329,6 +329,14 @@ private:
                         const auto target = w.timeline().selectedTrack();
                         return w.controller().snapshot().project->tracks.at(target).frozen.has_value();
                     } },
+                    { "output-finishing", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        const auto projectMenu = w.getMenuForIndex(0, {});
+                        for (juce::PopupMenu::MenuItemIterator item(projectMenu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("WAV 내보내기·청취") && entry.action) entry.action();
+                        }
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };

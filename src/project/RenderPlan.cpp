@@ -43,6 +43,10 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     if (!std::isfinite(input.beginSeconds) || !std::isfinite(input.endSeconds)
         || input.beginSeconds < 0 || input.endSeconds <= input.beginSeconds || input.endSeconds > 86400)
         reject("range", "출력 범위는 0초 이상, 24시간 이하이며 끝이 시작보다 커야 합니다.");
+    if (!std::isfinite(input.tailSeconds) || input.tailSeconds < 0 || input.endSeconds + input.tailSeconds > 86400)
+        reject("tailSeconds", "잔향은 0초 이상이며, 출력 끝에 더한 시간이 24시간 이하여야 합니다.");
+    if (input.dither && input.bitDepth == 32)
+        reject("dither", "디더는 정수 PCM 출력에서만 사용할 수 있습니다.");
     if (input.timeoutSeconds < 1 || input.timeoutSeconds > 21600)
         reject("timeoutSeconds", "작업 제한 시간은 1초부터 6시간까지 설정할 수 있습니다.");
     if (input.stems.size() > 64) reject("stems", "한 번에 최대 64개 트랙을 렌더할 수 있습니다.");
@@ -53,13 +57,16 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
 
     RenderPlan result; result.settings = input;
     result.firstFrame = std::llround(input.beginSeconds * input.sampleRateHz);
-    result.frames = std::llround(input.endSeconds * input.sampleRateHz) - result.firstFrame;
+    const auto mainFrames = std::llround(input.endSeconds * input.sampleRateHz) - result.firstFrame;
+    const auto tailFrames = std::llround(input.tailSeconds * input.sampleRateHz);
+    result.frames = mainFrames + tailFrames;
     constexpr std::uintmax_t headerAllowance = 65536;
     const auto bytes = static_cast<std::uintmax_t>(result.frames) * input.channels * (input.bitDepth / 8) + headerAllowance;
-    if (result.frames <= 0 || bytes >= 0xffffffffULL) return ValidationIssues { { "range", "render_size", "샘플 단위로 유효한 범위와 4GiB 미만의 WAV를 선택해주세요." } };
+    if (mainFrames <= 0 || bytes >= 0xffffffffULL) return ValidationIssues { { "range", "render_size", "샘플 단위로 유효한 범위와 4GiB 미만의 WAV를 선택해주세요." } };
     result.estimatedBytes = bytes * (1 + input.stems.size());
     result.settings.beginSeconds = static_cast<double>(result.firstFrame) / input.sampleRateHz;
-    result.settings.endSeconds = static_cast<double>(result.firstFrame + result.frames) / input.sampleRateHz;
+    result.settings.endSeconds = static_cast<double>(result.firstFrame + mainFrames) / input.sampleRateHz;
+    result.settings.tailSeconds = static_cast<double>(tailFrames) / input.sampleRateHz;
     return result;
 }
 

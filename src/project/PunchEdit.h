@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TakeEdit.h"
+#include "ClipSelection.h"
 
 namespace ayotbi::project {
 
@@ -10,6 +11,8 @@ struct PunchRange {
 };
 
 [[nodiscard]] bool validPunchRange(const Project&, PunchRange);
+[[nodiscard]] ClipEditPlan planPunchReplacement(const Project&, const Id& track, PunchRange, Apply capture,
+    const std::function<Id()>& newId);
 [[nodiscard]] std::variant<Apply, ValidationIssues> planPunchRecording(
     const Project&, const Id& track, PunchRange, Apply capture, const std::function<Id()>& newId);
 

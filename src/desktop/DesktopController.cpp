@@ -708,10 +708,6 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
         changed(juce::String::fromUTF8("준비한 트랙마다 모노 입력 채널 하나가 필요합니다."));
         return;
     }
-    if (targets.size() > 1 && punchRange()) {
-        changed(juce::String::fromUTF8("여러 오디오 트랙을 함께 녹음하려면 펀치를 끄세요."));
-        return;
-    }
     if (juce::RuntimePermissions::isRequired(juce::RuntimePermissions::recordAudio)
         && !juce::RuntimePermissions::isGranted(juce::RuntimePermissions::recordAudio)) {
         busy_ = true; changed(juce::String::fromUTF8("마이크 사용 권한을 기다리는 중…"));
@@ -736,8 +732,20 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     stopPreview();
     const auto source = snapshot();
     const auto punch = record ? punchRange() : std::nullopt;
+    const auto loop = record ? playbackLoop() : std::nullopt;
+    std::optional<tracktion::TimeRange> cycle;
     auto startSeconds = positionSeconds();
-    if (punch) {
+    if (loop && loop->enabled) {
+        const auto begin = model::secondsAtTicks(*source.project, loop->begin);
+        const auto end = model::secondsAtTicks(*source.project, loop->end);
+        if (end - begin < engine::minCycleRecordingSeconds) {
+            changed(juce::String::fromUTF8("루프 녹음 구간은 2초 이상이어야 합니다."));
+            return;
+        }
+
+        startSeconds = begin;
+        cycle = tracktion::TimeRange { tracktion::TimePosition::fromSeconds(begin), tracktion::TimePosition::fromSeconds(end) };
+    } else if (punch) {
         const auto playhead = model::ticksAtSeconds(*source.project, startSeconds);
         const auto start = playhead ? std::min(*playhead, punch->begin) : punch->begin;
         startSeconds = model::secondsAtTicks(*source.project, start);
@@ -774,13 +782,17 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
             metadata->setProperty("punchBeginTicks", static_cast<juce::int64>(punch->begin.value));
             metadata->setProperty("punchEndTicks", static_cast<juce::int64>(punch->end.value));
         }
+        if (cycle) {
+            metadata->setProperty("cycleBeginTicks", static_cast<juce::int64>(loop->begin.value));
+            metadata->setProperty("cycleEndTicks", static_cast<juce::int64>(loop->end.value));
+        }
         if (!recordingFolder_.getChildFile("recording.json").replaceWithText(juce::JSON::toString(juce::var(metadata.get())))) {
             const auto closeError = closeInputDevice(); changed(juce::String::fromUTF8("녹음 복구 정보를 기록하지 못했습니다. ") + closeError); return;
         }
     }
     applyMetronome();
-    const auto stopAt = punch ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
-    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_, stopAt);
+    const auto stopAt = punch && !cycle ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
+    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_, stopAt, cycle);
     if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
     monitoringTracks_.clear();
     if (monitor) monitoringTracks_.insert(targets.begin(), targets.end());
@@ -789,6 +801,14 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
         recordingTargets_ = targets;
     }
     recordingPunch_ = punch;
+    recordingCycle_ = cycle
+        ? std::optional(CycleCapture { { loop->begin, loop->end }, recordingFolder_.getFileName().toStdString() })
+        : std::nullopt;
+    if (recordingCycle_) {
+        changed(juce::String::fromUTF8(punch ? "루프·펀치 녹음 중 · 패스마다 테이크를 쌓습니다."
+                                           : "루프 녹음 중 · 패스마다 테이크를 쌓습니다."));
+        return;
+    }
     if (record && targets.size() > 1) {
         changed(juce::String(targets.size()) + juce::String::fromUTF8("개 오디오 트랙 동시 녹음 중"));
         return;
@@ -816,10 +836,12 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
     monitoringTracks_.clear();
     recorder_->detach();
     const auto targets = std::exchange(recordingTargets_, {});
-    const auto punch = std::exchange(recordingPunch_, {});
+    const AudioCaptureOptions options { std::exchange(recordingPunch_, {}), std::exchange(recordingCycle_, {}) };
     const auto closeError = closeInputDevice();
+    applyPlaybackLoop();
     if (!recordingSource_) { changed(juce::String::fromUTF8("입력 모니터링 정지됨 ") + recording.warning + " " + closeError); return; }
-    if (recording.fault == engine::RecordingFault::pluginLatencyChanged || (punch && recording.fault != engine::RecordingFault::none)) {
+    if (recording.fault == engine::RecordingFault::pluginLatencyChanged
+        || ((options.punch || options.cycle) && recording.fault != engine::RecordingFault::none)) {
         recordingSource_.reset(); changed(recording.warning + juce::String::fromUTF8(" · 원본 폴더: ") + recordingFolder_.getFullPathName()); return;
     }
     if (targets.size() > 1) {
@@ -841,15 +863,9 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
     const auto store = store_;
     const auto scratch = folder_.getChildFile(".local/import");
     const auto cancel = cancelled_;
-    io_.addJob([owner = std::weak_ptr(completion_), source, store, scratch, cancel, recording, closeError, punch] {
-        auto imported = importRecordingTakes(recording.takes, source, scratch, *store, [cancel] { return cancel->load(); });
-        if (auto* commands = std::get_if<model::Apply>(&imported); commands && punch) {
-            auto plan = model::planPunchRecording(*source.project, recording.takes.front().trackId, *punch, std::move(*commands), newId);
-            if (const auto* issues = std::get_if<model::ValidationIssues>(&plan))
-                imported = storage::StoreError { issues->front().code, issues->front().message, {} };
-            else imported = std::get<model::Apply>(std::move(plan));
-        }
-        post(owner, [result = std::move(imported), source, warning = recording.warning, closeError, punch](DesktopController& self) {
+    io_.addJob([owner = std::weak_ptr(completion_), source, store, scratch, cancel, recording, closeError, options] {
+        auto imported = importRecordingTakes(recording.takes, source, scratch, *store, [cancel] { return cancel->load(); }, options);
+        post(owner, [result = std::move(imported), source, warning = recording.warning, closeError, options](DesktopController& self) {
             self.busy_ = false; self.recordingSource_.reset();
             const auto current = self.snapshot();
             if (current.generation != source.generation || current.revision != source.revision) {
@@ -859,8 +875,8 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
                 self.changed(juce::String(error->message) + juce::String::fromUTF8(" · 원본 폴더: ") + self.recordingFolder_.getFullPathName()); return;
             }
             if (self.execute(std::get<model::Apply>(result))) {
-                const auto message = juce::String::fromUTF8(punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 "
-                                                                  : "녹음 등록 완료 · Undo 한 번으로 복원 ");
+                const auto message = juce::String::fromUTF8(options.cycle ? "루프 녹음 등록 완료 · Undo 한 번으로 복원 "
+                    : options.punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 " : "녹음 등록 완료 · Undo 한 번으로 복원 ");
                 self.changed(message + warning + " " + closeError);
             }
         });

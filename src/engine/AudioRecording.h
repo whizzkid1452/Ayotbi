@@ -26,6 +26,7 @@ private:
 };
 
 inline constexpr int maxRecordingInputChannels = 32;
+inline constexpr double minCycleRecordingSeconds = 2.0;
 
 struct AudioDeviceConfiguration {
     juce::String type, input, output;
@@ -59,10 +60,10 @@ public:
     // and hosted devices. The Edit must remain alive until detach().
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const project::Id& target,
         const juce::File& destination, const AudioDeviceConfiguration&, bool record, bool monitor, RecordingCountIn = RecordingCountIn::off,
-        std::optional<double> stopAtSeconds = {});
+        std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {});
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const std::vector<project::Id>& targets,
         const juce::File& destination, const AudioDeviceConfiguration&, bool record, bool monitor, RecordingCountIn = RecordingCountIn::off,
-        std::optional<double> stopAtSeconds = {});
+        std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {});
     void stop();
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }

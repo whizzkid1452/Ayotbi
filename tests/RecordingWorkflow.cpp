@@ -203,8 +203,29 @@ private:
                     return;
                 }
 
+                phase_ = 7;
+                result_.reset();
+                multiStopped_ = false;
+                phaseStartBlock_ = blocks_.load();
+                const tracktion::TimeRange cycle { tracktion::TimePosition::fromSeconds(3.0), tracktion::TimePosition::fromSeconds(5.0) };
+                const auto started = recorder_->start(runtime_->edit(), std::vector<project::Id> { "reference", "recorded" },
+                    folder_.getChildFile("cycle"), configuration_, true, false, engine::RecordingCountIn::off, {}, cycle);
+                if (started.failed()) throw std::runtime_error(started.getErrorMessage().toStdString());
+                return;
+            }
+            if (phase_ == 7) {
+                if (!multiStopped_ && blocks_.load() - phaseStartBlock_ >= 950) {
+                    multiStopped_ = true;
+                    recorder_->stop();
+                }
+                if (!result_) return;
+
+                if (result_->fault != engine::RecordingFault::none || result_->takes.size() != 2)
+                    throw std::runtime_error("Cycle capture failed: " + result_->warning.toStdString());
+                recorder_->detach();
+                verifyCycleCapture(result_->takes);
                 stopTimer();
-                completion_(true, "Hosted recording, audio punch, two independent input WAVs, single Undo, and both interrupted raw takes passed");
+                completion_(true, "Hosted recording, two independent inputs, interrupted raw takes, cycle passes, multitrack punch and Undo passed");
                 return;
             }
             const auto& transport = runtime_->edit().getTransport();
@@ -301,6 +322,63 @@ private:
         require(stored(store.load()).project == *editor.snapshot().project, "Saved recording lost one of the input tracks");
         require(editor.execute({ "undo-all", "multitrack-publication", 1, project::Undo {} }).accepted
             && *editor.snapshot().project == model_, "One Undo did not restore the multitrack arrangement");
+    }
+
+    void verifyCycleCapture(const std::vector<engine::RecordedAudioTake>& takes)
+    {
+        const auto projectFolder = folder_.getChildFile("cycle-publication");
+        storage::ProjectStore store(projectFolder.getFullPathName().toStdString());
+        (void)stored(store.importContent(storage::ContentKind::audio, folder_.getChildFile("reference.wav").getFullPathName().toStdString()));
+        auto original = model_;
+        original.schemaVersion = project::clipLoopProjectSchema;
+        for (const auto& track : original.trackOrder) {
+            auto old = original.audioClips.at("pulse");
+            old.trackId = track;
+            old.position = { 4800 };
+            old.loop = project::ClipLoop<project::Samples> { {}, { 192000 } };
+            original.audioClips.emplace(track + "-old", std::move(old));
+        }
+        project::Editor editor(original, "cycle-publication");
+        const project::PunchRange range { { 5760 }, { 9600 } };
+        const AudioCaptureOptions options { range, CycleCapture { range, "capture-session" } };
+        std::vector<juce::int64> rawSizes;
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (const auto& take : takes) {
+            std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(take.file));
+            require(reader && reader->lengthInSamples > 192000, "The engine shortened the continuous source to one pass");
+            rawSizes.push_back(take.file.getSize());
+        }
+
+        const auto commands = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store, {}, options));
+        require(editor.execute({ "publish-cycle", "cycle-publication", 0, commands }).accepted, "Could not commit cycle recording");
+        const auto captured = editor.snapshot();
+        require(captured.project->schemaVersion == project::cycleTakeProjectSchema && captured.project->takeGroups.size() == 2,
+            "The capture did not create a take group for each input");
+        for (const auto& [id, group] : captured.project->takeGroups) {
+            (void)id;
+            require(group.captureGroup == "capture-session" && group.takeOrder.size() >= 3 && group.sections.size() == 1
+                && group.sections.front().takeId == group.takeOrder[1], "Cycle did not keep the complete second pass selected");
+            for (std::size_t index = 0; index < group.takeOrder.size(); ++index) {
+                const auto& clip = group.audioTakes.at(group.takeOrder[index]);
+                require(clip.sourceOffset.value == static_cast<std::int64_t>(index * 96000) && clip.position == range.begin,
+                    "Cycle take boundaries do not match the sample windows of the full recording");
+            }
+            const auto& before = captured.project->audioClips.at(group.trackId + "-old");
+            require(before.position.value == 4800 && before.playbackLength().value == 24000,
+                "Punch replaced material before the loop boundary");
+            const auto tail = std::ranges::find_if(captured.project->audioClips, [&](const auto& entry) {
+                return entry.second.trackId == group.trackId && entry.second.position == range.end;
+            });
+            require(tail != captured.project->audioClips.end(), "Punch discarded material after the loop boundary");
+        }
+        for (std::size_t index = 0; index < takes.size(); ++index)
+            require(takes[index].file.getSize() == rawSizes[index], "Publishing takes modified the continuous input WAV");
+
+        (void)stored(store.save(captured, {}));
+        require(stored(store.load()).project == *captured.project, "Reopening lost capture group identity or take order");
+        require(editor.execute({ "undo-cycle", "cycle-publication", 1, project::Undo {} }).accepted
+            && *editor.snapshot().project == original, "One Undo did not restore both punched tracks");
     }
 
     void verifyPunch(const engine::RecordedAudioTake& take)

@@ -194,6 +194,8 @@ struct TakeGroup {
     std::map<Id, AudioClip> audioTakes;
     std::map<Id, MidiClip> midiTakes;
     std::vector<TakeSection> sections;
+    std::optional<Id> captureGroup {};
+    std::vector<Id> takeOrder {};
     bool operator==(const TakeGroup&) const = default;
 };
 
@@ -211,7 +213,8 @@ inline constexpr int musicalKeyProjectSchema = 5;
 inline constexpr int audioSampleProjectSchema = 6;
 inline constexpr int clipLoopProjectSchema = 7;
 inline constexpr int trackFolderProjectSchema = 8;
-inline constexpr int latestProjectSchema = trackFolderProjectSchema;
+inline constexpr int cycleTakeProjectSchema = 9;
+inline constexpr int latestProjectSchema = cycleTakeProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 

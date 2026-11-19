@@ -242,6 +242,8 @@ void sliceTakes(const Project& project, const std::map<Id, Clip>& from, std::map
 ClipEditPlan spliceTakes(const Project& project, Project& candidate, const std::vector<Span>& spans, CopiedPatterns& patterns, const std::function<Id()>& newId)
 {
     candidate.takeGroups.clear();
+    std::map<std::pair<Id, Ticks>, Id> captureGroups;
+    std::set<Id> retainedCaptureIds;
     for (const auto& [id, group] : project.takeGroups) {
         bool originalUsed = false;
         std::set<Id> used;
@@ -257,6 +259,17 @@ ClipEditPlan spliceTakes(const Project& project, Project& candidate, const std::
             if (ids.size() == 1)
                 return failure("take_span_requires_two", "구간 경계에 테이크가 하나만 남습니다. 테이크 밖의 마디 경계를 선택해주세요.");
 
+            if (group.captureGroup) {
+                const auto key = std::pair { *group.captureGroup, span.output };
+                const auto [capture, added] = captureGroups.try_emplace(key);
+                if (added) {
+                    const auto preserve = span.contents == Contents::original && retainedCaptureIds.insert(*group.captureGroup).second;
+                    capture->second = preserve ? *group.captureGroup : newId();
+                }
+                part.captureGroup = capture->second;
+                for (const auto& take : group.takeOrder)
+                    if (const auto found = ids.find(take); found != ids.end()) part.takeOrder.push_back(found->second);
+            }
             for (auto section : group.sections) {
                 const auto take = ids.find(section.takeId);
                 if (take == ids.end()) continue;

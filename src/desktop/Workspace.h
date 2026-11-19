@@ -72,6 +72,8 @@ private:
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
     void chooseOpenProject();
+    void choosePackDestination();
+    void showMissingMedia();
     void selectInputTrack(const project::Id&, bool monitor);
     [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
     void toggleRecord();

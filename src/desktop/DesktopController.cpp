@@ -414,6 +414,8 @@ void DesktopController::activateProject(std::unique_ptr<session::ProjectSession>
     store_ = std::move(store);
     automationArm_.reset();
     folder_ = std::move(folder);
+    missingMedia_.reset();
+    missingMediaFolder_ = juce::File {};
     renderListening_ = false;
     renderedPlayback_.reset();
 
@@ -509,11 +511,14 @@ void DesktopController::open(const juce::File& folder)
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
     if (!canCloseWithoutSaving()) { changed(juce::String::fromUTF8("현재 프로젝트를 먼저 저장한 뒤 열어주세요.")); return; }
     busy_ = true;
+    missingMedia_.reset();
+    missingMediaFolder_ = juce::File {};
     changed(juce::String::fromUTF8("프로젝트 읽는 중…"));
     const auto dispatch = snapshot();
     io_.addJob([target = std::weak_ptr(completion_), folder, dispatch] {
         auto selected = folder; std::shared_ptr<storage::ProjectStore> store;
         storage::StoreResult<storage::StoredProject> loadedProject;
+        std::optional<storage::MissingAudioReport> missingMedia;
         try {
             auto root = storage::filePath(folder);
             const bool managedMain = std::filesystem::is_directory(root / ".git") && std::filesystem::exists(root / ".git/ayotbi-project.json");
@@ -524,17 +529,35 @@ void DesktopController::open(const juce::File& folder)
                 root = std::get<std::filesystem::path>(std::move(active));
                 selected = storage::juceFile(root);
             }
-            store = std::make_shared<storage::ProjectStore>(root); loadedProject = store->load();
+            store = std::make_shared<storage::ProjectStore>(root);
+            loadedProject = store->load();
+            if (const auto* error = std::get_if<storage::StoreError>(&loadedProject); error && error->code == "missing_content") {
+                auto report = store->missingAudio();
+                if (auto* missing = std::get_if<storage::MissingAudioReport>(&report); missing && !missing->assets.empty())
+                    missingMedia = std::move(*missing);
+            }
         } catch (const storage::StoreError& error) { loadedProject = error; }
         catch (const std::exception& error) { loadedProject = storage::StoreError { "project_open", error.what(), {} }; }
-        post(target, [result = std::move(loadedProject), store, folder = selected, dispatch](DesktopController& self) {
+        post(target, [result = std::move(loadedProject), missing = std::move(missingMedia), store, folder = selected, dispatch](DesktopController& self) {
             if (self.preparingRuntime_) { self.busy_ = false; self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 이전 열기 요청을 취소했습니다.")); return; }
             const auto current = self.snapshot();
             if (current.generation != dispatch.generation || current.revision != dispatch.revision) {
                 self.busy_ = false;
                 self.changed(juce::String::fromUTF8("읽는 동안 편집이 변경되어 프로젝트 열기를 취소했습니다.")); return;
             }
-            if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.busy_ = false; self.changed(error->message); return; }
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.busy_ = false;
+                if (!missing) {
+                    self.changed(error->message);
+                    return;
+                }
+
+                self.missingMedia_ = std::move(missing);
+                self.missingMediaFolder_ = folder;
+                self.changed(juce::String::fromUTF8("누락된 오디오를 다시 연결한 뒤 프로젝트를 엽니다."));
+                if (self.onMissingMedia) self.onMissingMedia();
+                return;
+            }
             auto& loaded = std::get<storage::StoredProject>(result);
             try {
                 juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
@@ -543,11 +566,65 @@ void DesktopController::open(const juce::File& folder)
                 self.activateProject(std::move(candidate), store, folder, loaded.documentHash);
             } catch (const std::exception& error) {
                 self.busy_ = false; self.changed(juce::String::fromUTF8(error.what())
-                    + juce::String::fromUTF8(" · 플러그인이 없다면 WAV 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
+                    + juce::String::fromUTF8(" · 플러그인이 없다면 오디오 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
             }
             self.busy_ = false;
             self.refreshRecoveries();
             self.changed(loaded.recovered ? juce::String::fromUTF8("이전 정상 저장에서 복구했습니다.") : juce::String::fromUTF8("프로젝트 열기 완료"));
+        });
+    });
+}
+
+void DesktopController::relinkMissingAudio(std::string hash, const juce::File& source)
+{
+    if (busy() || inputActive() || !missingMedia_) return;
+
+    const auto folder = missingMediaFolder_;
+    const auto documentHash = missingMedia_->documentHash;
+    const auto dispatch = snapshot();
+    busy_ = true;
+    changed(juce::String::fromUTF8("선택한 오디오의 해시를 확인하는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), folder, source, hash = std::move(hash), documentHash, dispatch, lifetime = cancelled_] {
+        storage::ProjectStore store(storage::filePath(folder));
+        const auto result = store.relinkAudio(hash, storage::filePath(source), documentHash, [lifetime] { return lifetime->load(); });
+        post(owner, [result, folder, dispatch](DesktopController& self) {
+            self.busy_ = false;
+            const auto current = self.snapshot();
+            if (current.generation != dispatch.generation || current.revision != dispatch.revision) return;
+
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.changed(error->code == "replacement_hash_mismatch"
+                    ? juce::String::fromUTF8("선택한 파일의 해시가 다릅니다. 이 프로젝트의 원본 WAV를 선택해주세요.")
+                    : juce::String::fromUTF8(error->message.c_str()));
+                return;
+            }
+
+            self.open(folder);
+        });
+    });
+}
+
+void DesktopController::packProject(const juce::File& destination)
+{
+    if (busy() || inputActive() || editingLocked()) return;
+    if (dirty() || !documentHash_) {
+        save([this, destination](const storage::SavedProjectSnapshot& saved) {
+            if (saved.matches(snapshot()) && !dirty()) packProject(destination);
+            else changed(juce::String::fromUTF8("저장 중 편집이 바뀌었습니다. 다시 패킹해주세요."));
+        });
+        return;
+    }
+
+    busy_ = true;
+    changed(juce::String::fromUTF8("프로젝트와 오디오를 휴대용 폴더에 모으는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), store = store_, destination,
+        documentHash = *documentHash_, lifetime = cancelled_] {
+        const auto packed = store->pack(storage::filePath(destination), documentHash, [lifetime] { return lifetime->load(); });
+        post(owner, [packed](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&packed)) self.changed(error->message);
+            else self.changed(juce::String::fromUTF8("휴대용 프로젝트 저장 완료 · ")
+                + storage::juceFile(std::get<std::filesystem::path>(packed)).getFullPathName());
         });
     });
 }

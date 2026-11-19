@@ -12,6 +12,7 @@
 #include "MeterMenu.h"
 #include "TakePanel.h"
 #include "RecoveryPanel.h"
+#include "MediaRepairPanel.h"
 #include "RenderPanel.h"
 #include "ClipDetail.h"
 #include "VersionReviewPanel.h"
@@ -188,6 +189,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
+    controller_.onMissingMedia = [this] { showMissingMedia(); };
     activity_.setActive(sidebarView_);
     browser_->setVisible(sidebarView_ == SidebarView::browser);
     sourceControl_.setVisible(sidebarView_ == SidebarView::sourceControl);
@@ -204,6 +206,7 @@ Workspace::~Workspace()
     stopTimer();
     releaseComputerKeys();
     controller_.onChange = {};
+    controller_.onMissingMedia = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
 }
@@ -870,6 +873,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             menu.addSubMenu(tr("최근 프로젝트"), recent, recent.getNumItems() > 0);
             menu.addSeparator();
             addButton(save_);
+            add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);
+            add(tr("누락 미디어 재연결"), [](Workspace& w) { w.showMissingMedia(); }, controller_.missingMedia().has_value());
             addButton(import_);
             addButton(render_, activeTab_ == &render_);
             addButton(recovery_, activeTab_ == &recovery_);
@@ -1083,6 +1088,24 @@ void Workspace::chooseOpenProject()
         [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
             if (safe && chooser.getResult().existsAsFile()) safe->openProject(chooser.getResult().getParentDirectory());
         });
+}
+
+void Workspace::choosePackDestination()
+{
+    chooser_ = std::make_unique<juce::FileChooser>(tr("휴대용 프로젝트를 저장할 상위 폴더"), controller_.folder().getParentDirectory());
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+            if (!safe || !chooser.getResult().isDirectory()) return;
+
+            const auto name = safe->controller_.folder().getFileName() + " Pack";
+            safe->controller_.packProject(chooser.getResult().getNonexistentChildFile(name, {}, false));
+        });
+}
+
+void Workspace::showMissingMedia()
+{
+    if (controller_.missingMedia())
+        showTool(createMediaRepairPanel(controller_), nullptr, tr("누락 미디어 재연결"));
 }
 
 bool Workspace::playComputerKey(const juce::KeyPress& key)

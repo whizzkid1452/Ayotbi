@@ -94,6 +94,43 @@ std::string canonicalProject(const project::Project& model)
 }
 std::string textHash(const std::string& text) { return juce::SHA256(text.data(), text.size()).toHexString().toStdString(); }
 
+namespace {
+
+std::string_view formatExtension(project::RenderFormat format)
+{
+    switch (format) {
+    case project::RenderFormat::wav: return "wav";
+    case project::RenderFormat::aiff: return "aiff";
+    case project::RenderFormat::flac: return "flac";
+    }
+    throw std::invalid_argument("Unsupported audio format");
+}
+
+}
+
+std::string outputFileName(const project::RenderSettings& settings, std::size_t output)
+{
+    auto name = output == 0 ? "mix" : "stem-" + settings.stems.at(output - 1);
+    name += '.';
+    name += formatExtension(settings.format);
+    return name;
+}
+
+juce::File VerifiedRender::mixFile() const
+{
+    return folder.getChildFile(outputFileName(plan.settings, 0));
+}
+
+std::unique_ptr<juce::AudioFormat> outputFormat(project::RenderFormat format)
+{
+    switch (format) {
+    case project::RenderFormat::wav: return std::make_unique<juce::WavAudioFormat>();
+    case project::RenderFormat::aiff: return std::make_unique<juce::AiffAudioFormat>();
+    case project::RenderFormat::flac: return std::make_unique<juce::FlacAudioFormat>();
+    }
+    throw std::invalid_argument("Unsupported audio format");
+}
+
 nlohmann::json settingsJson(const project::RenderSettings& value)
 {
     Json result { { "beginSeconds", value.beginSeconds }, { "endSeconds", value.endSeconds }, { "sampleRateHz", value.sampleRateHz },
@@ -102,6 +139,7 @@ nlohmann::json settingsJson(const project::RenderSettings& value)
     if (value.tailSeconds > 0) result["tailSeconds"] = value.tailSeconds;
     if (value.normalisePeak) result["normalisePeak"] = true;
     if (value.dither) result["dither"] = true;
+    if (value.format != project::RenderFormat::wav) result["format"] = formatExtension(value.format);
     return result;
 }
 project::RenderSettings readSettings(const Json& json)
@@ -114,31 +152,37 @@ project::RenderSettings readSettings(const Json& json)
     value.tailSeconds = json.value("tailSeconds", 0.0);
     value.normalisePeak = json.value("normalisePeak", false);
     value.dither = json.value("dither", false);
+    const auto format = json.value("format", std::string("wav"));
+    if (format == "aiff") value.format = project::RenderFormat::aiff;
+    else if (format == "flac") value.format = project::RenderFormat::flac;
+    else require(format == "wav", "내보내기 포맷이 유효하지 않습니다.");
+
     return value;
 }
 
-Json inspectWav(const juce::File& file, const project::RenderPlan& plan, const std::function<bool()>& cancelled)
+Json inspectAudio(const juce::File& file, const project::RenderPlan& plan, const std::function<bool()>& cancelled)
 {
     storage::detail::requireRegularFile(path(file));
-    require(file.getSize() > 44 && file.getSize() < 0xffffffffLL, "WAV 크기가 유효하지 않습니다.");
-    juce::WavAudioFormat format;
-    auto input = file.createInputStream(); require(input != nullptr, "WAV를 열지 못했습니다.");
-    std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(input.release(), true));
+    require(file.getSize() > 0 && file.getSize() < 0xffffffffLL, "렌더 파일 크기가 유효하지 않습니다.");
     const auto& settings = plan.settings;
+    auto format = outputFormat(settings.format);
+    auto input = file.createInputStream();
+    require(input != nullptr, "렌더 오디오를 열지 못했습니다.");
+    std::unique_ptr<juce::AudioFormatReader> reader(format->createReaderFor(input.release(), true));
     require(reader && reader->sampleRate == settings.sampleRateHz && reader->numChannels == static_cast<unsigned>(settings.channels)
         && reader->bitsPerSample == static_cast<unsigned>(settings.bitDepth) && reader->lengthInSamples == plan.frames
-        && reader->usesFloatingPointData == (settings.bitDepth == 32), "WAV의 길이·채널·포맷이 요청과 다릅니다.");
+        && reader->usesFloatingPointData == (settings.bitDepth == 32), "렌더 오디오의 길이·채널·포맷이 요청과 다릅니다.");
     juce::AudioBuffer<float> block(settings.channels, 8192); double peak = 0;
     for (std::int64_t start = 0; start < plan.frames; start += block.getNumSamples()) {
         require(!cancelled || !cancelled(), "렌더 검증을 취소했습니다.");
         const int count = static_cast<int>(std::min<std::int64_t>(block.getNumSamples(), plan.frames - start));
-        require(reader->read(&block, 0, count, start, true, true), "WAV를 끝까지 읽지 못했습니다.");
+        require(reader->read(&block, 0, count, start, true, true), "렌더 오디오를 끝까지 읽지 못했습니다.");
         for (int channel = 0; channel < settings.channels; ++channel) for (int sample = 0; sample < count; ++sample) {
             const double value = block.getSample(channel, sample);
-            require(std::isfinite(value), "WAV에 유효하지 않은 샘플이 있습니다."); peak = std::max(peak, std::abs(value));
+            require(std::isfinite(value), "렌더 오디오에 유효하지 않은 샘플이 있습니다."); peak = std::max(peak, std::abs(value));
         }
     }
-    auto stream = file.createInputStream(); require(stream != nullptr, "WAV 해시를 읽지 못했습니다.");
+    auto stream = file.createInputStream(); require(stream != nullptr, "렌더 파일 해시를 읽지 못했습니다.");
     return { { "file", file.getFileName().toStdString() }, { "sha256", juce::SHA256(*stream).toHexString().toStdString() },
         { "frames", plan.frames }, { "bytes", file.getSize() }, { "peak", peak } };
 }
@@ -148,7 +192,7 @@ VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool(
     storage::detail::rejectSymlink(path(folder));
     const auto manifest = readJson(folder.getChildFile("render.json"));
     const auto& version = manifest.at("version");
-    require(version.is_number_integer() && (version == 1 || version == currentRenderPackageVersion)
+    require(version.is_number_integer() && (version == 1 || version == wavRenderPackageVersion || version == multiFormatRenderPackageVersion)
         && manifest.at("complete") == true, "완성된 렌더 패키지가 아닙니다.");
 
     const auto sourceBytes = storage::detail::readText(path(folder.getChildFile("source.json")));
@@ -160,7 +204,7 @@ VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool(
     result.sourceHash = textHash(sourceBytes);
     require(manifest.at("sourceHash") == result.sourceHash && sourceBytes == canonicalProject(result.source),
         "렌더와 원본 프로젝트의 해시가 다릅니다.");
-    if (version == currentRenderPackageVersion) {
+    if (version != 1) {
         const auto& documentHash = manifest.at("sourceDocumentHash");
         require(hexDigest(documentHash, 64), "렌더에 사용한 저장 파일의 해시가 유효하지 않습니다.");
         result.sourceDocumentHash = documentHash.get<std::string>();
@@ -170,28 +214,74 @@ VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool(
     const auto planned = project::planRender(result.source, readSettings(manifest.at("settings")));
     require(std::holds_alternative<project::RenderPlan>(planned), "렌더 설정이 유효하지 않습니다.");
     result.plan = std::get<project::RenderPlan>(planned);
+    require(result.plan.settings.format == project::RenderFormat::wav || version == multiFormatRenderPackageVersion,
+        "이 렌더 패키지 버전은 WAV만 지원합니다.");
     require(manifest.at("settings") == settingsJson(result.plan.settings), "렌더 설정이 샘플 단위로 정규화되지 않았습니다.");
 
     const auto& outputs = manifest.at("outputs");
     require(outputs.is_array() && outputs.size() == 1 + result.plan.settings.stems.size(), "렌더 파일 목록이 다릅니다.");
     for (std::size_t index = 0; index < outputs.size(); ++index) {
-        const auto name = index == 0 ? "mix.wav" : "stem-" + result.plan.settings.stems[index - 1] + ".wav";
+        const auto name = outputFileName(result.plan.settings, index);
         require(outputs[index].at("file") == name, "렌더 파일 이름이 유효하지 않습니다.");
-        const auto actual = inspectWav(folder.getChildFile(name), result.plan, cancelled);
+        const auto actual = inspectAudio(folder.getChildFile(name), result.plan, cancelled);
         require(actual == outputs[index], "렌더 파일이 기록된 해시·크기·피크와 다릅니다.");
         if (index == 0) result.mixHash = actual.at("sha256").get<std::string>();
     }
     return result;
 }
 
-project::Project playbackModel(const VerifiedRender& verified)
+storage::StoreResult<std::string> importForListening(const VerifiedRender& verified, storage::ProjectStore& store,
+    const std::function<bool()>& cancelled)
+{
+    const auto source = verified.mixFile();
+    const auto& settings = verified.plan.settings;
+    try {
+        if (settings.format == project::RenderFormat::wav) {
+            auto imported = store.importContent(storage::ContentKind::audio, path(source), cancelled);
+            if (const auto* hash = std::get_if<std::string>(&imported); hash && *hash != verified.mixHash)
+                return storage::StoreError { "render_changed", "검증 후 렌더 파일이 변경되었습니다.", {} };
+
+            return imported;
+        }
+
+        auto input = source.createInputStream();
+        require(input && juce::SHA256(*input).toHexString().toStdString() == verified.mixHash && input->setPosition(0),
+            "검증 후 렌더 파일이 변경되었습니다.");
+        auto format = outputFormat(settings.format);
+        std::unique_ptr<juce::AudioFormatReader> reader(format->createReaderFor(input.release(), true));
+        require(reader && reader->lengthInSamples == verified.plan.frames && reader->sampleRate == settings.sampleRateHz
+            && reader->numChannels == static_cast<unsigned>(settings.channels) && reader->bitsPerSample == static_cast<unsigned>(settings.bitDepth),
+            "청취용 렌더 파일의 오디오 정보가 달라졌습니다.");
+
+        juce::TemporaryFile decoded(".wav");
+        auto stream = decoded.getFile().createOutputStream();
+        require(stream != nullptr, "청취용 WAV 파일을 만들지 못했습니다.");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.release(), reader->sampleRate,
+            reader->numChannels, settings.bitDepth, {}, 0));
+        require(writer != nullptr, "청취용 WAV 인코더를 만들지 못했습니다.");
+        for (std::int64_t frame = 0; frame < reader->lengthInSamples;) {
+            require(!cancelled || !cancelled(), "청취용 변환을 취소했습니다.");
+            const auto count = std::min<std::int64_t>(16384, reader->lengthInSamples - frame);
+            require(writer->writeFromAudioReader(*reader, frame, count), "청취용 PCM을 끝까지 기록하지 못했습니다.");
+            frame += count;
+        }
+        writer.reset();
+
+        return store.importContent(storage::ContentKind::audio, path(decoded.getFile()), cancelled);
+    } catch (const std::exception& error) {
+        return storage::StoreError { "render_listening", error.what(), {} };
+    }
+}
+
+project::Project playbackModel(const VerifiedRender& verified, const std::string& assetHash)
 {
     project::Project playback; playback.id = verified.source.id; playback.name = verified.source.name;
     playback.sampleRateHz = verified.plan.settings.sampleRateHz;
     playback.tracks.emplace("render-mix", project::Track { "렌더 청취" }); playback.trackOrder = { "render-mix" };
     playback.routes.emplace("render-output", project::Route { "render-mix" });
-    playback.assets.emplace(verified.mixHash, project::AudioAsset { playback.sampleRateHz, verified.plan.settings.channels, { verified.plan.frames } });
-    playback.audioClips.emplace("render-clip", project::AudioClip { "render-mix", verified.mixHash, {}, {}, { verified.plan.frames } });
+    playback.assets.emplace(assetHash, project::AudioAsset { playback.sampleRateHz, verified.plan.settings.channels, { verified.plan.frames } });
+    playback.audioClips.emplace("render-clip", project::AudioClip { "render-mix", assetHash, {}, {}, { verified.plan.frames } });
     return playback;
 }
 

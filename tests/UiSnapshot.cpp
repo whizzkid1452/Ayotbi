@@ -329,13 +329,23 @@ private:
                         const auto target = w.timeline().selectedTrack();
                         return w.controller().snapshot().project->tracks.at(target).frozen.has_value();
                     } },
-                    { "output-finishing", [](Workspace& w) {
+                    { "lossless-render-output", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         const auto projectMenu = w.getMenuForIndex(0, {});
                         for (juce::PopupMenu::MenuItemIterator item(projectMenu); item.next();) {
                             const auto& entry = item.getItem();
-                            if (entry.text == tr("WAV 내보내기·청취") && entry.action) entry.action();
+                            if (entry.text == tr("오디오 내보내기·청취") && entry.action) entry.action();
                         }
+                        const auto selectFlac = [&](const auto& self, juce::Component& component) -> void {
+                            if (auto* choice = dynamic_cast<juce::ComboBox*>(&component);
+                                choice && choice->getTitle() == tr("오디오 파일 포맷")) {
+                                choice->setSelectedId(3, juce::sendNotificationSync);
+                                return;
+                            }
+
+                            for (auto* child : component.getChildren()) self(self, *child);
+                        };
+                        selectFlac(selectFlac, w);
                     } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 

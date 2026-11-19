@@ -55,6 +55,16 @@ void run()
         value = settings; value.sampleRateHz = rate; value.bitDepth = depth; value.channels = channels;
         require(std::holds_alternative<RenderPlan>(planRender(model, value)), "Supported WAV format rejected");
     }
+    for (const auto format : { RenderFormat::aiff, RenderFormat::flac }) {
+        value = settings;
+        value.format = format;
+        for (const int depth : { 16, 24 }) {
+            value.bitDepth = depth;
+            require(std::holds_alternative<RenderPlan>(planRender(model, value)), "Supported lossless format rejected");
+        }
+        value.bitDepth = 32;
+        bad(value);
+    }
     Editor timeEditor(original, "time-map");
     const auto applyTime = [&](auto planned) {
         const auto source = timeEditor.snapshot();

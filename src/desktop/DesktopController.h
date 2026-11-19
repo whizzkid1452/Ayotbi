@@ -25,6 +25,7 @@
 namespace ayotbi::desktop {
 
 enum class KeyboardSource : unsigned { screen = 1, pad = 2, computer = 4 };
+struct SampleMetadata;
 
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
@@ -169,8 +170,9 @@ public:
     void createProject();
     void createDemo();
     void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {});
+    void previewMatchedSample(const juce::File&, const SampleMetadata&);
     void stopPreview();
-    [[nodiscard]] bool previewing() const { return previewTransport_.isPlaying(); }
+    [[nodiscard]] bool previewing() const { return previewRequest_.has_value() || previewTransport_.isPlaying(); }
     void previewRender(const juce::File&);
     void playPause();
     void stop();
@@ -319,6 +321,7 @@ private:
     void finishInput(engine::AudioRecordingResult);
     juce::String closeInputDevice();
     bool ensureAudioOutput();
+    void startPreview(std::unique_ptr<juce::AudioFormatReader>, juce::String status, std::shared_ptr<juce::TemporaryFile> = {});
     void registerPlugins(const std::vector<juce::PluginDescription>&);
     void scanPluginForRole(const juce::File&, const project::Id&, bool instrument);
     void finishMidiInput(engine::MidiRecordingResult);
@@ -349,8 +352,10 @@ private:
     juce::TimeSliceThread previewThread_ { "Audio preview" };
     juce::AudioTransportSource previewTransport_;
     juce::AudioSourcePlayer previewPlayer_;
+    std::shared_ptr<juce::TemporaryFile> previewFile_;
     std::unique_ptr<juce::AudioFormatReaderSource> previewReader_;
     std::optional<project::Id> previewRequest_;
+    std::shared_ptr<std::atomic_bool> previewCancel_;
     std::unique_ptr<engine::AudioRecording> recorder_;
     std::unique_ptr<engine::MidiRecording> midiRecorder_;
     engine::PluginRegistry plugins_;

@@ -5,6 +5,7 @@
 #include "desktop/PianoRoll.h"
 #include "desktop/AutomationCurveView.h"
 #include "desktop/SampleMetadata.h"
+#include "desktop/SamplePreview.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -347,7 +348,7 @@ private:
 
         const SampleLibrary library {
             { kick.getFullPathName(), { tagged, 126.5, minor } },
-            { pad.getFullPathName(), { { "ambient" }, 98.0, sampleKeyAt(1) } }
+            { pad.getFullPathName(), { { "ambient" }, 98.0, sampleKeyAt(2) } }
         };
         {
             juce::PropertiesFile preferences(file, options);
@@ -362,6 +363,17 @@ private:
             && !filter.matches({}), "Sample filters did not combine tag, tempo and key conditions");
         const SampleFilter boundary { {}, 126.5, 126.5, {} };
         require(boundary.matches(loaded.at(kick.getFullPathName())), "Inclusive BPM boundaries excluded a matching sample");
+        project::Project song;
+        song.musicalKey = project::MusicalKey { 0, project::Scale::major };
+        song.tempoMap.push_back({ "slow", { 1920 }, 96 });
+        const auto atStart = samplePreviewTransform(loaded.at(kick.getFullPathName()), song, 0.25);
+        const auto atSlow = samplePreviewTransform(loaded.at(kick.getFullPathName()), song, 1.25);
+        require(atStart.sourceBpm == 126.5 && atStart.projectBpm == 120 && atStart.transpose == 0
+            && atSlow.projectBpm == 96, "Matched preview missed the active tempo or relative minor");
+        const auto transposed = samplePreviewTransform(loaded.at(pad.getFullPathName()), song, 1.25);
+        require(transposed.transpose == -1 && transposed.sourceBpm == 98.0, "Matched preview missed the nearest semitone");
+        require(!samplePreviewTransform({}, song, 1.25).active()
+            && !samplePreviewTransform({ {}, 120, song.musicalKey }, song, 0).active(), "Unchanged samples need no matched render");
         require(writeSampleLibrary(reopened, {}) && readSampleLibrary(reopened).empty(), "Clearing metadata retained stale entries");
     }
 

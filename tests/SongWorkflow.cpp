@@ -103,7 +103,7 @@ public:
     }
 
 private:
-    enum class Phase { audio, midi, instrument, saveAndRender, finalReopen };
+    enum class Phase { audio, midi, instrument, saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered };
 
     void arrangeAudio()
     {
@@ -225,6 +225,50 @@ private:
         require(error < 0.00001, "Full mix does not match the sum of the audible stems");
     }
 
+    void saveProductionSong()
+    {
+        auto source = controller_->snapshot();
+        const auto audio = std::ranges::find_if(source.project->audioClips, [](const auto& entry) {
+            return entry.second.position == project::Ticks {};
+        });
+        require(audio != source.project->audioClips.end(), "Sample clip is missing");
+        const auto audioId = audio->first;
+        require(controller_->editClip(project::AdjustAudioSample { audioId, 90.0, 0 }, source), "Cannot match the sample tempo");
+        source = controller_->snapshot();
+        require(std::abs(project::audioClipSecondsAtSample(*source.project, source.project->audioClips.at(audioId), 48000) - 0.75) < 0.0001,
+            "The sample did not follow song tempo");
+
+        const auto midiId = source.project->midiClips.begin()->first;
+        require(controller_->editMidi(project::AddMidiNote { midiId, "edited-note", { { 720 }, { 120 }, 72, 96 } }, source),
+            "Cannot add a note in the project");
+        const auto edited = controller_->snapshot();
+        require(controller_->applyClipCommands(project::planClipRepetition(*edited.project, midiId, 2), edited),
+            "Cannot repeat the edited MIDI clip");
+
+        const auto repeated = controller_->snapshot();
+        const auto copied = std::get<project::ClipClipboard>(project::copyClips(repeated, { midiId }));
+        auto pasted = std::get<project::PastedClips>(project::planPasteClips(*repeated.project, copied, copied.end,
+            [] { return juce::Uuid().toString().toStdString(); }));
+        const auto pastedId = *pasted.ids.begin();
+        require(controller_->applyClipCommands(std::move(pasted.edit), repeated), "Cannot add the repeated arrangement section");
+
+        const auto beforeConsolidation = controller_->snapshot();
+        controller_->consolidateClips({ midiId, pastedId });
+        const auto consolidated = controller_->snapshot();
+        require(consolidated.project->midiClips.size() == 1, "Cannot consolidate the repeated MIDI clips");
+        const auto& clip = consolidated.project->midiClips.begin()->second;
+        const auto& notes = consolidated.project->patterns.at(clip.patternId).notes;
+        require(!clip.loop && std::ranges::count_if(notes, [](const auto& entry) { return entry.second.pitch == 72; }) == 4,
+            "MIDI consolidation lost the edited notes from one or more cycles");
+        require(controller_->execute(project::Undo {}) && *controller_->snapshot().project == *beforeConsolidation.project
+            && controller_->execute(project::Redo {}) && *controller_->snapshot().project == *consolidated.project,
+            "MIDI consolidation did not round-trip through Undo/Redo");
+
+        settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
+        controller_->save();
+        phase_ = Phase::productionSaved;
+    }
+
     void timerCallback() override
     {
         try {
@@ -283,9 +327,33 @@ private:
             case Phase::finalReopen:
                 require(*controller_->snapshot().project == saved_.project && !controller_->dirty() && !controller_->canUndo(),
                     "Reopen lost the arrangement or retained stale Undo");
-                stopTimer();
-                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4, 6/8, 5/4, 7/8 and mid-song tempo/meter changes, reopen");
+                saveProductionSong();
                 break;
+            case Phase::productionSaved:
+                saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                require(!controller_->dirty() && *controller_->snapshot().project == saved_.project, "Production song did not save");
+                controller_->open(song_);
+                phase_ = Phase::productionReopened;
+                break;
+            case Phase::productionReopened:
+                require(!controller_->dirty() && *controller_->snapshot().project == saved_.project,
+                    "Reopening lost sample timing or consolidated MIDI");
+                controller_->exportWav(settings_, output_);
+                phase_ = Phase::productionRendered;
+                break;
+            case Phase::productionRendered: {
+                const auto folder = controller_->lastRenderFolder();
+                require(folder.isDirectory() && folder != lastVerifiedFolder_,
+                    "Reopened production song did not export: " + controller_->renderStatus().toStdString());
+                const auto verified = render::verifyPackage(folder);
+                require(verified.sourceDocumentHash == saved_.documentHash && verified.source == saved_.project,
+                    "WAV does not match the reopened song");
+                const auto wav = readWav(folder.getChildFile("mix.wav"), static_cast<int>(verified.plan.frames));
+                require(wav.getRMSLevel(0, 5000, 10000) > 0.02f, "The reopened production WAV is silent");
+                stopTimer();
+                completion_(true, "Blank song to verified WAV passed: tempo-matched sample, edited and repeated MIDI, consolidation, Undo/Redo, save, reopen and export with VST3");
+                break;
+            }
             }
         } catch (const std::exception& error) {
             stopTimer();

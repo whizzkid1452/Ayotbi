@@ -1,9 +1,13 @@
 #include "RenderWorkflow.h"
 #include "desktop/DesktopController.h"
+#include "desktop/SamplePreview.h"
 #include "engine/ProjectEngineBehaviour.h"
 #include "render/RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
 #include "storage/FileIO.h"
+
+#include <juce_cryptography/juce_cryptography.h>
+
 #include <cmath>
 #include <numbers>
 
@@ -106,6 +110,26 @@ private:
         }
         require(writer->writeFromAudioSampleBuffer(input, 0, input.getNumSamples()), "Cannot finish sample timing source");
         writer.reset();
+
+        const auto sourceBytes = juce::SHA256(file);
+        auto preview = stored(prepareSamplePreview(file, { 120.0, 90.0, 12 }, [] { return false; }));
+        const auto previewFile = preview->getFile();
+        auto previewInput = previewFile.createInputStream();
+        require(previewInput != nullptr, "Cannot open matched preview");
+        std::unique_ptr<juce::AudioFormatReader> previewReader(wav.createReaderFor(previewInput.release(), true));
+        require(previewReader && previewReader->numChannels == 1 && previewReader->sampleRate == 48000
+            && previewReader->lengthInSamples == 192000, "Matched preview missed source format or target duration");
+        juce::AudioBuffer<float> sampleAudio(1, 12000);
+        require(previewReader->read(&sampleAudio, 0, 12000, 48000, true, false), "Cannot decode the matched preview");
+        int previewCrossings = 0;
+        for (int frame = 1; frame < sampleAudio.getNumSamples(); ++frame)
+            if (sampleAudio.getSample(0, frame - 1) <= 0 && sampleAudio.getSample(0, frame) > 0) ++previewCrossings;
+        require(previewCrossings >= 103 && previewCrossings <= 117, "Matched preview did not transpose by one octave");
+        previewReader.reset();
+        preview.reset();
+        require(!previewFile.exists() && juce::SHA256(file) == sourceBytes, "Matched preview changed the source or leaked its WAV");
+        const auto cancelled = prepareSamplePreview(file, { 120.0, 90.0, 12 }, [] { return true; });
+        require(std::holds_alternative<storage::StoreError>(cancelled), "Cancelled preview produced audio");
 
         auto folder = root_.getChildFile("sample-timing-song");
         storage::ProjectStore store(folder.getFullPathName().toStdString());

@@ -97,7 +97,7 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
     place_ = juce::jlimit(0, fixedPlaces + folders_.size() - 1, settings_.getIntValue("soundPlace", folders_.isEmpty() ? 0 : fixedPlaces));
 
     for (auto* component : std::initializer_list<juce::Component*> { &title_, &placesTitle_, &places_, &addFolder_, &import_,
-             &soundSearch_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &soundEmpty_ })
+             &soundSearch_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &matchPreview_, &soundEmpty_ })
         addAndMakeVisible(component);
 
     for (auto* label : { &title_, &placesTitle_ }) {
@@ -123,6 +123,13 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
     autoPreview_.onClick = [this] {
         settings_.setValue("soundAutoPreview", autoPreview_.getToggleState());
         if (!autoPreview_.getToggleState()) controller_.stopPreview();
+    };
+    matchPreview_.setToggleState(settings_.getBoolValue("soundMatchPreview", false), juce::dontSendNotification);
+    matchPreview_.setTooltip(tr("기록한 BPM과 조성을 사용해 현재 재생 위치의 템포와 곡 조성에 맞춰 듣습니다."));
+    matchPreview_.onClick = [this] {
+        settings_.setValue("soundMatchPreview", matchPreview_.getToggleState());
+        controller_.stopPreview();
+        if (autoPreview_.getToggleState()) selectedRowsChanged(soundList_.getSelectedRow());
     };
     favourite_.onClick = [this] {
         const auto row = soundList_.getSelectedRow();
@@ -201,6 +208,8 @@ void BrowserPanel::resized()
     audition_.setBounds(actions.removeFromLeft(actions.getWidth() / 2 - 3));
     actions.removeFromLeft(6);
     favourite_.setBounds(actions);
+    area.removeFromBottom(4);
+    matchPreview_.setBounds(area.removeFromBottom(controlHeight));
     area.removeFromBottom(6);
     soundList_.setBounds(area);
     soundEmpty_.setBounds(area.reduced(6, 22));
@@ -452,8 +461,7 @@ void BrowserPanel::paintListBoxItem(int row, juce::Graphics& g, int width, int h
 void BrowserPanel::selectedRowsChanged(int row)
 {
     if (!autoPreview_.getToggleState() || row < 0 || row >= getNumRows()) return;
-    controller_.stopPreview();
-    controller_.previewAudio(soundResults_[static_cast<std::size_t>(row)]);
+    startSamplePreview(soundResults_[static_cast<std::size_t>(row)]);
 }
 
 juce::var BrowserPanel::getDragSourceDescription(const juce::SparseSet<int>& rows)
@@ -501,7 +509,13 @@ void BrowserPanel::previewSound()
     const auto row = soundList_.getSelectedRow();
     if (row < 0 || row >= getNumRows()) return;
 
-    controller_.previewAudio(soundResults_[static_cast<std::size_t>(row)]);
+    startSamplePreview(soundResults_[static_cast<std::size_t>(row)]);
+}
+
+void BrowserPanel::startSamplePreview(const juce::File& file)
+{
+    if (matchPreview_.getToggleState()) controller_.previewMatchedSample(file, metadata(file));
+    else controller_.previewAudio(file);
 }
 
 }

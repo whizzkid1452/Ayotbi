@@ -18,6 +18,8 @@ storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController
 }
 void DesktopController::timerCallback()
 {
+    if (previewReader_ && previewTransport_.hasStreamFinished()) stopPreview();
+
     if (editingLocked() || busy_ || checkpointPending_ || recoveryWriting_ || recoveryFailed_ || playbackRequest_ || snapshot().project->tracks.empty()) return;
     if (!dirty() && !inputActive() && !automationRecording()) return;
     const auto current = identity(snapshot());

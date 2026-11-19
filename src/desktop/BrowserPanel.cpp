@@ -370,7 +370,7 @@ void BrowserPanel::insertSound(int row)
 
     const auto file = soundResults_[static_cast<std::size_t>(row)];
     noteImported(file);
-    controller_.importFile(file, DesktopController::ImportPlacement { target, project::snapTimelineTicks(*source.project, *position, controller_.gridDivision()) });
+    controller_.importFile(file, DesktopController::ImportPlacement { target, controller_.snapArrangementPosition(*source.project, *position) });
 }
 
 void BrowserPanel::previewSound()

@@ -326,7 +326,7 @@ void Workspace::refreshProjectPreferences()
                 const int value = static_cast<int>(saved.getProperty(name, static_cast<int>(fallback)));
                 return value >= 1 && value <= static_cast<int>(last) ? static_cast<decltype(fallback)>(value) : fallback;
             };
-            transport.grid = readChoice("grid", transport.grid, project::GridDivision::thirtySecond);
+            transport.grid = readChoice("grid", transport.grid, project::GridDivision::adaptive);
             transport.metronome = readChoice("metronome", transport.metronome, MetronomeMode::recordingOnly);
             transport.countIn = readChoice("countIn", transport.countIn, engine::RecordingCountIn::twoBars);
             const auto begin = static_cast<juce::int64>(saved.getProperty("loopBegin", -1));

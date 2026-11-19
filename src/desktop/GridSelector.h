@@ -30,11 +30,16 @@ private:
     DesktopController& controller_;
     static constexpr std::pair<project::GridDivision, const char*> choices_[] {
         { project::GridDivision::off, "스냅 끄기" },
+        { project::GridDivision::adaptive, "스냅 자동" },
         { project::GridDivision::bar, "스냅 마디" },
         { project::GridDivision::quarter, "스냅 1/4" },
         { project::GridDivision::eighth, "스냅 1/8" },
         { project::GridDivision::sixteenth, "스냅 1/16" },
         { project::GridDivision::thirtySecond, "스냅 1/32" },
+        { project::GridDivision::quarterTriplet, "스냅 1/4T" },
+        { project::GridDivision::eighthTriplet, "스냅 1/8T" },
+        { project::GridDivision::sixteenthTriplet, "스냅 1/16T" },
+        { project::GridDivision::thirtySecondTriplet, "스냅 1/32T" },
     };
 };
 

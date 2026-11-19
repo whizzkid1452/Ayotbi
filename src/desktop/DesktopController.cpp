@@ -260,9 +260,14 @@ model::GridDivision DesktopController::gridDivision() const
     return model::gridStep(*snapshot().project, gridDivision_) ? gridDivision_ : model::GridDivision::quarter;
 }
 
-model::Ticks DesktopController::snapStep() const
+void DesktopController::setTimelineZoom(double pixelsPerSecond)
 {
-    return model::gridStep(*snapshot().project, gridDivision()).value_or(model::Ticks {});
+    timelineZoom_ = juce::jlimit(24.0, 240.0, pixelsPerSecond);
+}
+
+model::Ticks DesktopController::snapArrangementPosition(const model::Project& project, model::Ticks position) const
+{
+    return model::snapTimelineTicks(project, position, gridDivision(), timelineZoom_);
 }
 
 void DesktopController::setGridDivision(model::GridDivision division)

@@ -11,6 +11,7 @@ public:
     [[nodiscard]] const std::set<project::Id>& selectedNotes() const { return selected_; }
     void selectNotes(std::set<project::Id>);
     [[nodiscard]] juce::Rectangle<float> noteBounds(const project::Id&) const;
+    [[nodiscard]] project::Ticks snapStep(const project::Project&) const;
     void quantizeSelected();
     void deleteSelected();
     void selectAll();

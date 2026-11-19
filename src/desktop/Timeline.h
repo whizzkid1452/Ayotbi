@@ -36,7 +36,7 @@ public:
     std::function<void()> onSelection;
     std::function<void(project::Id)> onMidiEdit;
     std::function<void(const project::Id&, bool monitor)> onTrackInput;
-    [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
+    [[nodiscard]] double zoom() const { return controller_.timelineZoom(); }
     [[nodiscard]] int trackTop(std::size_t index) const { return rowTop(index); }
     [[nodiscard]] int trackHeightAt(std::size_t index) const { return rowHeight(index); }
     [[nodiscard]] const std::map<project::Id, int>& trackHeights() const { return trackHeights_; }
@@ -148,7 +148,6 @@ private:
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
-    double pixelsPerSecond_ = 90;
     static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 60;
     static constexpr int timeLabelTop = 18;

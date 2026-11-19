@@ -271,14 +271,16 @@ void to_json(Json& j, const Plugin& v)
           { "stateHash", v.stateHash ? Json(*v.stateHash) : Json(nullptr) }, { "parameters", v.parameters } };
     if (v.bypassed) j["bypassed"] = true;
     if (!v.parameterOverrides.empty()) j["parameterOverrides"] = v.parameterOverrides;
+    if (v.sidechainSource) j["sidechainSource"] = *v.sidechainSource;
 }
 
 void from_json(const Json& j, Plugin& v)
 {
-    fields(j, { "format", "identifier", "stateHash", "parameters" }, { "bypassed", "parameterOverrides" });
+    fields(j, { "format", "identifier", "stateHash", "parameters" }, { "bypassed", "parameterOverrides", "sidechainSource" });
     v.bypassed = j.contains("bypassed") && j.at("bypassed").get<bool>();
     v.format = enumValue<PluginFormat>(j, "format", { { "vst3", PluginFormat::vst3 }, { "au", PluginFormat::audioUnit } });
     v.identifier = text(j, "identifier"); v.stateHash = optionalText(j, "stateHash");
+    if (j.contains("sidechainSource")) v.sidechainSource = text(j, "sidechainSource");
     const auto readParameters = [](const Json& object, auto& parameters) {
         if (!object.is_object()) throw std::invalid_argument("Expected parameter object");
 

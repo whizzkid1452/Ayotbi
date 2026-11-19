@@ -100,7 +100,10 @@ public:
             result.trackIds = { clip.trackId }; result.patternId = clip.patternId; result.position = clip.position; break;
         }
         case Kind::plugin:
-            result.pluginId = id; result.trackIds = tracks(pluginTracks_, id); break;
+            result.pluginId = id;
+            result.trackIds = tracks(pluginTracks_, id);
+            if (const auto& keyTrack = project_.plugins.at(id).sidechainSource) result.trackIds.push_back(*keyTrack);
+            break;
         case Kind::route: {
             const auto& route = project_.routes.at(id);
             result.trackIds = { route.sourceTrackId };

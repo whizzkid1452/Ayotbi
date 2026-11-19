@@ -129,6 +129,7 @@ struct Plugin {
     std::map<std::string, double> parameters;
     bool bypassed = false;
     std::map<std::string, double> parameterOverrides {};
+    std::optional<Id> sidechainSource {};
 
     [[nodiscard]] const std::map<std::string, double>& parameterSettings() const
     {
@@ -214,7 +215,8 @@ inline constexpr int audioSampleProjectSchema = 6;
 inline constexpr int clipLoopProjectSchema = 7;
 inline constexpr int trackFolderProjectSchema = 8;
 inline constexpr int cycleTakeProjectSchema = 9;
-inline constexpr int latestProjectSchema = cycleTakeProjectSchema;
+inline constexpr int sidechainProjectSchema = 10;
+inline constexpr int latestProjectSchema = sidechainProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 

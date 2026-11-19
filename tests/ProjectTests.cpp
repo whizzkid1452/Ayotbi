@@ -3,6 +3,7 @@
 #include "project/ProjectDiff.h"
 #include "project/TrackFolderEdit.h"
 #include "project/SongForm.h"
+#include "project/RoutingEdit.h"
 
 #include <algorithm>
 #include <iostream>
@@ -488,6 +489,63 @@ void testLinkedComp()
     }
 }
 
+void testSidechainRouting()
+{
+    const auto before = fixture();
+    Editor editor(before, "sidechain-fixture");
+    auto plugin = before.plugins.at("gain-plugin");
+    plugin.sidechainSource = "synth";
+    require(editor.execute({ "connect", "sidechain-fixture", 0,
+        Apply { { Put<Plugin> { "gain-plugin", plugin, PutMode::replace } } } }).accepted,
+        "Connecting a VST3 sidechain did not commit");
+    const auto connected = *editor.snapshot().project;
+    require(connected.schemaVersion == sidechainProjectSchema
+        && std::get<Project>(readProjectJson(serialise(connected))) == connected, "Sidechain did not survive a schema upgrade and round trip");
+
+    const auto diff = std::get<std::vector<MusicChange>>(diffMusicProjects(before, connected));
+    require(std::ranges::any_of(diff, [](const MusicChange& change) {
+        return change.object.kind == MusicObjectKind::plugin && change.property == "/sidechainSource";
+    }), "Music diff missed the sidechain key");
+    auto renamed = before;
+    renamed.tracks.at("synth").name = "Key";
+    const auto merged = mergeProjects(before, connected, renamed);
+    require(merged.project && merged.project->plugins.at("gain-plugin").sidechainSource == "synth"
+        && merged.project->tracks.at("synth").name == "Key", "Merge discarded the sidechain when the source was renamed");
+
+    require(editor.execute({ "undo-connect", "sidechain-fixture", 1, Undo {} }).accepted && *editor.snapshot().project == before,
+        "Undo did not restore the pre-sidechain project");
+    require(editor.execute({ "redo-connect", "sidechain-fixture", 2, Redo {} }).accepted && *editor.snapshot().project == connected,
+        "Redo did not restore the sidechain");
+
+    auto invalid = connected;
+    invalid.plugins.at("gain-plugin").sidechainSource = "vocal";
+    expectIssue(invalid, "routing_cycle");
+    invalid.plugins.at("gain-plugin").sidechainSource = "mix";
+    expectIssue(invalid, "routing_cycle");
+    invalid = connected;
+    invalid.plugins.at("au-plugin").sidechainSource = "synth";
+    expectIssue(invalid, "invalid_sidechain_plugin");
+
+    const auto removal = planRoutingEdit(connected, RemoveTrack { "synth" });
+    require(editor.execute({ "remove-key", "sidechain-fixture", 3, std::get<Apply>(removal) }).accepted
+        && !editor.snapshot().project->plugins.at("gain-plugin").sidechainSource, "Removing a key left a dangling sidechain");
+    require(editor.execute({ "undo-remove-key", "sidechain-fixture", 4, Undo {} }).accepted
+        && *editor.snapshot().project == connected, "Undo did not restore the deleted key and its connection");
+
+    auto isolated = connected;
+    isolated.tracks.at("mix").solo = false;
+    isolated.tracks.at("vocal").solo = true;
+    isolated.tracks.at("synth").muted = false;
+    isolated.tracks.emplace("key-input", Track { "Key input" });
+    isolated.trackOrder.push_back("key-input");
+    isolated.tracks.at("synth").kind = TrackKind::bus;
+    isolated.midiClips.clear();
+    isolated.routes.emplace("key-input-out", Route { "key-input", "synth" });
+    const auto audible = routingAudibility(isolated);
+    require(audible.routes.contains("key-input-out") && !audible.routes.contains("synth-output"),
+        "Isolated target lost the key signal or included the key in its audible mix");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -519,6 +577,7 @@ int main()
         testSongForm();
         testLinkedComp();
         testDeepRouting();
+        testSidechainRouting();
         std::cout << checks << " project checks passed\n";
         return 0;
     } catch (const std::exception& error) {

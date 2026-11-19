@@ -56,6 +56,12 @@ RoutingEditResult planRoutingEdit(const Project& project, const RoutingEdit& edi
                     ++group;
                 }
             }
+            for (auto& [id, plugin] : candidate.plugins) {
+                if (!plugins.contains(id) && plugin.sidechainSource == operation.trackId) {
+                    plugin.sidechainSource.reset();
+                    apply.commands.emplace_back(Put<Plugin> { id, plugin, PutMode::replace });
+                }
+            }
             for (const auto& id : plugins) { candidate.plugins.erase(id); apply.commands.push_back(Erase<Plugin> { id }); }
             for (auto it = candidate.automation.begin(); it != candidate.automation.end();)
                 if ((it->second.target == AutomationTarget::pluginParameter && plugins.contains(it->second.targetId))
@@ -115,6 +121,32 @@ RoutingAudibility routingAudibility(const Project& project)
         if (!track.enabled || track.muted) result.tracks.erase(id);
     for (auto it = result.routes.begin(); it != result.routes.end();)
         if (!result.tracks.contains(project.routes.at(*it).sourceTrackId)) it = result.routes.erase(it); else ++it;
+    // A key track can feed detection while its own output is outside the solo path.
+    // Only its incoming routes are required to reconstruct its sidechain signal.
+    std::map<Id, std::vector<Id>> keyInputs;
+    for (const auto& [id, route] : project.routes)
+        if (route.destinationTrackId) keyInputs[*route.destinationTrackId].push_back(id);
+    std::vector<Id> keyQueue(result.tracks.begin(), result.tracks.end());
+    std::set<Id> visited(result.tracks);
+    const auto addKeyTrack = [&](const Id& id) {
+        if (project.tracks.at(id).enabled && visited.insert(id).second) keyQueue.push_back(id);
+    };
+    for (std::size_t index = 0; index < keyQueue.size(); ++index) {
+        const auto& track = project.tracks.at(keyQueue[index]);
+        for (const auto& id : track.pluginChain) {
+            const auto& plugin = project.plugins.at(id);
+            if (!plugin.bypassed && plugin.sidechainSource) addKeyTrack(*plugin.sidechainSource);
+        }
+        if (result.tracks.contains(keyQueue[index])) continue;
+
+        for (const auto& id : keyInputs[keyQueue[index]]) {
+            const auto& source = project.routes.at(id).sourceTrackId;
+            if (!project.tracks.at(source).enabled || project.tracks.at(source).muted) continue;
+
+            result.routes.insert(id);
+            addKeyTrack(source);
+        }
+    }
     return result;
 }
 }

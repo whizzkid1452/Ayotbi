@@ -5,7 +5,43 @@ namespace ayotbi::engine {
 namespace te = tracktion::engine;
 namespace {
 void require(bool valid, const char* message) { if (!valid) throw std::runtime_error(message); }
+
+struct SidechainLayout {
+    int mainChannels;
+    int keyChannels;
+};
+
+std::optional<SidechainLayout> sidechainLayout(const te::ExternalPlugin& plugin)
+{
+    const auto* processor = plugin.getAudioPluginInstance();
+    if (!processor || processor->getBusCount(true) < 2) return {};
+
+    const auto main = processor->getChannelCountOfBus(true, 0);
+    const auto key = processor->getChannelCountOfBus(true, 1);
+    if (main < 1 || main > 2 || key < 1 || key > 2) return {};
+
+    return SidechainLayout { main, key };
 }
+}
+
+bool hasSidechainInput(const te::ExternalPlugin& plugin)
+{
+    return sidechainLayout(plugin).has_value();
+}
+
+void configureSidechain(te::ExternalPlugin& plugin, const te::AudioTrack& track)
+{
+    const auto layout = sidechainLayout(plugin);
+    require(layout.has_value(), "VST3 requires a mono or stereo main input and a mono or stereo first auxiliary input");
+
+    plugin.setSidechainSourceID(track.itemID);
+    // Tracktion reserves source channels 0 and 1 for the main signal, and 2 and 3 for the key.
+    plugin.makeConnection(0, 0, nullptr);
+    plugin.makeConnection(1, layout->mainChannels - 1, nullptr);
+    plugin.makeConnection(2, layout->mainChannels, nullptr);
+    plugin.makeConnection(3, layout->mainChannels + layout->keyChannels - 1, nullptr);
+}
+
 te::VolumeAndPanPlugin* mixerFader(te::AudioTrack& track)
 {
     for (auto* plugin : track.pluginList.getPluginsOfType<te::VolumeAndPanPlugin>())
@@ -65,7 +101,9 @@ void configureRouting(te::Edit& edit, const project::Project& project)
             auto plugin = edit.getPluginCache().createNewPlugin(te::VolumeAndPanPlugin::xmlTypeName, {});
             auto* volume = dynamic_cast<te::VolumeAndPanPlugin*>(plugin.get()); require(volume != nullptr, "Cannot create output gain");
             volume->setPanLaw(te::PanLawLinear); volume->smoothingRampTimeSeconds = 0.05;
-            volume->state.setProperty("ayotbiRouteId", juce::String(id), nullptr); track.pluginList.insertPlugin(plugin, -1, nullptr);
+            volume->state.setProperty("ayotbiRouteId", juce::String(id), nullptr);
+            volume->state.setProperty("ayotbiOutputVolume", true, nullptr);
+            track.pluginList.insertPlugin(plugin, -1, nullptr);
         } else {
             auto plugin = edit.getPluginCache().createNewPlugin(te::AuxSendPlugin::xmlTypeName, {});
             auto* send = dynamic_cast<te::AuxSendPlugin*>(plugin.get()); require(send != nullptr, "Cannot create send");

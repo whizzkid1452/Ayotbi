@@ -144,6 +144,8 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
     if (c.mode == PutMode::replace && !exists)
         return ValidationIssue { c.id, "missing_object", "Replace requires an existing object ID" };
     values.insert_or_assign(c.id, c.value);
+    if constexpr (std::is_same_v<T, Plugin>)
+        if (c.value.sidechainSource) p.schemaVersion = std::max(p.schemaVersion, sidechainProjectSchema);
     if constexpr (std::is_same_v<T, Pattern>)
         if (!c.value.controls.empty()) p.schemaVersion = std::max(p.schemaVersion, 2);
     if constexpr (std::is_same_v<T, TrackFolder>)
@@ -214,7 +216,7 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
 
 bool equivalentPluginAddress(const Plugin& a, const Plugin& b)
 {
-    return a.format == b.format && a.identifier == b.identifier && a.bypassed == b.bypassed;
+    return a.format == b.format && a.identifier == b.identifier && a.bypassed == b.bypassed && a.sidechainSource == b.sidechainSource;
 }
 
 }

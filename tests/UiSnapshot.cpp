@@ -348,6 +348,15 @@ private:
                         };
                         selectFlac(selectFlac, w);
                     } },
+                    { "workspace-layouts", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        w.openDetail(Workspace::DetailTab::mixer);
+                        const auto menu = w.getMenuForIndex(3, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("작업 화면 세트…") && entry.action) entry.action();
+                        }
+                    } },
                     { "project-templates", [](Workspace& w) {
                         const auto menu = w.getMenuForIndex(0, {});
                         for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {

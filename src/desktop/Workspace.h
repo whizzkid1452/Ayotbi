@@ -11,6 +11,8 @@
 
 namespace ayotbi::desktop {
 
+struct WorkspaceLayout;
+
 // The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
 // the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, public juce::MenuBarModel,
@@ -77,6 +79,11 @@ private:
     void showMissingMedia();
     void showShortcutSettings();
     void showProjectTemplates();
+    void showWorkspaceLayouts();
+    void saveWorkspaceLayout();
+    void chooseLayoutToDelete();
+    [[nodiscard]] WorkspaceLayout captureWorkspaceLayout() const;
+    void applyWorkspaceLayout(const WorkspaceLayout&);
     void createDefaultProject();
     void createFromTemplate(const juce::String& id);
     void saveProjectTemplate();

@@ -873,7 +873,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
     const auto source = controller_.snapshot();
     switch (index) {
         case 0: {
-            add(tr("새 프로젝트"), [](Workspace& w) { w.controller_.createProject(); }, available);
+            add(tr("새 프로젝트"), [](Workspace& w) { w.createDefaultProject(); }, available);
+            add(tr("빈 프로젝트 만들기"), [](Workspace& w) { w.controller_.createProject(); }, available);
+            add(tr("프로젝트 템플릿…"), [](Workspace& w) { w.showProjectTemplates(); }, available);
             add(tr("프로젝트 열기…"), [](Workspace& w) { w.chooseOpenProject(); }, available);
             juce::PopupMenu recent;
             for (const auto& path : recentProjects_) {

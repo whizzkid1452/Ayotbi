@@ -130,6 +130,25 @@ void testContentAndSave()
     expectError(store.pack(packed, saved.documentHash), "pack_destination");
     require(read(packed / "project.json") == originalBytes && read(source) == wav(), "Packing changed source or existing destination");
 
+    const auto templatePath = temp.path / "Template";
+    expectError(store.pack(templatePath, saved.documentHash, {}, ProjectIdentity { project.id, "Copy" }), "project_identity");
+    require(!fs::exists(templatePath), "Project copy published a duplicate identity");
+
+    success(store.packSnapshot(templatePath, full, ProjectIdentity { "template-id", "보컬 템플릿" }));
+    ProjectStore templateStore(templatePath);
+    const auto templateDocument = success(templateStore.load());
+    auto expectedTemplate = project;
+    expectedTemplate.id = "template-id";
+    expectedTemplate.name = "보컬 템플릿";
+    require(templateDocument.project == expectedTemplate && templateDocument.documentHash != saved.documentHash,
+        "Template lost the original content or retained its identity");
+
+    const auto copy = temp.path / "New project";
+    success(templateStore.pack(copy, templateDocument.documentHash, {}, ProjectIdentity { "new-project-id", "보컬 템플릿" }));
+    expectedTemplate.id = "new-project-id";
+    require(success(ProjectStore(copy).load()).project == expectedTemplate && read(document) == originalBytes,
+        "Template clone changed the original project or lost its copied tracks, audio or plugin state");
+
     auto future = originalBytes;
     future.replace(future.find("\"schemaVersion\": 1"), std::string("\"schemaVersion\": 1").size(), ("\"schemaVersion\": " + std::to_string(ayotbi::project::latestProjectSchema + 1)));
     write(document, future);

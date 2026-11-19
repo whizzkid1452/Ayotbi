@@ -35,6 +35,11 @@ struct MissingAudioReport {
     std::vector<MissingAudio> assets;
 };
 
+struct ProjectIdentity {
+    project::Id id;
+    std::string name;
+};
+
 struct ArchivedAudio {
     std::string hash;
     std::uintmax_t bytes = 0;
@@ -55,7 +60,10 @@ public:
     [[nodiscard]] StoreResult<std::monostate> relinkAudio(const std::string& hash, const std::filesystem::path& candidate,
         const std::string& expectedDocumentHash, const std::function<bool()>& cancelled = {});
     [[nodiscard]] StoreResult<std::filesystem::path> pack(const std::filesystem::path& destination,
-        const std::string& expectedDocumentHash, const std::function<bool()>& cancelled = {});
+        const std::string& expectedDocumentHash, const std::function<bool()>& cancelled = {},
+        const std::optional<ProjectIdentity>& identity = {});
+    [[nodiscard]] StoreResult<std::filesystem::path> packSnapshot(const std::filesystem::path& destination,
+        const project::ProjectSnapshot& snapshot, const ProjectIdentity& identity, const std::function<bool()>& cancelled = {});
     [[nodiscard]] StoreResult<std::vector<ArchivedAudio>> archivedAudio();
     [[nodiscard]] StoreResult<CacheCollection> quarantineUnusedAudio(std::set<std::string> protectedHashes,
         const std::function<StoreResult<std::set<std::string>>()>& trackedAudio);
@@ -69,6 +77,8 @@ public:
     [[nodiscard]] std::filesystem::path contentPath(ContentKind, const std::string& hash) const;
 private:
     void prepare() const;
+    [[nodiscard]] StoreResult<std::filesystem::path> packDocument(const std::filesystem::path& destination, project::Project project,
+        std::string document, const std::optional<ProjectIdentity>& identity, const std::function<bool()>& cancelled);
     [[nodiscard]] StoreResult<project::Project> validateDocument(const std::string&, bool verifyHashes = true) const;
     std::filesystem::path root_;
 };

@@ -348,6 +348,13 @@ private:
                         };
                         selectFlac(selectFlac, w);
                     } },
+                    { "project-templates", [](Workspace& w) {
+                        const auto menu = w.getMenuForIndex(0, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("프로젝트 템플릿…") && entry.action) entry.action();
+                        }
+                    } },
                     { "user-shortcuts", [](Workspace& w) {
                         const auto menu = w.getMenuForIndex(5, {});
                         for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {

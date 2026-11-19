@@ -76,6 +76,13 @@ private:
     void choosePackDestination();
     void showMissingMedia();
     void showShortcutSettings();
+    void showProjectTemplates();
+    void createDefaultProject();
+    void createFromTemplate(const juce::String& id);
+    void saveProjectTemplate();
+    void chooseTemplateDefault();
+    void chooseTemplateArchive(bool archive);
+    [[nodiscard]] juce::File templateFolder(const juce::String& id) const;
     void runShortcut(ShortcutAction);
     [[nodiscard]] juce::String shortcutLabel(ShortcutAction) const;
     void selectInputTrack(const project::Id&, bool monitor);

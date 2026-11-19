@@ -9,8 +9,8 @@ namespace {
 
 class AudioInputPanel final : public InputPanel, private juce::Timer {
 public:
-    explicit AudioInputPanel(DesktopController& controller, TrackSelection selection = {})
-        : controller_(controller), selection_(std::move(selection)), choices_(controller.audioDeviceChoices())
+    AudioInputPanel(DesktopController& controller, TrackSelection selection, std::function<std::vector<project::Id>()> armed)
+        : controller_(controller), selection_(std::move(selection)), armed_(std::move(armed)), choices_(controller.audioDeviceChoices())
     {
         setSize(620, 600);
         for (auto* combo : { &type_, &input_, &output_, &target_, &channels_, &sampleRate_, &blockSize_ }) addAndMakeVisible(combo);
@@ -48,6 +48,8 @@ public:
         };
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        addChildComponent(mapping_);
+        mapping_.setColour(juce::Label::textColourId, workspaceColours::accent);
         status_.setFont(juce::Font(juce::FontOptions(13.0f)));
         target_.onChange = [this] {
             const auto index = target_.getSelectedItemIndex();
@@ -63,7 +65,8 @@ public:
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("오디오 입력과 녹음"), 24, 14, 570, 36, juce::Justification::centredLeft);
         g.setFont(juce::FontOptions(12.0f));
         const juce::String labels[] { juce::String::fromUTF8("드라이버"), juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("출력 장치"),
-            juce::String::fromUTF8("녹음 트랙"), juce::String::fromUTF8("입력 채널"), juce::String::fromUTF8("샘플레이트 / 버퍼"), juce::String::fromUTF8("추가 보정 (ms)") };
+            juce::String::fromUTF8(mapping_.isVisible() ? "입력 듣기 트랙" : "녹음 트랙"),
+            juce::String::fromUTF8(mapping_.isVisible() ? "단일 트랙 채널" : "입력 채널"), juce::String::fromUTF8("샘플레이트 / 버퍼"), juce::String::fromUTF8("추가 보정 (ms)") };
         for (int index = 0; index < 7; ++index) g.drawText(labels[index], 24, 68 + index * 42, 145, 30, juce::Justification::centredLeft);
         g.setColour(workspaceColours::secondary);
         g.drawFittedText(juce::String::fromUTF8("앱 듣기는 플러그인 보상 경로를 사용합니다. 직접 듣기는 앱 모니터링을 끄세요.\n추가 보정은 루프백 실측값만 입력 · 최대 1시간 · 정지 후 원본 보존"), 24, 410, 570, 42, juce::Justification::centredLeft, 2);
@@ -75,6 +78,7 @@ public:
         target_.setBounds(180, 194, 294, 30); newTrack_.setBounds(484, 194, 110, 30);
         channels_.setBounds(180, 236, 414, 30); sampleRate_.setBounds(180, 278, 240, 30); blockSize_.setBounds(432, 278, 162, 30);
         adjustment_.setBounds(180, 320, 130, 30); monitor_.setBounds(330, 320, 264, 30);
+        mapping_.setBounds(232, 14, 362, 36);
         latency_.setBounds(20, 366, 574, 34);
         record_.setBounds(24, 470, 174, 36); listen_.setBounds(220, 470, 174, 36); stop_.setBounds(416, 470, 178, 36);
         recover_.setBounds(24, 526, 174, 32); status_.setBounds(214, 518, 384, 68);
@@ -147,12 +151,32 @@ private:
         configuration.output = output_.getSelectedId() ? output_.getText() : juce::String {};
         configuration.channels = channels_.getSelectedId(); configuration.sampleRate = sampleRate_.getSelectedId();
         configuration.blockSize = blockSize_.getSelectedId(); configuration.manualAdjustmentMs = adjustment.getDoubleValue();
-        controller_.startInput(configuration, targets_[static_cast<std::size_t>(index)], record, monitor);
+        auto selected = record && armed_ ? armed_() : std::vector<project::Id> {};
+        if (selected.size() > 1) configuration.channels = static_cast<int>(selected.size());
+        else selected = { targets_[static_cast<std::size_t>(index)] };
+
+        controller_.startInput(configuration, std::move(selected), record, monitor);
     }
     void timerCallback() override
     {
         updateTracks(false);
         const bool available = !controller_.busy() && !controller_.inputActive();
+        const auto armed = armed_ ? armed_() : std::vector<project::Id> {};
+        const bool linkedInputs = armed.size() > 1;
+        juce::StringArray inputs;
+        const auto source = controller_.snapshot();
+        for (std::size_t index = 0; index < armed.size(); ++index)
+            inputs.add(juce::String::fromUTF8("입력 ") + juce::String(index + 1) + juce::String::fromUTF8(" → ")
+                + juce::String::fromUTF8(source.project->tracks.at(armed[index]).name.c_str()));
+
+        const auto mapping = inputs.joinIntoString(juce::String::fromUTF8(" · "));
+        mapping_.setText(mapping, juce::dontSendNotification);
+        mapping_.setTooltip(mapping);
+        if (mapping_.isVisible() != linkedInputs) {
+            mapping_.setVisible(linkedInputs);
+            repaint();
+        }
+        record_.setButtonText(linkedInputs ? juce::String(armed.size()) + juce::String::fromUTF8("트랙 녹음 시작") : juce::String::fromUTF8("녹음 시작"));
         record_.setEnabled(canStartInput());
         listen_.setEnabled(canStartInput());
         newTrack_.setEnabled(available); stop_.setEnabled(controller_.inputActive());
@@ -167,6 +191,7 @@ private:
     }
     DesktopController& controller_;
     TrackSelection selection_;
+    std::function<std::vector<project::Id>()> armed_;
     project::Id lastTrackSelection_;
 
     std::vector<AudioDeviceChoices> choices_;
@@ -178,16 +203,17 @@ private:
     juce::ToggleButton monitor_;
     juce::TextButton record_ { juce::String::fromUTF8("녹음 시작") }, listen_ { juce::String::fromUTF8("입력 모니터링") },
         stop_ { juce::String::fromUTF8("입력·녹음 정지") }, newTrack_ { juce::String::fromUTF8("트랙 추가") }, recover_ { juce::String::fromUTF8("중단된 WAV 복구") };
-    juce::Label status_, latency_;
+    juce::Label status_, latency_, mapping_;
     juce::String observedStatus_;
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 
 }
 
-std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController& controller, TrackSelection selection)
+std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController& controller, TrackSelection selection,
+    std::function<std::vector<project::Id>()> armed)
 {
-    return std::make_unique<AudioInputPanel>(controller, std::move(selection));
+    return std::make_unique<AudioInputPanel>(controller, std::move(selection), std::move(armed));
 }
 
 }

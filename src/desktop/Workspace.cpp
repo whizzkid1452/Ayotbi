@@ -120,7 +120,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 
     const TrackSelection trackSelection { [this] { return timeline_.selectedTrack(); },
         [this](project::Id id) { timeline_.selectTrack(std::move(id)); } };
-    bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection); });
+    bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection, [this] { return armedAudioTracks(); }); });
     bindTool(mixer_, [this, trackSelection] { return createMixerPanel(controller_, trackSelection); });
     bindTool(plugins_, [this, trackSelection] { return createPluginLatencyPanel(controller_, trackSelection); });
     bindTool(automation_, [this] {
@@ -388,11 +388,13 @@ void Workspace::refresh()
     const auto source = controller_.snapshot();
     if (inputGeneration_ != source.generation) {
         inputGeneration_ = source.generation;
-        armedTrack_.clear();
+        armedTracks_.clear();
     }
-    const auto armed = source.project->tracks.find(armedTrack_);
-    if (armed == source.project->tracks.end() || !armed->second.enabled) armedTrack_.clear();
-    timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
+    std::erase_if(armedTracks_, [&](const auto& id) {
+        const auto track = source.project->tracks.find(id);
+        return track == source.project->tracks.end() || !track->second.enabled;
+    });
+    timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
 
     const auto empty = source.project->tracks.empty();
     demo_.setEnabled(empty && available);
@@ -950,7 +952,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
 
 void Workspace::selectInputTrack(const project::Id& id, bool monitor)
 {
-    if (monitor && controller_.monitoringTrack() == id && !controller_.recording()) {
+    if (monitor && controller_.monitoringTracks().contains(id) && !controller_.recording()) {
         controller_.stopInput();
         return;
     }
@@ -962,9 +964,8 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
 
     const bool midi = track->second.kind == project::TrackKind::midi;
     auto& tab = midi ? midi_ : input_;
-    if (!monitor && armedTrack_ == id) {
-        armedTrack_.clear();
-        timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
+    if (!monitor && armedTracks_.erase(id) != 0) {
+        timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
         showStatus(tr("녹음 준비 해제"));
         return;
     }
@@ -980,9 +981,27 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
         return;
     }
 
-    armedTrack_ = id;
-    timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
+    if (midi || (!armedTracks_.empty() && source.project->tracks.at(*armedTracks_.begin()).kind != track->second.kind))
+        armedTracks_.clear();
+    if (armedTracks_.size() >= static_cast<std::size_t>(engine::maxRecordingInputChannels)) {
+        showStatus(tr("장치 입력은 최대 32채널까지 준비할 수 있습니다."));
+        return;
+    }
+
+    armedTracks_.insert(id);
+    timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
     showStatus(juce::String::fromUTF8(track->second.name.c_str()) + tr(" · 녹음 준비"));
+}
+
+std::vector<project::Id> Workspace::armedAudioTracks() const
+{
+    const auto source = controller_.snapshot();
+    std::vector<project::Id> tracks;
+    for (const auto& id : source.project->trackOrder)
+        if (armedTracks_.contains(id) && source.project->tracks.at(id).kind == project::TrackKind::audio)
+            tracks.push_back(id);
+
+    return tracks;
 }
 
 void Workspace::toggleRecord()
@@ -994,16 +1013,16 @@ void Workspace::toggleRecord()
     if (controller_.busy() || controller_.editingLocked()) return;
 
     const auto source = controller_.snapshot();
-    const auto track = source.project->tracks.find(armedTrack_);
-    if (track == source.project->tracks.end()) {
+    const auto track = std::ranges::find_if(source.project->trackOrder, [&](const auto& id) { return armedTracks_.contains(id); });
+    if (track == source.project->trackOrder.end()) {
         showStatus(tr("트랙의 R을 눌러 녹음 대상을 준비하세요."));
         return;
     }
 
-    auto& tab = track->second.kind == project::TrackKind::midi ? midi_ : input_;
+    auto& tab = source.project->tracks.at(*track).kind == project::TrackKind::midi ? midi_ : input_;
     if (activeTab_ != &tab) tab.onClick();
     auto* panel = dynamic_cast<InputPanel*>(tool_.get());
-    if (panel && panel->selectInputTrack(armedTrack_) && panel->canStartInput()) {
+    if (panel && panel->selectInputTrack(*track) && panel->canStartInput()) {
         panel->beginInput(true);
         return;
     }

@@ -104,8 +104,8 @@ public:
         enabled_.setToggleState(track.enabled, juce::dontSendNotification);
         mute_.setToggleState(track.muted, juce::dontSendNotification);
         solo_.setToggleState(track.solo, juce::dontSendNotification);
-        arm_.setToggleState(owner_.armedTrack_ == id_, juce::dontSendNotification);
-        monitor_.setToggleState(owner_.monitoredTrack_ == id_, juce::dontSendNotification);
+        arm_.setToggleState(owner_.armedTracks_.contains(id_), juce::dontSendNotification);
+        monitor_.setToggleState(owner_.monitoredTracks_.contains(id_), juce::dontSendNotification);
         gain_.setValue(track.gainDb, juce::dontSendNotification);
         pan_.setValue(track.pan, juce::dontSendNotification);
 
@@ -116,7 +116,7 @@ public:
         pan_.setEnabled(available && !input);
         arm_.setEnabled(available && !input && track.enabled && track.kind != project::TrackKind::bus);
         monitor_.setEnabled(available && track.enabled && track.kind != project::TrackKind::bus
-            && (!input || owner_.monitoredTrack_ == id_));
+            && (!input || owner_.monitoredTracks_.contains(id_)));
     }
 
     void resized() override
@@ -483,12 +483,12 @@ std::optional<std::size_t> Timeline::trackRowAt(int y) const
     return std::nullopt;
 }
 
-void Timeline::setInputTracks(project::Id armed, std::optional<project::Id> monitored)
+void Timeline::setInputTracks(std::set<project::Id> armed, std::set<project::Id> monitored)
 {
-    if (armedTrack_ == armed && monitoredTrack_ == monitored) return;
+    if (armedTracks_ == armed && monitoredTracks_ == monitored) return;
 
-    armedTrack_ = std::move(armed);
-    monitoredTrack_ = std::move(monitored);
+    armedTracks_ = std::move(armed);
+    monitoredTracks_ = std::move(monitored);
     refreshTrackHeaders(controller_.snapshot());
 }
 

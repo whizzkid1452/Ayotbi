@@ -1,7 +1,9 @@
 #include "AudioRecording.h"
 #include "DeviceUpdates.h"
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace ayotbi::engine {
 namespace te = tracktion::engine;
@@ -25,7 +27,7 @@ void RecordingDiagnostics::logMessage(const juce::String& message)
 juce::Result validateAudioDeviceConfiguration(const AudioDeviceConfiguration& configuration)
 {
     if (configuration.type.isEmpty() || configuration.input.isEmpty() || configuration.output.isEmpty()
-        || (configuration.channels != 1 && configuration.channels != 2)
+        || (configuration.channels < 1 || configuration.channels > maxRecordingInputChannels)
         || (configuration.sampleRate != 44100 && configuration.sampleRate != 48000 && configuration.sampleRate != 96000)
         || configuration.blockSize < 32 || configuration.blockSize > 2048
         || !std::isfinite(configuration.manualAdjustmentMs) || std::abs(configuration.manualAdjustmentMs) > 500)
@@ -61,58 +63,110 @@ AudioRecording::~AudioRecording() { onFinished = {}; detach(); }
 juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, const juce::File& destination,
     const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
 {
+    return start(edit, std::vector<project::Id> { target }, destination, configuration, record, monitor, countIn, stopAtSeconds);
+}
+
+juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id>& targets, const juce::File& destination,
+    const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
+{
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
     if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
         || *stopAtSeconds <= edit.getTransport().getPosition().inSeconds()))
         return juce::Result::fail(juce::String::fromUTF8("펀치 종료 위치가 유효하지 않습니다."));
 
+    const bool multitrack = targets.size() > 1;
+    const bool validChannels = multitrack
+        ? record && targets.size() == static_cast<std::size_t>(configuration.channels)
+        : configuration.channels == 1 || configuration.channels == 2;
+    const std::set<project::Id> distinct(targets.begin(), targets.end());
+    if (targets.empty() || !validChannels || distinct.size() != targets.size() || configuration.channels > maxRecordingInputChannels)
+        return juce::Result::fail(juce::String::fromUTF8("각 입력 채널에 서로 다른 오디오 트랙을 지정해주세요."));
+
+    const auto tracks = te::getAudioTracks(edit);
+    std::vector<te::EditItemID> targetItems;
+    for (const auto& target : targets) {
+        const auto found = std::ranges::find_if(tracks, [&](const auto* track) {
+            return track->state.getProperty("ayotbiId").toString().toStdString() == target;
+        });
+        if (found == tracks.end()) return juce::Result::fail(juce::String::fromUTF8("녹음할 오디오 트랙을 선택해주세요."));
+
+        targetItems.push_back((*found)->itemID);
+    }
+
     auto& devices = engine_.getDeviceManager();
     flushDeviceUpdates(engine_);
     auto* device = devices.deviceManager.getCurrentAudioDevice();
-    if (!device || device->getActiveInputChannels().isZero())
-        return juce::Result::fail(juce::String::fromUTF8("활성 오디오 입력이 없습니다."));
-    te::AudioTrack* track = nullptr;
-    for (auto* candidate : te::getAudioTracks(edit))
-        if (candidate->state.getProperty("ayotbiId").toString().toStdString() == target) track = candidate;
-    if (!track) return juce::Result::fail(juce::String::fromUTF8("녹음할 오디오 트랙을 선택해주세요."));
+    if (!device || device->getActiveInputChannels().countNumberOfSetBits() < configuration.channels)
+        return juce::Result::fail(juce::String::fromUTF8("선택한 입력에 녹음 트랙 수만큼 채널이 필요합니다."));
     if (record) {
         if (const auto result = destination.createDirectory(); result.failed()) return result;
+
         const auto freeBytes = destination.getBytesFreeOnVolume();
         if (freeBytes < 256 * 1024 * 1024) return juce::Result::fail(juce::String::fromUTF8("녹음에는 여유 공간 256MiB 이상이 필요합니다."));
     }
-    // Stereo pairing may rebuild the engine's device objects; refetch afterwards.
-    if (auto inputs = devices.getWaveInputDevices(); !inputs.empty()) inputs.front()->setStereoPair(configuration.channels == 2);
+
+    // The waveform device list is rebuilt when stereo pairs change.
+    for (int channel = 0; channel < configuration.channels; channel += 2)
+        devices.setDeviceInChannelStereo(channel, !multitrack && configuration.channels == 2);
     devices.dispatchPendingUpdates();
-    te::WaveInputDevice* input = nullptr;
-    for (auto* candidate : devices.getWaveInputDevices()) {
-        candidate->setMonitorMode(te::InputDevice::MonitorMode::off);
-        if (!input && candidate->isEnabled() && static_cast<int>(candidate->getChannels().size()) == configuration.channels
-            && candidate->getChannels().front().indexInDevice == 0) input = candidate;
+    std::map<juce::String, Input> armed;
+    const auto channelWidth = multitrack ? 1 : configuration.channels;
+    for (auto* input : devices.getWaveInputDevices()) {
+        input->setMonitorMode(te::InputDevice::MonitorMode::off);
+        const auto channels = input->getChannels();
+        if (!input->isEnabled() || channels.size() != static_cast<std::size_t>(channelWidth)) continue;
+
+        const auto channel = channels.front().indexInDevice;
+        if (channel < 0 || static_cast<std::size_t>(channel) >= targets.size()) continue;
+
+        const auto index = static_cast<std::size_t>(channel);
+        armed.emplace(input->getDeviceID(), Input { targets[index], targetItems[index] });
+        input->setBitDepth(24);
+        input->setOutputFormat("WAV");
+        input->setInputGainDb(0);
+        input->setRecordTriggerDb(-60);
+        input->setMergeMode(te::WaveInputDevice::getMergeModes()[0]);
+        input->setRecordAdjustmentMs(configuration.manualAdjustmentMs);
+        if (record) {
+            const auto mask = multitrack ? "input-" + juce::String(channel + 1) + "-take_%take%" : "take_%take%";
+            input->setFilenameMask(destination.getChildFile(mask).getFullPathName());
+        }
     }
-    if (!input) return juce::Result::fail(juce::String::fromUTF8("선택한 입력 채널을 엔진에 연결할 수 없습니다."));
-    inputId_ = input->getDeviceID();
-    input->setBitDepth(24); input->setOutputFormat("WAV"); input->setInputGainDb(0);
-    input->setRecordTriggerDb(-60); input->setMergeMode(te::WaveInputDevice::getMergeModes()[0]);
-    input->setRecordAdjustmentMs(configuration.manualAdjustmentMs);
-    if (record) input->setFilenameMask(destination.getChildFile("take_%take%").getFullPathName());
-    input->setMonitorMode(monitor ? te::InputDevice::MonitorMode::on : te::InputDevice::MonitorMode::off);
+    if (armed.size() != targets.size()) return juce::Result::fail(juce::String::fromUTF8("선택한 입력 채널을 엔진에 연결할 수 없습니다."));
+
     edit.setCountInMode(countInMode(countIn, record));
     auto& transport = edit.getTransport();
     transport.looping = false;
     transport.ensureContextAllocated();
-    bool assigned = false;
+    std::size_t assigned = 0;
     for (auto* instance : edit.getAllInputDevices()) {
-        if (instance->getInputDevice().getDeviceType() != te::InputDevice::waveDevice) continue;
-        for (auto* other : te::getAudioTracks(edit)) instance->setRecordingEnabled(other->itemID, false);
-        if (instance->getInputDevice().getDeviceID() != inputId_) continue;
-        const auto route = instance->setTarget(track->itemID, true, &edit.getUndoManager(), 0);
+        auto& input = instance->getInputDevice();
+        if (input.getDeviceType() != te::InputDevice::waveDevice) continue;
+
+        for (const auto& target : instance->getTargets()) instance->setRecordingEnabled(target, false);
+        const auto binding = armed.find(input.getDeviceID());
+        if (binding == armed.end()) continue;
+
+        const auto route = instance->setTarget(binding->second.item, true, &edit.getUndoManager(), 0);
         if (!route.has_value()) return juce::Result::fail(route.error());
-        instance->setRecordingEnabled(track->itemID, record);
-        assigned = true;
+
+        instance->setRecordingEnabled(binding->second.item, record);
+        ++assigned;
     }
-    if (!assigned) return juce::Result::fail(juce::String::fromUTF8("입력을 녹음 트랙으로 보낼 수 없습니다."));
-    diagnostics_.clear(); latencyGuard_.reset(); edit_ = &edit; target_ = target; targetItem_ = track->itemID;
-    recording_ = record; finished_ = false; captureStarted_ = false; stopRequested_ = false; pending_.reset();
+    if (assigned != targets.size()) return juce::Result::fail(juce::String::fromUTF8("일부 입력을 녹음 트랙으로 보낼 수 없습니다."));
+    if (monitor)
+        for (auto* input : devices.getWaveInputDevices())
+            if (armed.contains(input->getDeviceID())) input->setMonitorMode(te::InputDevice::MonitorMode::on);
+
+    diagnostics_.clear();
+    latencyGuard_.reset();
+    edit_ = &edit;
+    inputs_ = std::move(armed);
+    collected_ = {};
+    recording_ = record;
+    finished_ = false;
+    stopRequested_ = false;
+    pending_.reset();
     initialXruns_ = device->getXRunCount(); audioDeviceName_ = device->getName(); sampleRate_ = device->getCurrentSampleRate();
     stopAtSeconds_ = stopAtSeconds;
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
@@ -155,30 +209,48 @@ void AudioRecording::detach()
     for (auto& clip : captured_) clip->removeFromParent();
     captured_.clear();
     edit_ = nullptr; recording_ = false; pending_.reset();
+    inputs_.clear();
+    collected_ = {};
     for (auto* input : engine_.getDeviceManager().getWaveInputDevices()) input->setMonitorMode(te::InputDevice::MonitorMode::off);
 }
 
 void AudioRecording::recordingAboutToStart(te::InputDeviceInstance& input, te::EditItemID target)
 {
-    if (edit_ && target == targetItem_ && input.getInputDevice().getDeviceID() == inputId_) captureStarted_ = true;
+    const auto entry = inputs_.find(input.getInputDevice().getDeviceID());
+    if (edit_ && entry != inputs_.end() && entry->second.item == target) entry->second.started = true;
 }
 
 void AudioRecording::recordingFinished(te::InputDeviceInstance& input, te::EditItemID target,
     const juce::ReferenceCountedArray<te::Clip>& clips)
 {
-    if (!edit_ || finished_ || !captureStarted_ || target != targetItem_ || input.getInputDevice().getDeviceID() != inputId_) return;
-    if (clips.isEmpty() && edit_->getTransport().isRecording()) { captureStarted_ = false; return; }
-    AudioRecordingResult result;
-    result.fault = diagnostics_.fault();
-    if (!stopRequested_ && !edit_->getTransport().isRecording() && result.fault == RecordingFault::none) result.fault = RecordingFault::engineWarning;
+    const auto entry = inputs_.find(input.getInputDevice().getDeviceID());
+    if (!edit_ || finished_ || entry == inputs_.end()) return;
+
+    auto& binding = entry->second;
+    if (binding.finished || !binding.started || binding.item != target) return;
+    if (clips.isEmpty() && edit_->getTransport().isRecording()) {
+        binding.started = false;
+        return;
+    }
+
+    const auto takeCount = collected_.takes.size();
     for (auto* clip : clips)
         if (const auto* wave = dynamic_cast<te::WaveAudioClip*>(clip)) {
             captured_.push_back(clip);
             const auto position = wave->getPosition();
-            result.takes.push_back({ wave->getOriginalFile(), target_, position.getStart().inSeconds(), position.getOffset().inSeconds(), position.getLength().inSeconds() });
+            collected_.takes.push_back({ wave->getOriginalFile(), binding.track,
+                position.getStart().inSeconds(), position.getOffset().inSeconds(), position.getLength().inSeconds() });
         }
-    finished_ = true;
-    pending_ = std::move(result);
+    if (collected_.takes.size() == takeCount) collected_.fault = RecordingFault::engineWarning;
+    binding.finished = true;
+
+    if (std::ranges::all_of(inputs_, [](const auto& route) { return route.second.finished; })) {
+        if (!stopRequested_ && !edit_->getTransport().isRecording() && collected_.fault == RecordingFault::none)
+            collected_.fault = RecordingFault::engineWarning;
+
+        finished_ = true;
+        pending_ = std::move(collected_);
+    }
 }
 
 void AudioRecording::timerCallback()
@@ -209,10 +281,14 @@ void AudioRecording::timerCallback()
     if (!recording_) return;
     if (juce::Time::getMillisecondCounterHiRes() - startedMs_ > 3600000) diagnostics_.report(RecordingFault::deadline);
     const auto& transport = edit_->getTransport();
-    if (diagnostics_.fault() != RecordingFault::none) stop();
-    else if (!stopRequested_ && stopAtSeconds_ && transport.isRecording() && transport.getPosition().inSeconds() >= *stopAtSeconds_) stop();
-    else if (!transport.isRecording() && !transport.isRecordingStopping()) {
-        pending_ = AudioRecordingResult { {}, RecordingFault::engineWarning, juce::String::fromUTF8("녹음이 시작되지 않았거나 유효한 클립을 만들지 못했습니다. 원본 녹음 폴더를 확인하세요.") };
+    if (!transport.isRecording() && !transport.isRecordingStopping()) {
+        collected_.fault = RecordingFault::engineWarning;
+        collected_.warning = juce::String::fromUTF8("일부 입력에서 녹음 클립을 완료하지 못했습니다. 원본 녹음 폴더를 확인하세요.");
+        finished_ = true;
+        pending_ = std::move(collected_);
+    } else if (!stopRequested_ && (diagnostics_.fault() != RecordingFault::none
+        || (stopAtSeconds_ && transport.isRecording() && transport.getPosition().inSeconds() >= *stopAtSeconds_))) {
+        stop();
     }
 }
 

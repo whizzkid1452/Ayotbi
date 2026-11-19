@@ -199,7 +199,21 @@ private:
                     } },
                     { "detail-mixer", [](Workspace& w) { w.openDetail(Workspace::DetailTab::mixer); } },
                     { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
-                    { "branch-picker", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showBranchPicker(); } },
+                    { "multitrack-recording", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        const auto source = w.controller().snapshot();
+                        for (const auto& id : source.project->trackOrder)
+                            if (source.project->tracks.at(id).kind == project::TrackKind::audio)
+                                w.timeline().onTrackInput(id, false);
+                    } },
+                    { "branch-picker", [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        for (const auto& id : source.project->trackOrder)
+                            if (source.project->tracks.at(id).kind == project::TrackKind::audio)
+                                w.timeline().onTrackInput(id, false);
+                        w.showSidebar(SidebarView::sourceControl);
+                        w.showBranchPicker();
+                    } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 

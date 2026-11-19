@@ -7,7 +7,8 @@
 
 namespace ayotbi::render {
 
-inline constexpr int currentRenderPackageVersion = 2;
+inline constexpr int wavRenderPackageVersion = 2;
+inline constexpr int multiFormatRenderPackageVersion = 3;
 
 struct VerifiedRender {
     project::Project source;
@@ -15,15 +16,20 @@ struct VerifiedRender {
     std::string sourceHash, mixHash;
     std::optional<std::string> sourceDocumentHash;
     juce::File folder;
+    [[nodiscard]] juce::File mixFile() const;
 };
 
 [[nodiscard]] std::string canonicalProject(const project::Project&);
 [[nodiscard]] std::string textHash(const std::string&);
 [[nodiscard]] nlohmann::json settingsJson(const project::RenderSettings&);
 [[nodiscard]] project::RenderSettings readSettings(const nlohmann::json&);
-[[nodiscard]] nlohmann::json inspectWav(const juce::File&, const project::RenderPlan&, const std::function<bool()>& cancelled = {});
+[[nodiscard]] std::string outputFileName(const project::RenderSettings&, std::size_t outputIndex);
+[[nodiscard]] std::unique_ptr<juce::AudioFormat> outputFormat(project::RenderFormat);
+[[nodiscard]] nlohmann::json inspectAudio(const juce::File&, const project::RenderPlan&, const std::function<bool()>& cancelled = {});
 [[nodiscard]] VerifiedRender verifyPackage(const juce::File&, const std::function<bool()>& cancelled = {});
-[[nodiscard]] project::Project playbackModel(const VerifiedRender&);
+[[nodiscard]] storage::StoreResult<std::string> importForListening(const VerifiedRender&, storage::ProjectStore&,
+    const std::function<bool()>& cancelled = {});
+[[nodiscard]] project::Project playbackModel(const VerifiedRender&, const std::string& assetHash);
 [[nodiscard]] juce::File companionRenderer();
 void writeRenderProgress(const juce::File& folder, double value);
 [[nodiscard]] storage::StoreResult<VerifiedRender> exportProject(const juce::File& projectFolder,

@@ -92,7 +92,7 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
 {
     setTitle(tr("컨트롤 바"));
     for (auto* component : std::initializer_list<juce::Component*> { &tempo_, &meter_, &click_, &play_, &stop_, &record_,
-             &position_, &time_, &loop_, &loopBegin_, &loopEnd_, &punch_, &grid_ })
+             &position_, &time_, &loop_, &loopBegin_, &loopEnd_, &punch_, &grid_, &computerKeys_ })
         addAndMakeVisible(component);
 
     tempo_.setRange(project::minEditableBpm, project::maxEditableBpm);
@@ -162,6 +162,10 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
     }
 
     grid_.setTooltip(tr("스냅 격자 · 클립과 노트를 옮길 때 맞출 간격입니다."));
+    computerKeys_.setTooltip(tr("Ayotbi Keyboard로 입력을 시작한 뒤 A·W·S·E·D·F·T·G·Y·H·U·J·K로 연주합니다."));
+    computerKeys_.onClick = [this] {
+        if (onComputerKeysChanged) onComputerKeysChanged(computerKeys_.getToggleState());
+    };
     refresh();
 }
 
@@ -209,6 +213,10 @@ void ControlBar::tick()
     play_.setTitle(playing ? tr("일시 정지") : tr("재생"));
     record_.setToggleState(controller_.recording(), juce::dontSendNotification);
     record_.setEnabled(controller_.recording() || !controller_.busy());
+
+    const bool canPlayKeys = controller_.performanceKeyboardAvailable();
+    computerKeys_.setEnabled(canPlayKeys);
+    if (!canPlayKeys) computerKeys_.setToggleState(false, juce::dontSendNotification);
 
     const auto source = controller_.snapshot();
     showTimeMap(*source.project);
@@ -326,6 +334,8 @@ void ControlBar::resized()
     place(punch_, 52);
     divide();
     grid_.setBounds(row.removeFromLeft(juce::jmin(132, row.getWidth())));
+    row.removeFromLeft(8);
+    computerKeys_.setBounds(row.removeFromLeft(juce::jmin(112, row.getWidth())));
     loop_.setClickingTogglesState(false);
     punch_.setClickingTogglesState(false);
 }

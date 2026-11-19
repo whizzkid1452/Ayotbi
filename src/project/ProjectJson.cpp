@@ -134,11 +134,13 @@ void to_json(Json& j, const Track& v)
           { "gainDb", v.gainDb }, { "pan", v.pan }, { "muted", v.muted }, { "solo", v.solo }, { "pluginChain", v.pluginChain } };
     if (!v.enabled) j["enabled"] = false;
     if (v.colour) j["colour"] = *v.colour;
+    if (v.folderId) j["folderId"] = *v.folderId;
+    if (v.frozen) j["frozen"] = { { "assetHash", v.frozen->assetHash }, { "positionTicks", v.frozen->position.value } };
 }
 
 void from_json(const Json& j, Track& v)
 {
-    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour" });
+    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour", "folderId", "frozen" });
     v.name = text(j, "name");
     v.kind = enumValue<TrackKind>(j, "kind", { { "audio", TrackKind::audio }, { "midi", TrackKind::midi }, { "bus", TrackKind::bus } });
     v.gainDb = number(j, "gainDb"); v.pan = number(j, "pan");
@@ -146,6 +148,27 @@ void from_json(const Json& j, Track& v)
     v.pluginChain = j.at("pluginChain").get<std::vector<Id>>();
     v.enabled = j.value("enabled", true);
     if (j.contains("colour")) v.colour = smallInteger(j, "colour");
+    if (j.contains("folderId")) v.folderId = text(j, "folderId");
+    if (j.contains("frozen")) {
+        const auto& frozen = j.at("frozen");
+        fields(frozen, { "assetHash", "positionTicks" });
+        v.frozen = FrozenTrackAudio { text(frozen, "assetHash"), { integer(frozen, "positionTicks") } };
+    }
+}
+
+void to_json(Json& j, const TrackFolder& folder)
+{
+    j = { { "name", folder.name }, { "collapsed", folder.collapsed }, { "linkedEditing", folder.linkedEditing } };
+    if (folder.parentId) j["parentId"] = *folder.parentId;
+}
+
+void from_json(const Json& j, TrackFolder& folder)
+{
+    fields(j, { "name", "collapsed", "linkedEditing" }, { "parentId" });
+    folder.name = text(j, "name");
+    folder.collapsed = j.at("collapsed").get<bool>();
+    folder.linkedEditing = j.at("linkedEditing").get<bool>();
+    if (j.contains("parentId")) folder.parentId = text(j, "parentId");
 }
 
 void to_json(Json& j, const AudioAsset& v)
@@ -165,15 +188,27 @@ void to_json(Json& j, const AudioClip& v)
     j = { { "trackId", v.trackId }, { "assetHash", v.assetHash }, { "positionTicks", v.position.value },
           { "sourceOffsetSamples", v.sourceOffset.value }, { "sourceLengthSamples", v.sourceLength.value },
           { "fadeInSamples", v.fadeIn.value }, { "fadeOutSamples", v.fadeOut.value }, { "gainDb", v.gainDb } };
+    if (v.sourceBpm) j["sourceBpm"] = *v.sourceBpm;
+    if (v.transposeSemitones != 0) j["transposeSemitones"] = v.transposeSemitones;
+    if (v.loop) j["loop"] = { { "phaseSamples", v.loop->phase.value }, { "lengthSamples", v.loop->length.value } };
 }
 
 void from_json(const Json& j, AudioClip& v)
 {
-    fields(j, { "trackId", "assetHash", "positionTicks", "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples", "gainDb" });
+    fields(j, { "trackId", "assetHash", "positionTicks", "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples", "gainDb" },
+        { "sourceBpm", "transposeSemitones", "loop" });
     v.trackId = text(j, "trackId"); v.assetHash = text(j, "assetHash");
     v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetSamples") };
     v.sourceLength = { integer(j, "sourceLengthSamples") }; v.fadeIn = { integer(j, "fadeInSamples") };
     v.fadeOut = { integer(j, "fadeOutSamples") }; v.gainDb = number(j, "gainDb");
+    v.sourceBpm = j.contains("sourceBpm") ? std::optional(number(j, "sourceBpm")) : std::nullopt;
+    v.transposeSemitones = j.contains("transposeSemitones") ? smallInteger(j, "transposeSemitones") : 0;
+    v.loop.reset();
+    if (j.contains("loop")) {
+        const auto& loop = j.at("loop");
+        fields(loop, { "phaseSamples", "lengthSamples" });
+        v.loop = ClipLoop<Samples> { { integer(loop, "phaseSamples") }, { integer(loop, "lengthSamples") } };
+    }
 }
 
 void to_json(Json& j, const Note& v)
@@ -219,14 +254,21 @@ void to_json(Json& j, const MidiClip& v)
 {
     j = { { "trackId", v.trackId }, { "patternId", v.patternId }, { "positionTicks", v.position.value },
           { "sourceOffsetTicks", v.sourceOffset.value }, { "lengthTicks", v.length.value } };
+    if (v.loop) j["loop"] = { { "phaseTicks", v.loop->phase.value }, { "lengthTicks", v.loop->length.value } };
 }
 
 void from_json(const Json& j, MidiClip& v)
 {
-    fields(j, { "trackId", "patternId", "positionTicks", "sourceOffsetTicks", "lengthTicks" });
+    fields(j, { "trackId", "patternId", "positionTicks", "sourceOffsetTicks", "lengthTicks" }, { "loop" });
     v.trackId = text(j, "trackId"); v.patternId = text(j, "patternId");
     v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetTicks") };
     v.length = { integer(j, "lengthTicks") };
+    v.loop.reset();
+    if (j.contains("loop")) {
+        const auto& loop = j.at("loop");
+        fields(loop, { "phaseTicks", "lengthTicks" });
+        v.loop = ClipLoop<Ticks> { { integer(loop, "phaseTicks") }, { integer(loop, "lengthTicks") } };
+    }
 }
 
 void to_json(Json& j, const Plugin& v)
@@ -235,14 +277,16 @@ void to_json(Json& j, const Plugin& v)
           { "stateHash", v.stateHash ? Json(*v.stateHash) : Json(nullptr) }, { "parameters", v.parameters } };
     if (v.bypassed) j["bypassed"] = true;
     if (!v.parameterOverrides.empty()) j["parameterOverrides"] = v.parameterOverrides;
+    if (v.sidechainSource) j["sidechainSource"] = *v.sidechainSource;
 }
 
 void from_json(const Json& j, Plugin& v)
 {
-    fields(j, { "format", "identifier", "stateHash", "parameters" }, { "bypassed", "parameterOverrides" });
+    fields(j, { "format", "identifier", "stateHash", "parameters" }, { "bypassed", "parameterOverrides", "sidechainSource" });
     v.bypassed = j.contains("bypassed") && j.at("bypassed").get<bool>();
     v.format = enumValue<PluginFormat>(j, "format", { { "vst3", PluginFormat::vst3 }, { "au", PluginFormat::audioUnit } });
     v.identifier = text(j, "identifier"); v.stateHash = optionalText(j, "stateHash");
+    if (j.contains("sidechainSource")) v.sidechainSource = text(j, "sidechainSource");
     const auto readParameters = [](const Json& object, auto& parameters) {
         if (!object.is_object()) throw std::invalid_argument("Expected parameter object");
 
@@ -257,15 +301,27 @@ void from_json(const Json& j, Plugin& v)
 
 void to_json(Json& j, const Route& v)
 {
+    auto kind = "output";
+    if (v.kind == RouteKind::send) kind = "send";
+    if (v.kind == RouteKind::instrumentOutput) kind = "instrumentOutput";
+
     j = { { "sourceTrackId", v.sourceTrackId }, { "destinationTrackId", v.destinationTrackId ? Json(*v.destinationTrackId) : Json(nullptr) },
-          { "kind", v.kind == RouteKind::output ? "output" : "send" }, { "gainDb", v.gainDb }, { "preFader", v.preFader } };
+          { "kind", kind }, { "gainDb", v.gainDb }, { "preFader", v.preFader } };
+    if (v.instrumentOutput)
+        j["instrumentOutput"] = { { "pluginId", v.instrumentOutput->pluginId }, { "busIndex", v.instrumentOutput->busIndex } };
 }
 
 void from_json(const Json& j, Route& v)
 {
-    fields(j, { "sourceTrackId", "destinationTrackId", "kind", "gainDb", "preFader" });
+    fields(j, { "sourceTrackId", "destinationTrackId", "kind", "gainDb", "preFader" }, { "instrumentOutput" });
     v.sourceTrackId = text(j, "sourceTrackId"); v.destinationTrackId = optionalText(j, "destinationTrackId");
-    v.kind = enumValue<RouteKind>(j, "kind", { { "output", RouteKind::output }, { "send", RouteKind::send } });
+    v.kind = enumValue<RouteKind>(j, "kind",
+        { { "output", RouteKind::output }, { "send", RouteKind::send }, { "instrumentOutput", RouteKind::instrumentOutput } });
+    if (j.contains("instrumentOutput")) {
+        const auto& output = j.at("instrumentOutput");
+        fields(output, { "pluginId", "busIndex" });
+        v.instrumentOutput = InstrumentOutput { text(output, "pluginId"), smallInteger(output, "busIndex") };
+    }
     v.gainDb = number(j, "gainDb"); v.preFader = j.at("preFader").get<bool>();
 }
 
@@ -343,13 +399,31 @@ void from_json(const Json& j, TakeSection& v)
 void to_json(Json& j, const TakeGroup& v)
 {
     j = { { "trackId", v.trackId }, { "audioTakes", v.audioTakes }, { "midiTakes", v.midiTakes }, { "sections", v.sections } };
+    if (v.captureGroup) j["captureGroup"] = *v.captureGroup;
+    if (!v.takeOrder.empty()) j["takeOrder"] = v.takeOrder;
 }
 
 void from_json(const Json& j, TakeGroup& v)
 {
-    fields(j, { "trackId", "audioTakes", "midiTakes", "sections" });
+    fields(j, { "trackId", "audioTakes", "midiTakes", "sections" }, { "captureGroup", "takeOrder" });
     v = { text(j, "trackId"), objectMap<AudioClip>(j, "audioTakes"),
         objectMap<MidiClip>(j, "midiTakes"), j.at("sections").get<std::vector<TakeSection>>() };
+    if (j.contains("captureGroup")) v.captureGroup = text(j, "captureGroup");
+    if (j.contains("takeOrder")) v.takeOrder = j.at("takeOrder").get<std::vector<Id>>();
+}
+
+namespace {
+
+constexpr std::initializer_list<std::pair<const char*, Scale>> musicalScales {
+    { "major", Scale::major },
+    { "naturalMinor", Scale::naturalMinor },
+    { "harmonicMinor", Scale::harmonicMinor },
+    { "dorian", Scale::dorian },
+    { "mixolydian", Scale::mixolydian },
+    { "majorPentatonic", Scale::majorPentatonic },
+    { "minorPentatonic", Scale::minorPentatonic }
+};
+
 }
 
 void to_json(Json& j, const Project& v)
@@ -361,12 +435,20 @@ void to_json(Json& j, const Project& v)
           { "midiClips", v.midiClips }, { "plugins", v.plugins }, { "routes", v.routes }, { "automation", v.automation } };
     if (!v.markers.empty()) j["markers"] = v.markers;
     if (!v.takeGroups.empty()) j["takeGroups"] = v.takeGroups;
+    if (!v.trackFolders.empty()) j["trackFolders"] = v.trackFolders;
+    if (v.musicalKey) {
+        const auto scale = std::find_if(musicalScales.begin(), musicalScales.end(),
+            [&](const auto& entry) { return entry.second == v.musicalKey->scale; });
+        if (scale == musicalScales.end()) throw std::invalid_argument("Unknown musical scale");
+
+        j["musicalKey"] = { { "root", v.musicalKey->root }, { "scale", scale->first } };
+    }
 }
 
 void from_json(const Json& j, Project& v)
 {
     fields(j, { "schemaVersion", "id", "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "tempoMap", "timeSignatures",
-                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers", "takeGroups" });
+                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers", "takeGroups", "musicalKey", "trackFolders" });
     v.schemaVersion = smallInteger(j, "schemaVersion"); v.id = text(j, "id"); v.name = text(j, "name");
     v.ticksPerQuarter = smallInteger(j, "ticksPerQuarter"); v.sampleRateHz = smallInteger(j, "sampleRateHz");
     v.masterGainDb = number(j, "masterGainDb"); v.tempoMap = j.at("tempoMap").get<std::vector<TempoPoint>>();
@@ -378,6 +460,13 @@ void from_json(const Json& j, Project& v)
     v.automation = objectMap<AutomationLane>(j, "automation");
     v.markers = j.contains("markers") ? objectMap<TimelineMarker>(j, "markers") : std::map<Id, TimelineMarker> {};
     v.takeGroups = j.contains("takeGroups") ? objectMap<TakeGroup>(j, "takeGroups") : std::map<Id, TakeGroup> {};
+    v.trackFolders = j.contains("trackFolders") ? objectMap<TrackFolder>(j, "trackFolders") : std::map<Id, TrackFolder> {};
+    v.musicalKey.reset();
+    if (j.contains("musicalKey")) {
+        const auto& key = j.at("musicalKey");
+        fields(key, { "root", "scale" });
+        v.musicalKey = MusicalKey { smallInteger(key, "root"), enumValue(key, "scale", musicalScales) };
+    }
 }
 
 Json detail::parseCheckedJson(std::string_view input)

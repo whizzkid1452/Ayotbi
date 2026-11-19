@@ -16,7 +16,7 @@ include(CTest)
 include(cmake/Dependencies.cmake)
 
 ayotbi_load_json_dependency()
-add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/ProjectMerge.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/ClipSelection.cpp src/project/TimeGrid.cpp src/project/MidiEdit.cpp src/project/TakeEdit.cpp src/project/PunchEdit.cpp src/project/RoutingEdit.cpp src/project/PluginChainEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp)
+add_library(ayotbi_project STATIC src/project/Project.cpp src/project/ProjectJson.cpp src/project/Editor.cpp src/project/ProjectDiff.cpp src/project/ProjectMerge.cpp src/project/MusicDiff.cpp src/project/AudioClipEdit.cpp src/project/ClipSelection.cpp src/project/TrackFolderEdit.cpp src/project/SongForm.cpp src/project/ClipConsolidation.cpp src/project/TimeGrid.cpp src/project/MidiEdit.cpp src/project/MidiQuantize.cpp src/project/TakeEdit.cpp src/project/PunchEdit.cpp src/project/RoutingEdit.cpp src/project/PluginChainEdit.cpp src/project/AutomationEdit.cpp src/project/LatencyPlan.cpp src/project/RenderPlan.cpp src/project/TrackBounce.cpp)
 target_include_directories(ayotbi_project PUBLIC src)
 target_link_libraries(ayotbi_project PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(ayotbi_project PUBLIC cxx_std_20)
@@ -28,7 +28,7 @@ endif()
 
 ayotbi_load_hash_dependency()
 ayotbi_load_sqlite_dependency()
-add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp src/storage/RecoveryStore.cpp src/storage/LocalCache.cpp)
+add_library(ayotbi_storage STATIC src/storage/FileIO.cpp src/storage/ProjectStore.cpp src/storage/SnapshotSave.cpp src/storage/PluginPreset.cpp src/storage/RecoveryStore.cpp src/storage/LocalCache.cpp)
 target_include_directories(ayotbi_storage PUBLIC src)
 target_link_libraries(ayotbi_storage PUBLIC ayotbi_project PRIVATE nlohmann_json::nlohmann_json picosha2 SQLite::SQLite3)
 if(MSVC)
@@ -116,10 +116,10 @@ if(AYOTBI_BUILD_DESKTOP)
     )
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
         src/desktop/DesktopController.cpp
-        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/Workspace.cpp
+        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
-        src/desktop/PluginController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp
+        src/desktop/PluginController.cpp src/desktop/PresetController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp src/desktop/MediaRepairPanel.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
         src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp
@@ -128,7 +128,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_sources(Ayotbi PRIVATE src/desktop/VersionController.cpp src/desktop/VersionPanel.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/BranchController.cpp src/desktop/BranchPanel.cpp src/desktop/VersionReviewController.cpp src/desktop/VersionReviewPanel.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/GitHubReviews.cpp src/desktop/CollaborationPanel.cpp src/desktop/RemoteSyncPanel.cpp src/desktop/RemoteSyncController.cpp src/desktop/ReviewListPanel.cpp src/desktop/SourceControlPanel.cpp src/collaboration/NativeAccount.cpp src/collaboration/CredentialStore.cpp)
-    target_sources(Ayotbi PRIVATE src/desktop/AyotbiLook.cpp src/desktop/ShellParts.cpp src/desktop/BrowserPanel.cpp src/desktop/ControlBar.cpp src/desktop/MeterMenu.cpp src/desktop/ClipDetail.cpp src/desktop/ScmChanges.cpp src/desktop/QuickPick.cpp src/desktop/GitOutputPanel.cpp src/desktop/CompareEditor.cpp)
+    target_sources(Ayotbi PRIVATE src/desktop/AyotbiLook.cpp src/desktop/ShellParts.cpp src/desktop/BrowserPanel.cpp src/desktop/SampleMetadata.cpp src/desktop/SamplePreview.cpp src/desktop/ControlBar.cpp src/desktop/MeterMenu.cpp src/desktop/ClipDetail.cpp src/desktop/ScmChanges.cpp src/desktop/QuickPick.cpp src/desktop/GitOutputPanel.cpp src/desktop/CompareEditor.cpp)
     if(APPLE)
         target_link_libraries(Ayotbi PRIVATE "-framework Security")
     elseif(WIN32)
@@ -137,7 +137,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_include_directories(Ayotbi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(Ayotbi PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0
-        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0 TRACKTION_LOG_ENABLED=1)
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1 TRACKTION_LOG_ENABLED=1)
     target_link_libraries(Ayotbi PRIVATE
         ayotbi_session ayotbi_version tracktion::tracktion_engine juce::juce_audio_utils juce::juce_cryptography nlohmann_json::nlohmann_json
         juce::juce_recommended_config_flags
@@ -194,7 +194,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiRenderWorker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiRenderWorker PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=0
-        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+        JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
     target_link_libraries(AyotbiRenderWorker PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_cryptography
         nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
     add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
@@ -220,7 +220,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0
-        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=0)
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
@@ -248,7 +248,29 @@ if(AYOTBI_BUILD_DESKTOP)
         target_sources(AyotbiTestDelay PRIVATE tests/plugins/DelayProcessor.cpp)
         target_compile_definitions(AyotbiTestDelay PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
         target_link_libraries(AyotbiTestDelay PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
-        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3)
+        juce_add_plugin(AyotbiTestSidechain
+            COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-sidechain"
+            PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atsc
+            FORMATS VST3 PRODUCT_NAME "Ayotbi Test Sidechain" COPY_PLUGIN_AFTER_BUILD FALSE
+            IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE)
+        target_sources(AyotbiTestSidechain PRIVATE tests/plugins/SidechainProcessor.cpp)
+        target_compile_definitions(AyotbiTestSidechain PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(AyotbiTestSidechain PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        get_target_property(AYOTBI_TEST_SIDECHAIN_BUNDLE AyotbiTestSidechain_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        set_source_files_properties(tests/RenderWorkflow.cpp tests/UiSnapshot.cpp PROPERTIES
+            COMPILE_DEFINITIONS "AYOTBI_TEST_SIDECHAIN_BUNDLE=\"${AYOTBI_TEST_SIDECHAIN_BUNDLE}\"")
+        juce_add_plugin(AyotbiTestMultiOutput
+            COMPANY_NAME "Ayotbi" BUNDLE_ID "com.ayotbi.test-multi-output"
+            PLUGIN_MANUFACTURER_CODE Aytb PLUGIN_CODE Atmo
+            FORMATS VST3 PRODUCT_NAME "Ayotbi Test Multi Output" COPY_PLUGIN_AFTER_BUILD FALSE
+            IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT FALSE)
+        target_sources(AyotbiTestMultiOutput PRIVATE tests/plugins/MultiOutputProcessor.cpp)
+        target_compile_definitions(AyotbiTestMultiOutput PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        target_link_libraries(AyotbiTestMultiOutput PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        get_target_property(AYOTBI_TEST_MULTI_OUTPUT_BUNDLE AyotbiTestMultiOutput_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+        set_property(SOURCE tests/RenderWorkflow.cpp tests/UiSnapshot.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS "AYOTBI_TEST_MULTI_OUTPUT_BUNDLE=\"${AYOTBI_TEST_MULTI_OUTPUT_BUNDLE}\"")
+        add_dependencies(Ayotbi AyotbiTestGain_VST3 AyotbiTestDelay_VST3 AyotbiTestSidechain_VST3 AyotbiTestMultiOutput_VST3)
     endif()
 
     set(AYOTBI_ASIO_SDK_PATH "" CACHE PATH "ASIO SDK directory for Windows audio probes")

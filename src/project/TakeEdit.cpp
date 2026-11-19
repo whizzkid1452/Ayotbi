@@ -1,5 +1,8 @@
 #include "TakeEdit.h"
 
+#include <iterator>
+#include "ClipLoop.h"
+
 #include "AudioClipEdit.h"
 
 #include <algorithm>
@@ -20,8 +23,7 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
     if (asset == project.assets.end() || asset->second.sampleRateHz <= 0 || clip.sourceLength.value <= 0
         || clip.position.value < 0 || clip.position.value == std::numeric_limits<std::int64_t>::max()) return {};
 
-    const auto begin = secondsAtTicks(project, clip.position);
-    const auto stop = begin + static_cast<double>(clip.sourceLength.value) / asset->second.sampleRateHz;
+    const auto stop = audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
     auto end = ticksAtSeconds(project, stop);
     if (!end) return {};
 
@@ -32,12 +34,12 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
 std::int64_t sampleAt(const Project& project, const AudioClip& clip, const TakeRange& range, Ticks tick)
 {
     if (tick == range.begin) return 0;
-    if (tick == range.end) return clip.sourceLength.value;
+    const auto length = clip.playbackLength().value;
+    if (tick == range.end) return length;
 
-    const auto seconds = secondsAtTicks(project, tick) - secondsAtTicks(project, range.begin);
-    const auto value = std::round(static_cast<long double>(seconds) * project.assets.at(clip.assetHash).sampleRateHz);
+    const auto value = std::round(audioClipSampleAtSeconds(project, clip, secondsAtTicks(project, tick)));
     if (value <= 0) return 0;
-    if (value >= static_cast<long double>(clip.sourceLength.value)) return clip.sourceLength.value;
+    if (value >= static_cast<long double>(length)) return length;
     return static_cast<std::int64_t>(value);
 }
 
@@ -90,10 +92,11 @@ std::optional<TakeRange> clipTickRange(const Project& project, const AudioClip& 
 
 std::optional<TakeRange> clipTickRange(const Project&, const MidiClip& clip)
 {
-    if (clip.position.value < 0 || clip.length.value <= 0
-        || clip.length.value > std::numeric_limits<std::int64_t>::max() - clip.position.value) return {};
+    const auto length = clip.playbackLength().value;
+    if (clip.position.value < 0 || length <= 0
+        || length > std::numeric_limits<std::int64_t>::max() - clip.position.value) return {};
 
-    return TakeRange { clip.position, { clip.position.value + clip.length.value } };
+    return TakeRange { clip.position, { clip.position.value + length } };
 }
 
 std::optional<TakeRange> takeRange(const Project& project, const TakeGroup& group, const Id& id)
@@ -118,11 +121,16 @@ std::optional<AudioClip> sliceClip(const Project& project, const AudioClip& orig
 
     auto clip = original;
     clip.position = begin;
-    clip.sourceOffset.value += first;
-    clip.sourceLength.value = last - first;
-    clip.fadeIn.value = first == 0 ? std::min(clip.fadeIn.value, clip.sourceLength.value) : 0;
-    clip.fadeOut.value = last == original.sourceLength.value
-        ? std::min(clip.fadeOut.value, clip.sourceLength.value - clip.fadeIn.value) : 0;
+    const auto duration = last - first;
+    if (original.loop) {
+        clip.loop = sliceClipLoop(original.sourceLength, *original.loop, Samples { first }, Samples { duration });
+    } else {
+        clip.sourceOffset.value += first;
+        clip.sourceLength.value = duration;
+    }
+    clip.fadeIn.value = first == 0 ? std::min(clip.fadeIn.value, duration) : 0;
+    clip.fadeOut.value = last == original.playbackLength().value
+        ? std::min(clip.fadeOut.value, duration - clip.fadeIn.value) : 0;
     return clip;
 }
 
@@ -136,9 +144,15 @@ std::optional<MidiClip> sliceClip(const Project& project, const MidiClip& origin
     if (begin >= end) return {};
 
     auto clip = original;
-    clip.sourceOffset.value += begin.value - range->begin.value;
+    const Ticks offset { begin.value - range->begin.value };
+    const Ticks duration { end.value - begin.value };
     clip.position = begin;
-    clip.length.value = end.value - begin.value;
+    if (original.loop) {
+        clip.loop = sliceClipLoop(original.length, *original.loop, offset, duration);
+    } else {
+        clip.sourceOffset.value += offset.value;
+        clip.length = duration;
+    }
     return clip;
 }
 
@@ -231,6 +245,79 @@ TakeEditResult planTakeEdit(const Project& project, const TakeEdit& edit)
     }, edit);
 }
 
+std::vector<Id> linkedTakeGroups(const Project& project, const Id& groupId)
+{
+    const auto current = project.takeGroups.find(groupId);
+    if (current == project.takeGroups.end() || !current->second.captureGroup) return {};
+
+    std::vector<Id> result;
+    for (const auto& [id, group] : project.takeGroups)
+        if (group.captureGroup == current->second.captureGroup) result.push_back(id);
+
+    return result;
+}
+
+TakeEditResult planLinkedCompEdit(const Project& project, const TakeEdit& edit)
+{
+    const auto* whole = std::get_if<UseWholeTake>(&edit);
+    const auto* range = std::get_if<ReplaceCompRange>(&edit);
+    if (!whole && !range) return planTakeEdit(project, edit);
+
+    const auto& groupId = whole ? whole->groupId : range->groupId;
+    const auto ids = linkedTakeGroups(project, groupId);
+    if (ids.size() < 2) return planTakeEdit(project, edit);
+
+    const auto& original = project.takeGroups.at(groupId);
+    const auto& takeId = whole ? whole->takeId : range->section.takeId;
+    const auto take = std::ranges::find(original.takeOrder, takeId);
+    if (take == original.takeOrder.end()) return failure(groupId, "missing_linked_take", "함께 적용할 녹음 패스를 선택해주세요.");
+
+    const auto pass = static_cast<std::size_t>(take - original.takeOrder.begin());
+    struct Pass {
+        Id group, take;
+        TakeRange available;
+    };
+    std::vector<Pass> passes;
+    TakeRange overlap { {}, { std::numeric_limits<std::int64_t>::max() } };
+    for (const auto& id : ids) {
+        const auto& related = project.takeGroups.at(id);
+        if (pass >= related.takeOrder.size())
+            return failure(id, "missing_linked_take", "같은 녹음 패스가 없는 트랙이 있습니다.");
+
+        const auto& peer = related.takeOrder[pass];
+        const auto span = takeRange(project, related, peer);
+        if (!span) return failure(id, "invalid_take_range", "함께 선택할 테이크 범위를 계산할 수 없습니다.");
+
+        passes.push_back({ id, peer, *span });
+        overlap.begin = std::max(overlap.begin, span->begin);
+        overlap.end = std::min(overlap.end, span->end);
+    }
+    const auto selected = whole ? overlap : TakeRange { range->section.begin, range->section.end };
+    if (selected.begin < overlap.begin || selected.end > overlap.end || selected.end <= selected.begin || (range && range->section.wholeTake))
+        return failure(groupId, "invalid_linked_take_range", "모든 연결 트랙에 녹음된 공통 범위를 선택해주세요.");
+
+    Apply result;
+    for (const auto& peer : passes) {
+        const bool entire = whole && peer.available.begin == selected.begin && peer.available.end == selected.end;
+        const TakeSection section { peer.take, selected.begin, selected.end, entire };
+        if (whole) {
+            auto group = project.takeGroups.at(peer.group);
+            if (!validTakeSection(project, group, section))
+                return failure(peer.group, "invalid_linked_take_range", "공통 범위에 해당 트랙의 녹음 샘플이 없습니다.");
+
+            group.sections = { section };
+            result.commands.emplace_back(Put<TakeGroup> { peer.group, std::move(group), PutMode::replace });
+            continue;
+        }
+        auto planned = planTakeEdit(project, ReplaceCompRange { peer.group, section });
+        if (const auto* issues = std::get_if<ValidationIssues>(&planned)) return *issues;
+
+        auto& commands = std::get<Apply>(planned).commands;
+        result.commands.insert(result.commands.end(), std::make_move_iterator(commands.begin()), std::make_move_iterator(commands.end()));
+    }
+    return result;
+}
+
 CompClips compileCompClips(const Project& project)
 {
     CompClips result;
@@ -257,7 +344,42 @@ CompClips arrangementClips(const Project& project)
     auto arrangement = compileCompClips(project);
     arrangement.audio.insert(project.audioClips.begin(), project.audioClips.end());
     arrangement.midi.insert(project.midiClips.begin(), project.midiClips.end());
+
+    std::map<Id, MidiClip> windows;
+    for (auto& [id, clip] : arrangement.midi) {
+        if (!clip.loop) {
+            windows.emplace(id, std::move(clip));
+            continue;
+        }
+
+        visitClipWindows(clip.length, clip.loop, [&](const ClipWindow<Ticks>& window) {
+            windows.emplace(id + "/loop/" + std::to_string(window.playback.value), MidiClip { clip.trackId,
+                clip.patternId, { clip.position.value + window.playback.value }, { clip.sourceOffset.value + window.source.value },
+                window.length });
+        });
+    }
+    arrangement.midi = std::move(windows);
     return arrangement;
+}
+
+CompClips playbackClips(const Project& project)
+{
+    auto result = arrangementClips(project);
+    const auto frozen = [&](const auto& entry) { return project.tracks.at(entry.second.trackId).frozen.has_value(); };
+    std::erase_if(result.audio, frozen);
+    std::erase_if(result.midi, frozen);
+
+    for (const auto& [id, track] : project.tracks) {
+        if (!track.frozen) continue;
+
+        AudioClip audio;
+        audio.trackId = id;
+        audio.assetHash = track.frozen->assetHash;
+        audio.position = track.frozen->position;
+        audio.sourceLength = project.assets.at(audio.assetHash).length;
+        result.audio.emplace(id + "/frozen", std::move(audio));
+    }
+    return result;
 }
 
 }

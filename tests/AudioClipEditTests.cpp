@@ -1,5 +1,9 @@
 #include "project/AudioClipEdit.h"
+#include "project/ClipSelection.h"
+#include "project/ClipConsolidation.h"
 #include "project/TimeGrid.h"
+#include "project/MusicDiff.h"
+#include "project/ProjectDiff.h"
 
 #include <cmath>
 #include <iostream>
@@ -34,6 +38,113 @@ void reject(const Project& project, const AudioClipEdit& edit)
 {
     auto result = planAudioClipEdit(project, edit);
     require(std::holds_alternative<ValidationIssues>(result), "Invalid clip edit was accepted");
+}
+
+void testSampleTiming()
+{
+    auto original = fixture();
+    original.tempoMap.push_back({ "slower", { 1920 }, 60 });
+    Editor editor(original, "sample-timing");
+    require(editor.execute({ "adjust", "sample-timing", 0, plan(original, AdjustAudioSample { "clip", 120.0, 7 }) }).accepted,
+        "Sample timing edit failed");
+    const auto source = editor.snapshot().project;
+    const auto& clip = source->audioClips.at("clip");
+    require(source->schemaVersion == audioSampleProjectSchema && clip.sourceBpm == 120 && clip.transposeSemitones == 7,
+        "Sample timing fields did not enter the document");
+    require(std::abs(audioClipSecondsAtSample(*source, clip, 22050) - 1.0) < 0.000001
+        && std::abs(audioClipSecondsAtSample(*source, clip, 44100) - 2.0) < 0.000001
+        && std::abs(audioClipSampleAtSeconds(*source, clip, 1.5) - 33075) < 0.000001,
+        "Sample time mapping did not follow the new tempo");
+    const auto split = plan(*source, SplitAudioClip { "clip", "right", { 1920 } });
+    require(editor.execute({ "split", "sample-timing", 1, split }).accepted, "Tempo-aligned sample split failed");
+    const auto pieces = editor.snapshot().project;
+    const auto& left = pieces->audioClips.at("clip");
+    const auto& right = pieces->audioClips.at("right");
+    require(left.sourceLength.value == 22050 && right.sourceOffset.value == 26460 && right.sourceLength.value == 22050
+        && right.sourceBpm == clip.sourceBpm && right.transposeSemitones == clip.transposeSemitones
+        && std::abs(audioClipSecondsAtSample(*pieces, right, right.sourceLength.value) - 2.0) < 0.000001,
+        "Split at the tempo boundary lost source continuity");
+    require(editor.execute({ "undo-split", "sample-timing", 2, Undo {} }).accepted && *editor.snapshot().project == *source
+        && editor.execute({ "undo-adjust", "sample-timing", 3, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Undo failed to restore sample timing");
+
+    const auto changes = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *source));
+    require(changes.size() == 2, "Music diff lost the source tempo or pitch change");
+    auto rename = original;
+    rename.name = "independent name change";
+    const auto merged = mergeProjects(original, *source, rename);
+    require(merged.project && merged.project->name == rename.name && merged.project->audioClips.at("clip") == clip,
+        "Project merge lost sample timing");
+    const auto text = std::get<std::string>(writeProjectJson(*source));
+    require(std::get<Project>(readProjectJson(text)) == *source, "Sample timing did not survive save/reopen");
+
+    reject(original, AdjustAudioSample { "clip", 0.0, 0 });
+    reject(original, AdjustAudioSample { "clip", {}, 49 });
+}
+
+void testAudioConsolidationPlan()
+{
+    auto source = fixture();
+    auto& track = source.tracks.at("audio-a");
+    track.gainDb = -12;
+    track.pan = -0.5;
+    track.pluginChain.push_back("effect");
+    source.plugins.emplace("effect", Plugin { PluginFormat::vst3, "verified-test-effect" });
+    auto second = source.audioClips.at("clip");
+    second.position = { 4800 };
+    source.audioClips.emplace("second", second);
+    auto untouched = second;
+    untouched.trackId = "audio-b";
+    source.audioClips.emplace("untouched", untouched);
+
+    const auto plan = std::get<AudioConsolidation>(planClipConsolidation(source, { "clip", "second" }, [] { return "consolidated"; }));
+    require(plan.position.value == 960 && plan.renderPlan.frames == 144000 && plan.renderPlan.settings.bitDepth == 32,
+        "Consolidation failed to retain the gap or use floating-point WAV");
+    require(plan.renderProject.tracks.at("audio-a").gainDb == 0 && plan.renderProject.tracks.at("audio-a").pan == 0
+        && plan.renderProject.plugins.empty() && plan.renderProject.audioClips.size() == 2,
+        "Consolidation would bake a track effect, mixer setting or unselected clip");
+
+    const auto addedHash = std::string(64, 'c');
+    const auto edit = std::get<Apply>(finishAudioConsolidation(source, plan, addedHash));
+    Editor editor(source, "consolidation");
+    require(editor.execute({ "commit", "consolidation", 0, edit }).accepted, "Audio consolidation edit failed");
+    const auto output = editor.snapshot().project;
+    require(output->audioClips.size() == 2 && output->audioClips.at("consolidated").assetHash == addedHash
+        && output->audioClips.at("consolidated").position.value == 960
+        && output->audioClips.at("untouched") == untouched && output->tracks.at("audio-a") == track,
+        "Audio consolidation changed unselected clips or track settings");
+    require(editor.execute({ "undo", "consolidation", 1, Undo {} }).accepted && *editor.snapshot().project == source,
+        "Audio consolidation could not undo as one transaction");
+    require(std::holds_alternative<ValidationIssues>(planClipConsolidation(source, { "clip", "untouched" }, [] { return "unused"; })),
+        "Audio consolidation accepted clips on different tracks");
+}
+
+void testAudioClipLoop()
+{
+    const auto original = fixture();
+    Editor editor(original, "audio-loop");
+    auto loop = std::get<Apply>(planClipRepetition(original, "clip", 3));
+    require(editor.execute({ "repeat", "audio-loop", 0, loop }).accepted, "Audio loop transaction failed");
+    const auto repeated = editor.snapshot();
+    const auto& clip = repeated.project->audioClips.at("clip");
+    require(repeated.project->schemaVersion == clipLoopProjectSchema && clip.playbackLength().value == 132300
+        && clip.sourceLength.value == 44100 && clip.sourceOffset.value == 4410, "Audio loop altered its original source window");
+    require(std::abs(audioClipSecondsAtSample(*repeated.project, clip, clip.playbackLength().value) - 3.5) < 0.000001,
+        "Audio clip length did not include the repeats");
+
+    const auto split = plan(*repeated.project, SplitAudioClip { "clip", "second", { 3360 } });
+    require(editor.execute({ "split", "audio-loop", 1, split }).accepted, "Splitting on a repeated clip failed");
+    const auto divided = editor.snapshot();
+    const auto& first = divided.project->audioClips.at("clip");
+    const auto& second = divided.project->audioClips.at("second");
+    require(first.playbackLength().value == 55125 && first.fadeOut.value == 0 && second.playbackLength().value == 77175
+        && second.loop->phase.value == 11025 && second.sourceOffset == clip.sourceOffset && second.fadeIn.value == 0,
+        "Splitting repeated audio lost source continuity or outer fades");
+    const auto bytes = std::get<std::string>(writeProjectJson(*divided.project));
+    require(std::get<Project>(readProjectJson(bytes)) == *divided.project, "Audio loop did not survive save and reopen");
+    require(editor.execute({ "undo-split", "audio-loop", 2, Undo {} }).accepted && *editor.snapshot().project == *repeated.project
+        && editor.execute({ "undo-loop", "audio-loop", 3, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Audio loop edits lost their Undo states");
 }
 
 void run()
@@ -140,6 +251,6 @@ void run()
 
 int main()
 {
-    try { run(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -1,17 +1,25 @@
 #pragma once
 #include "DesktopController.h"
 
+#include <array>
+
 namespace ayotbi::desktop {
 class PianoRoll final : public juce::Component {
 public:
     explicit PianoRoll(DesktopController&);
     void setClip(project::Id);
+    void setComparisonClips(std::set<project::Id>);
+    void setFolded(bool);
+    void setStepInput(bool enabled) { stepInput_ = enabled; }
+    [[nodiscard]] int pitchAtY(int y) const;
+    [[nodiscard]] int yForPitch(int pitch) const;
     void refresh();
     [[nodiscard]] const project::Id& clipId() const { return clipId_; }
     [[nodiscard]] const std::set<project::Id>& selectedNotes() const { return selected_; }
     void selectNotes(std::set<project::Id>);
     [[nodiscard]] juce::Rectangle<float> noteBounds(const project::Id&) const;
-    void quantizeSelected();
+    [[nodiscard]] project::Ticks snapStep(const project::Project&) const;
+    void showQuantizeOptions();
     void deleteSelected();
     void selectAll();
     void paint(juce::Graphics&) override;
@@ -31,12 +39,28 @@ private:
         bool resize = false;
         project::Ticks snapStep;
     };
+    struct QuantizePreview {
+        project::ProjectSnapshot source;
+        std::map<project::Id, project::Note> notes;
+    };
+
     [[nodiscard]] const project::Pattern* pattern(const project::ProjectSnapshot&) const;
     [[nodiscard]] juce::Rectangle<float> bounds(const project::Note&, int ticksPerQuarter) const;
+    [[nodiscard]] juce::Rectangle<float> noteRectangle(long double ticks, project::Ticks length,
+        int pitch, int ticksPerQuarter) const;
+    void refreshPitches(const project::Project&, const project::Pattern*);
+    void insertStepNote(int pitch);
+    void paintComparison(juce::Graphics&, const project::Project&, juce::Rectangle<int> visible) const;
     DesktopController& controller_;
     project::Id clipId_;
-    std::set<project::Id> selected_;
+    std::set<project::Id> selected_, comparisonClips_;
     std::optional<Gesture> gesture_;
+    std::optional<QuantizePreview> quantizePreview_;
+    std::array<int, 128> pitchRows_ {};
+    std::array<int, 128> rowForPitch_ {};
+    int rowCount_ = 128;
+    bool folded_ = false, stepInput_ = false;
     double pixelsPerQuarter_ = 48;
+    long double viewStart_ = 0, activePatternOffset_ = 0;
 };
 }

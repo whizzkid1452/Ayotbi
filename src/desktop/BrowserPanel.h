@@ -2,6 +2,7 @@
 
 #include "DesktopController.h"
 #include "Icons.h"
+#include "SampleMetadata.h"
 
 namespace ayotbi::desktop {
 
@@ -40,16 +41,22 @@ private:
     juce::var getDragSourceDescription(const juce::SparseSet<int>& rows) override;
     void insertSound(int row);
     void previewSound();
+    void startSamplePreview(const juce::File&);
     void addFolder();
     void removeFolder(int place);
     void selectPlace(int place);
     void refreshSounds();
+    void editSampleMetadata();
+    void editSampleFilter();
+    [[nodiscard]] const SampleMetadata& metadata(const juce::File&) const;
     void refreshState();
     void storePlaces();
     [[nodiscard]] Source sourceOf(int place) const;
 
     DesktopController& controller_;
     juce::PropertiesFile& settings_;
+    SampleLibrary sampleLibrary_;
+    SampleFilter sampleFilter_;
     juce::StringArray favourites_, recent_, folders_;
     int place_ = 0;
     std::unique_ptr<Places> placesModel_;
@@ -57,9 +64,12 @@ private:
     juce::Label title_, placesTitle_, soundEmpty_;
     IconButton addFolder_ { Icon::plus, juce::String::fromUTF8("폴더 추가") };
     juce::TextEditor soundSearch_;
+    juce::TextButton filter_ { juce::String::fromUTF8("필터…") };
+    juce::TextButton editMetadata_ { juce::String::fromUTF8("태그·BPM·키…") };
     juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };
     juce::TextButton favourite_ { juce::String::fromUTF8("즐겨찾기") };
     juce::TextButton autoPreview_ { juce::String::fromUTF8("자동") };
+    juce::ToggleButton matchPreview_ { juce::String::fromUTF8("곡 템포·키에 맞춰 듣기") };
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") };
     juce::TimeSliceThread soundScan_ { "Sound library" };
     juce::WildcardFileFilter soundFilter_ { "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", "*", "Audio" };

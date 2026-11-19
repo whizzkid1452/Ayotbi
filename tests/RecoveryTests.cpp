@@ -50,6 +50,12 @@ void testSnapshotsAndTakes()
     project::Editor editor(model(), "activation");
     const auto published = success(store.save(editor.snapshot(), {})); const auto document = readFile(folder.root / "project.json");
     require(editor.execute({ "rename", "activation", 0, project::Apply { { project::SetSettings { "저장 전 편집" } } } }).accepted, "Cannot prepare edit");
+    auto grouped = editor.snapshot().project->tracks.at("a");
+    grouped.folderId = "recovery-folder";
+    require(editor.execute({ "group", "activation", 1, project::Apply { {
+        project::Put<project::TrackFolder> { "recovery-folder", { "보컬", {}, true, true } },
+        project::Put<project::Track> { "a", std::move(grouped), project::PutMode::replace }
+    } } }).accepted, "Cannot prepare folder recovery");
     const auto before = editor.snapshot();
     auto r = record(); r.source = before; r.baseDocumentHash = published.documentHash; r.kind = storage::RecoveryKind::pluginSnapshot;
     const auto saved = success(recovery.save(r));

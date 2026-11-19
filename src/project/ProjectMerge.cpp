@@ -196,13 +196,14 @@ std::optional<std::string> objectPolicy(const std::string& path, const Sides& va
 
     if (directObject(path, "/audioClips/")) {
         constexpr std::array source { "assetHash" };
-        constexpr std::array window { "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples" };
+        constexpr std::array window { "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples",
+            "sourceBpm", "transposeSemitones", "loop" };
         if (changes(source) && ((!fieldsEqual(base, left, source) && !fieldsEqual(base, right, window))
             || (!fieldsEqual(base, right, source) && !fieldsEqual(base, left, window)))) return "audio_source_context";
     }
     if (directObject(path, "/midiClips/")) {
         constexpr std::array source { "patternId" };
-        constexpr std::array window { "sourceOffsetTicks", "lengthTicks" };
+        constexpr std::array window { "sourceOffsetTicks", "lengthTicks", "loop" };
         if (changes(source) && ((!fieldsEqual(base, left, source) && !fieldsEqual(base, right, window))
             || (!fieldsEqual(base, right, source) && !fieldsEqual(base, left, window)))) return "midi_source_context";
     }
@@ -441,7 +442,8 @@ private:
         if (equal(values.base, values.right)) return copy(values.left);
 
         constexpr std::string_view controls = "/controls";
-        if (path == "/markers" || path == "/takeGroups" || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
+        if (path == "/markers" || path == "/takeGroups" || path == "/trackFolders"
+            || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
             const auto empty = Json::object();
             return object(path, { values.base ? values.base : &empty,
                 values.left ? values.left : &empty, values.right ? values.right : &empty });
@@ -455,7 +457,8 @@ private:
                 return conflict(path, "order_context", values, &ordered.members);
             }
 
-            if (values.base->is_object() && values.left->is_object() && values.right->is_object()) {
+            // Root and scale describe one musical key.
+            if (path != "/musicalKey" && values.base->is_object() && values.left->is_object() && values.right->is_object()) {
                 if (const auto policy = objectPolicy(path, values)) return conflict(path, *policy, values);
                 return object(path, values);
             }

@@ -7,8 +7,11 @@
 #include "ShellParts.h"
 #include "Timeline.h"
 #include "SourceControlPanel.h"
+#include "ShortcutSettings.h"
 
 namespace ayotbi::desktop {
+
+struct WorkspaceLayout;
 
 // The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
 // the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
@@ -31,7 +34,7 @@ public:
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
     void save() { controller_.save(); }
     [[nodiscard]] DesktopController& controller() { return controller_; }
-    enum class DetailTab { clip, device, mixer, automation };
+    enum class DetailTab { clip, device, mixer, automation, takes };
     void showSidebar(SidebarView);
     void openDetail(DetailTab);
     // Opens the branch picker the status bar branch item shows.
@@ -46,6 +49,8 @@ public:
 
 private:
     void timerCallback() override;
+    bool playComputerKey(const juce::KeyPress&);
+    void releaseComputerKeys();
     void refresh();
     void refreshProjectPreferences();
     void storeProjectPreferences();
@@ -70,7 +75,25 @@ private:
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
     void chooseOpenProject();
+    void choosePackDestination();
+    void showMissingMedia();
+    void showShortcutSettings();
+    void showProjectTemplates();
+    void showWorkspaceLayouts();
+    void saveWorkspaceLayout();
+    void chooseLayoutToDelete();
+    [[nodiscard]] WorkspaceLayout captureWorkspaceLayout() const;
+    void applyWorkspaceLayout(const WorkspaceLayout&);
+    void createDefaultProject();
+    void createFromTemplate(const juce::String& id);
+    void saveProjectTemplate();
+    void chooseTemplateDefault();
+    void chooseTemplateArchive(bool archive);
+    [[nodiscard]] juce::File templateFolder(const juce::String& id) const;
+    void runShortcut(ShortcutAction);
+    [[nodiscard]] juce::String shortcutLabel(ShortcutAction) const;
     void selectInputTrack(const project::Id&, bool monitor);
+    [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
     void toggleRecord();
     void openProject(const juce::File&);
     void applyCrossfade();
@@ -80,6 +103,7 @@ private:
     Timeline timeline_;
     SourceControlPanel sourceControl_;
     juce::ApplicationProperties preferences_;
+    ShortcutSettings shortcuts_;
     std::unique_ptr<BrowserPanel> browser_;
     ReviewsView reviews_;
     ActivityBar activity_;
@@ -113,7 +137,8 @@ private:
     juce::TextButton import_ { juce::String::fromUTF8("오디오 가져오기") }, save_ { juce::String::fromUTF8("저장") },
         undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, demo_ { juce::String::fromUTF8("데모 열기") };
     ControlBar controlBar_ { controller_ };
-    project::Id armedTrack_;
+    std::map<int, int> computerNotes_;
+    std::set<project::Id> armedTracks_;
     project::Id inputGeneration_;
     juce::TextButton markers_ { juce::String::fromUTF8("마커") };
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
@@ -121,7 +146,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
 
-    juce::TextButton render_ { juce::String::fromUTF8("WAV 내보내기·청취") };
+    juce::TextButton render_ { juce::String::fromUTF8("오디오 내보내기·청취") };
     juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
     juce::TextButton plugins_ { juce::String::fromUTF8("장치") };
     juce::TextButton automation_ { juce::String::fromUTF8("자동화") };

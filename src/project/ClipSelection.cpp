@@ -1,4 +1,5 @@
 #include "ClipSelection.h"
+#include "ClipLoop.h"
 #include "AudioClipEdit.h"
 #include "MidiEdit.h"
 #include "TakeEdit.h"
@@ -15,6 +16,34 @@ ValidationIssues failure(const Id& id, const char* code, const char* message)
     return { { "clips/" + id, code, message } };
 }
 
+}
+
+ClipEditPlan planClipRepetition(const Project& project, const Id& id, int count)
+{
+    if (count < 1 || count > maxClipRepetitions)
+        return failure(id, "invalid_repetitions", "클립 반복 횟수가 유효하지 않습니다.");
+
+    const auto repeat = [&](auto clip, auto period) -> ClipEditPlan {
+        if (period.value <= 0 || period.value > std::numeric_limits<std::int64_t>::max() / count)
+            return failure(id, "invalid_repeat_length", "클립의 반복 범위가 너무 깁니다.");
+
+        clip.loop.reset();
+        if (count > 1) clip.loop = ClipLoop<decltype(period)> { {}, { period.value * count } };
+        if constexpr (requires { clip.fadeIn; }) {
+            const auto length = clip.playbackLength().value;
+            clip.fadeIn.value = std::min(clip.fadeIn.value, length);
+            clip.fadeOut.value = std::min(clip.fadeOut.value, length - clip.fadeIn.value);
+        }
+
+        return Apply { { Put<decltype(clip)> { id, std::move(clip), PutMode::replace } } };
+    };
+
+    if (const auto found = project.audioClips.find(id); found != project.audioClips.end())
+        return repeat(found->second, found->second.sourceLength);
+    if (const auto found = project.midiClips.find(id); found != project.midiClips.end())
+        return repeat(found->second, found->second.length);
+
+    return failure(id, "missing_clip", "반복할 클립을 찾을 수 없습니다.");
 }
 
 ClipEditPlan planMoveClips(const Project& project, std::span<const ClipMove> moves)
@@ -72,16 +101,14 @@ std::variant<ClipClipboard, ValidationIssues> copyClips(const ProjectSnapshot& s
     for (const auto& id : ids) {
         if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
             const auto& clip = audio->second;
-            const auto& asset = project.assets.at(clip.assetHash);
-            const auto end = ticksAtSeconds(project, secondsAtTicks(project, clip.position)
-                + static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz);
+            const auto end = ticksAtSeconds(project, audioClipSecondsAtSample(project, clip, clip.playbackLength().value));
             if (!end) return failure(id, "invalid_range", "The audio clip range cannot be expressed in ticks");
 
             result.begin = std::min(result.begin, clip.position);
             result.end = std::max(result.end, *end);
         } else if (const auto midi = project.midiClips.find(id); midi != project.midiClips.end()) {
             result.begin = std::min(result.begin, midi->second.position);
-            result.end = std::max(result.end, Ticks { midi->second.position.value + midi->second.length.value });
+            result.end = std::max(result.end, Ticks { midi->second.position.value + midi->second.playbackLength().value });
         } else {
             return failure(id, "missing_clip", "A selected clip is unavailable");
         }
@@ -90,7 +117,7 @@ std::variant<ClipClipboard, ValidationIssues> copyClips(const ProjectSnapshot& s
 }
 
 std::variant<PastedClips, ValidationIssues> planPasteClips(
-    const Project& project, const ClipClipboard& clipboard, Ticks position, const std::function<Id()>& newId)
+    const Project& project, const ClipClipboard& clipboard, Ticks position, const std::function<Id()>& newId, MidiPasteMode mode)
 {
     if (project.id != clipboard.source->id)
         return failure({}, "different_project", "Paste clips into their original project");
@@ -105,6 +132,9 @@ std::variant<PastedClips, ValidationIssues> planPasteClips(
         const auto clipId = newId();
         result.ids.insert(clipId);
         if (const auto audio = clipboard.source->audioClips.find(id); audio != clipboard.source->audioClips.end()) {
+            if (mode == MidiPasteMode::linkPattern)
+                return failure(id, "invalid_alias_selection", "연결 복제하려면 MIDI 클립을 선택해주세요.");
+
             auto clip = audio->second;
             clip.position = relocated(clip.position);
             if (!project.assets.contains(clip.assetHash) && restoredAssets.insert(clip.assetHash).second)
@@ -112,6 +142,15 @@ std::variant<PastedClips, ValidationIssues> planPasteClips(
             result.edit.commands.push_back(Put<AudioClip> { clipId, std::move(clip) });
         } else {
             auto clip = clipboard.source->midiClips.at(id);
+            clip.position = relocated(clip.position);
+            if (mode == MidiPasteMode::linkPattern) {
+                if (!project.patterns.contains(clip.patternId))
+                    return failure(id, "missing_alias_pattern", "연결할 MIDI 패턴을 찾을 수 없습니다.");
+
+                result.edit.commands.push_back(Put<MidiClip> { clipId, std::move(clip) });
+                continue;
+            }
+
             const auto& sourcePattern = clipboard.source->patterns.at(clip.patternId);
             Pattern pattern { sourcePattern.length, {} };
             for (const auto& [noteId, note] : sourcePattern.notes) {
@@ -119,7 +158,6 @@ std::variant<PastedClips, ValidationIssues> planPasteClips(
                 if (!pattern.notes.emplace(newId(), note).second)
                     return failure(id, "duplicate_id", "Pasted notes require unique IDs");
             }
-            clip.position = relocated(clip.position);
             for (const auto& [eventId, event] : sourcePattern.controls) {
                 (void)eventId;
                 if (!pattern.controls.emplace(newId(), event).second)

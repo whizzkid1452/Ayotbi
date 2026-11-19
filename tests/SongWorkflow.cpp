@@ -3,6 +3,8 @@
 #include "desktop/DesktopController.h"
 #include "project/TimeGrid.h"
 #include "render/RenderJob.h"
+#include "storage/JuceFilePath.h"
+#include "storage/PluginPreset.h"
 
 #include <array>
 #include <cmath>
@@ -103,7 +105,10 @@ public:
     }
 
 private:
-    enum class Phase { audio, midi, instrument, saveAndRender, finalReopen };
+    enum class Phase {
+        audio, midi, instrument, presetSaved, presetEdited, presetApplied, wrongPresetRejected,
+        saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered
+    };
 
     void arrangeAudio()
     {
@@ -143,6 +148,23 @@ private:
         phase_ = Phase::instrument;
     }
 
+    void exportPreset()
+    {
+        const auto source = controller_->snapshot();
+        require(source.project->plugins.size() == 1 && controller_->hasTrackInstrument(midiTrack_, source),
+            "The VST3 is not ready for preset capture");
+        presetPlugin_ = source.project->plugins.begin()->first;
+        const auto controls = controller_->pluginParameters(presetPlugin_);
+        const auto gain = std::ranges::find_if(controls, [](const auto& entry) { return entry.second == "Gain"; });
+        require(gain != controls.end(), "The preset fixture needs the VST3 gain control");
+        presetParameter_ = gain->first;
+        const auto value = controller_->pluginParameterValue(presetPlugin_, presetParameter_);
+        require(value.has_value(), "The runtime gain value is missing");
+        originalGain_ = *value;
+        controller_->exportPluginPreset(presetPlugin_, presetFile_, source);
+        phase_ = Phase::presetSaved;
+    }
+
     void saveSong()
     {
         const auto source = controller_->snapshot();
@@ -152,7 +174,7 @@ private:
         settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
         settings_.stems = { audioTrack_, midiTrack_ };
         require(std::abs(settings_.endSeconds - 3.0) < 0.000001, "Song arrangement length differs");
-        controller_->exportWav(settings_, output_);
+        controller_->exportAudio(settings_, output_);
         require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
         renderSong();
     }
@@ -167,7 +189,7 @@ private:
             require(controller_->execute(std::get<project::Apply>(std::move(planned))), "Cannot set the song meter");
         }
 
-        controller_->saveAndExportWav(settings_, output_);
+        controller_->saveAndExportAudio(settings_, output_);
         phase_ = Phase::saveAndRender;
     }
 
@@ -194,7 +216,7 @@ private:
 
         settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
         require(std::abs(settings_.endSeconds - 4.75) < 0.000001, "Variable-tempo arrangement length differs");
-        controller_->saveAndExportWav(settings_, output_);
+        controller_->saveAndExportAudio(settings_, output_);
     }
 
     void verifyWavs(const juce::File& folder, int frames)
@@ -225,6 +247,50 @@ private:
         require(error < 0.00001, "Full mix does not match the sum of the audible stems");
     }
 
+    void saveProductionSong()
+    {
+        auto source = controller_->snapshot();
+        const auto audio = std::ranges::find_if(source.project->audioClips, [](const auto& entry) {
+            return entry.second.position == project::Ticks {};
+        });
+        require(audio != source.project->audioClips.end(), "Sample clip is missing");
+        const auto audioId = audio->first;
+        require(controller_->editClip(project::AdjustAudioSample { audioId, 90.0, 0 }, source), "Cannot match the sample tempo");
+        source = controller_->snapshot();
+        require(std::abs(project::audioClipSecondsAtSample(*source.project, source.project->audioClips.at(audioId), 48000) - 0.75) < 0.0001,
+            "The sample did not follow song tempo");
+
+        const auto midiId = source.project->midiClips.begin()->first;
+        require(controller_->editMidi(project::AddMidiNote { midiId, "edited-note", { { 720 }, { 120 }, 72, 96 } }, source),
+            "Cannot add a note in the project");
+        const auto edited = controller_->snapshot();
+        require(controller_->applyClipCommands(project::planClipRepetition(*edited.project, midiId, 2), edited),
+            "Cannot repeat the edited MIDI clip");
+
+        const auto repeated = controller_->snapshot();
+        const auto copied = std::get<project::ClipClipboard>(project::copyClips(repeated, { midiId }));
+        auto pasted = std::get<project::PastedClips>(project::planPasteClips(*repeated.project, copied, copied.end,
+            [] { return juce::Uuid().toString().toStdString(); }));
+        const auto pastedId = *pasted.ids.begin();
+        require(controller_->applyClipCommands(std::move(pasted.edit), repeated), "Cannot add the repeated arrangement section");
+
+        const auto beforeConsolidation = controller_->snapshot();
+        controller_->consolidateClips({ midiId, pastedId });
+        const auto consolidated = controller_->snapshot();
+        require(consolidated.project->midiClips.size() == 1, "Cannot consolidate the repeated MIDI clips");
+        const auto& clip = consolidated.project->midiClips.begin()->second;
+        const auto& notes = consolidated.project->patterns.at(clip.patternId).notes;
+        require(!clip.loop && std::ranges::count_if(notes, [](const auto& entry) { return entry.second.pitch == 72; }) == 4,
+            "MIDI consolidation lost the edited notes from one or more cycles");
+        require(controller_->execute(project::Undo {}) && *controller_->snapshot().project == *beforeConsolidation.project
+            && controller_->execute(project::Redo {}) && *controller_->snapshot().project == *consolidated.project,
+            "MIDI consolidation did not round-trip through Undo/Redo");
+
+        settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
+        controller_->save();
+        phase_ = Phase::productionSaved;
+    }
+
     void timerCallback() override
     {
         try {
@@ -240,6 +306,45 @@ private:
                 loadInstrument();
                 break;
             case Phase::instrument:
+                exportPreset();
+                break;
+            case Phase::presetSaved: {
+                const auto preset = stored(storage::readPluginPreset(storage::filePath(presetFile_)));
+                require(!preset.bytes.empty() && std::abs(preset.parameters.at(presetParameter_) - originalGain_) < 0.001,
+                    "VST3 preset did not capture the original state bytes and gain");
+                auto wrong = preset;
+                wrong.identifier = "another-vst3";
+                (void)stored(storage::writePluginPreset(storage::filePath(wrongPreset_), wrong));
+                controller_->setPluginParameter(presetPlugin_, presetParameter_, editedGain_, controller_->snapshot());
+                phase_ = Phase::presetEdited;
+                break;
+            }
+            case Phase::presetEdited: {
+                const auto source = controller_->snapshot();
+                const auto& controls = source.project->plugins.at(presetPlugin_).parameterSettings();
+                const auto edited = controls.find(presetParameter_);
+                if (edited == controls.end() || std::abs(edited->second - editedGain_) >= 0.001) return;
+
+                controller_->applyPluginPreset(presetPlugin_, presetFile_, source);
+                phase_ = Phase::presetApplied;
+                break;
+            }
+            case Phase::presetApplied: {
+                const auto check = [&](double gain) {
+                    const auto actual = controller_->pluginParameterValue(presetPlugin_, presetParameter_);
+                    return actual && std::abs(*actual - gain) < 0.001;
+                };
+                require(check(originalGain_) && controller_->snapshot().project->plugins.at(presetPlugin_).stateHash,
+                    "Applying the preset did not replace the runtime state");
+                require(controller_->execute(project::Undo {}) && check(editedGain_), "Preset Undo did not restore the live gain");
+                require(controller_->execute(project::Redo {}) && check(originalGain_), "Preset Redo did not restore the applied gain");
+                presetApplied_ = controller_->snapshot().project;
+                controller_->applyPluginPreset(presetPlugin_, wrongPreset_, controller_->snapshot());
+                phase_ = Phase::wrongPresetRejected;
+                break;
+            }
+            case Phase::wrongPresetRejected:
+                require(controller_->snapshot().project == presetApplied_, "A preset from a different VST3 changed the project");
                 saveSong();
                 break;
             case Phase::saveAndRender: {
@@ -283,9 +388,33 @@ private:
             case Phase::finalReopen:
                 require(*controller_->snapshot().project == saved_.project && !controller_->dirty() && !controller_->canUndo(),
                     "Reopen lost the arrangement or retained stale Undo");
-                stopTimer();
-                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4, 6/8, 5/4, 7/8 and mid-song tempo/meter changes, reopen");
+                saveProductionSong();
                 break;
+            case Phase::productionSaved:
+                saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                require(!controller_->dirty() && *controller_->snapshot().project == saved_.project, "Production song did not save");
+                controller_->open(song_);
+                phase_ = Phase::productionReopened;
+                break;
+            case Phase::productionReopened:
+                require(!controller_->dirty() && *controller_->snapshot().project == saved_.project,
+                    "Reopening lost sample timing or consolidated MIDI");
+                controller_->exportAudio(settings_, output_);
+                phase_ = Phase::productionRendered;
+                break;
+            case Phase::productionRendered: {
+                const auto folder = controller_->lastRenderFolder();
+                require(folder.isDirectory() && folder != lastVerifiedFolder_,
+                    "Reopened production song did not export: " + controller_->renderStatus().toStdString());
+                const auto verified = render::verifyPackage(folder);
+                require(verified.sourceDocumentHash == saved_.documentHash && verified.source == saved_.project,
+                    "WAV does not match the reopened song");
+                const auto wav = readWav(folder.getChildFile("mix.wav"), static_cast<int>(verified.plan.frames));
+                require(wav.getRMSLevel(0, 5000, 10000) > 0.02f, "The reopened production WAV is silent");
+                stopTimer();
+                completion_(true, "Blank song to verified WAV passed: tempo-matched sample, edited and repeated MIDI, consolidation, Undo/Redo, save, reopen and export with VST3");
+                break;
+            }
             }
         } catch (const std::exception& error) {
             stopTimer();
@@ -297,7 +426,11 @@ private:
     const juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-song-" + juce::Uuid().toString());
     const juce::File song_ = root_.getChildFile("song"), output_ = root_.getChildFile("exports");
     std::unique_ptr<DesktopController> controller_;
-    project::Id audioTrack_, midiTrack_;
+    project::Id audioTrack_, midiTrack_, presetPlugin_, presetParameter_;
+    const juce::File presetFile_ = root_.getChildFile("original.ayotbi-preset"), wrongPreset_ = root_.getChildFile("wrong.ayotbi-preset");
+    std::shared_ptr<const project::Project> presetApplied_;
+    double originalGain_ = 0.0;
+    static constexpr float editedGain_ = 0.7f;
     storage::StoredProject saved_;
     project::RenderSettings settings_;
     juce::File lastVerifiedFolder_;

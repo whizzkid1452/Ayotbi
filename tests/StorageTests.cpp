@@ -1,4 +1,6 @@
+#include "storage/PluginPreset.h"
 #include "storage/ProjectStore.h"
+#include "storage/RecoveryStore.h"
 
 #include <fstream>
 #include <iostream>
@@ -102,7 +104,51 @@ void testContentAndSave()
     expectError(store.load(), "missing_content");
     expectError(store.save(full, saved.documentHash), "missing_content");
     require(read(document) == originalBytes, "Missing content cannot replace last document");
-    success(store.importContent(ContentKind::audio, source));
+    const auto report = success(store.missingAudio());
+    require(report.documentHash == saved.documentHash && report.assets.size() == 1 && report.assets.front().hash == audioHash
+        && report.assets.front().tracks == std::vector<std::string> { "보컬" }, "Missing audio report lost document identity or usage");
+    const auto wrong = temp.path / "wrong.wav";
+    write(wrong, wav() + "different");
+    expectError(store.relinkAudio(audioHash, wrong, saved.documentHash), "replacement_hash_mismatch");
+    expectError(store.relinkAudio(audioHash, source, std::string(64, 'a')), "stale_document");
+    expectError(store.relinkAudio(audioHash, source, saved.documentHash, [] { return true; }), "cancelled");
+    require(!fs::exists(store.contentPath(ContentKind::audio, audioHash)), "Rejected or cancelled relink created an asset");
+
+    success(store.relinkAudio(audioHash, source, saved.documentHash));
+    require(success(store.missingAudio()).assets.empty() && success(store.load()).documentHash == saved.documentHash,
+        "Relinking did not restore the exact saved document");
+
+    const auto packed = temp.path / "Portable";
+    const auto cancelled = temp.path / "Cancelled";
+    expectError(store.pack(cancelled, saved.documentHash, [] { return true; }), "cancelled");
+    require(!fs::exists(cancelled), "Cancelled packing published a directory");
+    require(success(store.pack(packed, saved.documentHash)) == packed && !fs::exists(packed / ".local"),
+        "Packing copied local state or did not publish an independent folder");
+    ProjectStore portable(packed);
+    require(read(packed / "project.json") == originalBytes && success(portable.load()).project == project
+        && read(portable.contentPath(ContentKind::pluginState, pluginHash)) == "abc", "Portable folder lost document, audio or plugin state");
+    expectError(store.pack(packed, saved.documentHash), "pack_destination");
+    require(read(packed / "project.json") == originalBytes && read(source) == wav(), "Packing changed source or existing destination");
+
+    const auto templatePath = temp.path / "Template";
+    expectError(store.pack(templatePath, saved.documentHash, {}, ProjectIdentity { project.id, "Copy" }), "project_identity");
+    require(!fs::exists(templatePath), "Project copy published a duplicate identity");
+
+    success(store.packSnapshot(templatePath, full, ProjectIdentity { "template-id", "보컬 템플릿" }));
+    ProjectStore templateStore(templatePath);
+    const auto templateDocument = success(templateStore.load());
+    auto expectedTemplate = project;
+    expectedTemplate.id = "template-id";
+    expectedTemplate.name = "보컬 템플릿";
+    require(templateDocument.project == expectedTemplate && templateDocument.documentHash != saved.documentHash,
+        "Template lost the original content or retained its identity");
+
+    const auto copy = temp.path / "New project";
+    success(templateStore.pack(copy, templateDocument.documentHash, {}, ProjectIdentity { "new-project-id", "보컬 템플릿" }));
+    expectedTemplate.id = "new-project-id";
+    require(success(ProjectStore(copy).load()).project == expectedTemplate && read(document) == originalBytes,
+        "Template clone changed the original project or lost its copied tracks, audio or plugin state");
+
     auto future = originalBytes;
     future.replace(future.find("\"schemaVersion\": 1"), std::string("\"schemaVersion\": 1").size(), ("\"schemaVersion\": " + std::to_string(ayotbi::project::latestProjectSchema + 1)));
     write(document, future);
@@ -110,12 +156,74 @@ void testContentAndSave()
     require(read(document) == future, "Unsupported schema is preserved for a compatible reader");
 }
 
+void testUnusedMediaArchive()
+{
+    TempDirectory temp;
+    const auto root = temp.path / "project";
+    ProjectStore store(root);
+    const auto makeAudio = [&](char variant) {
+        const auto source = temp.path / "input.wav";
+        auto bytes = wav();
+        bytes.back() = variant;
+        write(source, bytes);
+        return success(store.importContent(ContentKind::audio, source));
+    };
+
+    const auto savedHash = makeAudio('s');
+    const auto recoveryHash = makeAudio('r');
+    const auto editingHash = makeAudio('e');
+    const auto indexHash = makeAudio('i');
+    const auto orphanHash = makeAudio('o');
+
+    auto withAsset = [&](const std::string& hash, Revision revision) {
+        auto project = *snapshot("Media archive").project;
+        project.assets.emplace(hash, AudioAsset { 48000, 1, { 2 } });
+        return ProjectSnapshot { std::make_shared<const Project>(std::move(project)), "generation", revision };
+    };
+
+    const auto past = success(store.save(withAsset(savedHash, 1), std::nullopt));
+    const auto current = success(store.save(snapshot("Current"), past.documentHash));
+    RecoveryRecord record;
+    record.source = withAsset(recoveryHash, 2);
+    record.baseDocumentHash = current.documentHash;
+    success(RecoveryStore(root).save(record));
+    const auto tracked = [&]() -> StoreResult<std::set<std::string>> { return std::set { indexHash }; };
+
+    const auto archive = success(store.quarantineUnusedAudio({ editingHash }, tracked));
+    require(archive.files == 1 && archive.bytes == wav().size(), "Quarantine did not choose only the orphan");
+    for (const auto& hash : { savedHash, recoveryHash, editingHash, indexHash })
+        require(fs::is_regular_file(store.contentPath(ContentKind::audio, hash)), "A protected asset was moved");
+
+    const auto active = store.contentPath(ContentKind::audio, orphanHash);
+    const auto retained = root / ".local/unused-media" / active.filename();
+    const auto items = success(store.archivedAudio());
+    require(items.size() == 1 && items.front().hash == orphanHash && !fs::exists(active), "Media archive entry is missing");
+    write(active, "another file");
+    expectError(store.restoreArchivedAudio(orphanHash), "media_already_present");
+    require(read(active) == "another file" && fs::exists(retained), "Conflicting restore altered either copy");
+    fs::remove(active);
+
+    success(store.restoreArchivedAudio(orphanHash));
+    auto expected = wav();
+    expected.back() = 'o';
+    require(read(active) == expected && success(store.archivedAudio()).empty(), "Restore changed the original bytes");
+    require(success(store.load()).documentHash == current.documentHash, "Media archive changed project.json");
+
+    write(root / ".local/snapshots" / (past.documentHash + ".json"), "{}");
+    expectError(store.quarantineUnusedAudio({}, tracked), "snapshot_hash_mismatch");
+    require(read(active) == expected, "An invalid snapshot allowed quarantine");
+}
+
 void testInterruptedSaves()
 {
     for (int i = 0; i < 5; ++i) {
         TempDirectory temp; ProjectStore store(temp.path);
         const auto before = snapshot("before");
-        const auto after = snapshot("after", 1);
+        auto after = snapshot("after", 1);
+        auto keyed = *after.project;
+        keyed.schemaVersion = musicalKeyProjectSchema;
+        keyed.musicalKey = MusicalKey { 9, Scale::naturalMinor };
+        after.project = std::make_shared<const Project>(std::move(keyed));
         const auto oldHash = success(store.save(before, std::nullopt)).documentHash;
         const auto stage = static_cast<SaveStage>(i);
         const auto interrupted = store.save(after, oldHash, [&](SaveStage current) {
@@ -137,6 +245,33 @@ void testInterruptedSaves()
     }), "storage_io");
     const auto recovered = success(firstStore.load());
     require(recovered.project.name == "first" && recovered.recovered, "Interrupted first save recovers prepared snapshot");
+}
+
+void testSampleTimingRecovery()
+{
+    TempDirectory temp;
+    ProjectStore store(temp.path / "song");
+    const auto before = snapshot("before");
+    const auto original = success(store.save(before, {}));
+    const auto audio = temp.path / "sample.wav";
+    write(audio, wav());
+
+    auto timed = *before.project;
+    timed.schemaVersion = clipLoopProjectSchema;
+    const auto hash = success(store.importContent(ContentKind::audio, audio));
+    timed.assets.emplace(hash, AudioAsset { 48000, 1, { 2 } });
+    timed.trackOrder = { "audio" };
+    timed.tracks.emplace("audio", Track { "Sample" });
+    timed.routes.emplace("sample-route", Route { "audio" });
+    timed.audioClips.emplace("sample-clip", AudioClip { "audio", hash, {}, {}, { 2 }, {}, {}, 0.0, 90.0, 7,
+        ClipLoop<Samples> { { 1 }, { 5 } } });
+    const ProjectSnapshot adjusted { std::make_shared<const Project>(timed), before.generation, before.revision + 1 };
+    expectError(store.save(adjusted, original.documentHash, [](SaveStage stage) {
+        if (stage == SaveStage::documentPublished) throw std::runtime_error("Interrupted sample adjustment save");
+    }), "storage_io");
+    const auto reopened = success(ProjectStore(temp.path / "song").load());
+    require(reopened.recovered && reopened.project == timed && read(store.contentPath(ContentKind::audio, hash)) == wav(),
+        "Save recovery lost the loop phase, sample settings or original asset");
 }
 
 void testRecoveryValidationAndLock()
@@ -218,6 +353,30 @@ void testProcessTermination()
 }
 #endif
 }
+void testPortablePreset()
+{
+    TempDirectory folder;
+    const auto path = folder.path / "보컬.ayotbi-preset";
+    CapturedPluginState preset;
+    preset.identifier = "VST3-snapshot";
+    preset.bytes = { '\0', '\n', 'a', static_cast<char>(0xff) };
+    preset.parameters = { { "gain", 0.75 }, { "mix", 0.5 } };
+    require(std::holds_alternative<std::monostate>(writePluginPreset(path, preset)), "Portable preset could not be saved");
+    const auto reopened = std::get<CapturedPluginState>(readPluginPreset(path));
+    require(reopened.format == preset.format && reopened.identifier == preset.identifier && reopened.bytes == preset.bytes
+        && reopened.parameters == preset.parameters, "Portable preset lost opaque bytes or parameter IDs");
+
+    auto invalid = preset;
+    invalid.parameters["gain"] = 4.0;
+    require(std::holds_alternative<StoreError>(writePluginPreset(path, invalid))
+        && std::get<CapturedPluginState>(readPluginPreset(path)).bytes == preset.bytes, "Invalid preset overwrote the existing file");
+    std::fstream damaged(path, std::ios::binary | std::ios::in | std::ios::out);
+    damaged.seekp(-1, std::ios::end);
+    damaged.put('z');
+    damaged.close();
+    require(std::holds_alternative<StoreError>(readPluginPreset(path)), "Preset reader accepted altered state bytes");
+}
+
 void testCancelledContent()
 {
     TempDirectory temp;
@@ -235,7 +394,7 @@ void testCancelledContent()
 int main()
 {
     try {
-        testContentAndSave(); testInterruptedSaves(); testRecoveryValidationAndLock(); testCancelledContent();
+        testContentAndSave(); testUnusedMediaArchive(); testInterruptedSaves(); testSampleTimingRecovery(); testRecoveryValidationAndLock(); testCancelledContent(); testPortablePreset();
 #ifndef _WIN32
         testWriteFailure(); testProcessTermination();
 #endif

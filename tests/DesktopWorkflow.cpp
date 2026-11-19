@@ -4,6 +4,11 @@
 #include "desktop/Timeline.h"
 #include "desktop/PianoRoll.h"
 #include "desktop/AutomationCurveView.h"
+#include "desktop/SampleMetadata.h"
+#include "desktop/SamplePreview.h"
+#include "desktop/TakeLanes.h"
+#include "desktop/ShortcutSettings.h"
+#include "desktop/WorkspaceLayouts.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -50,10 +55,15 @@ private:
                     verifyMidiClipTrimSplit();
                     verifyMidiFileExchange();
                     verifyClipSelection();
+                    verifyLinkedTrackEditing();
+                    verifyTakeLaneSwipe();
                     verifyPlaybackLoop();
                     verifyMixerControls();
                     verifyRoutingControls();
                     verifyAutomationControls();
+                    verifySampleLibrary();
+                    verifyShortcuts();
+                    verifyWorkspaceLayouts();
                     {
                         const auto status = controller_.pluginLatencyStatus();
                         require(std::holds_alternative<PluginLatencyStatus>(status) && std::get<PluginLatencyStatus>(status).plugins.empty()
@@ -266,8 +276,112 @@ private:
         roll.selectAll(); roll.deleteSelected();
         require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.empty(), "MIDI selection delete failed");
         require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *two.project, "MIDI delete Undo differs");
+        require(controller_.editMidi(project::CreateMidiClip { "comparison-midi", "comparison-pattern", track, {}, { 960 } },
+            controller_.snapshot()), "Comparison MIDI clip creation failed");
+        require(controller_.editMidi(project::AddMidiNote { "comparison-midi", "comparison-note", { { 240 }, { 480 }, 65, 90 } },
+            controller_.snapshot()), "Comparison MIDI note creation failed");
+        require(controller_.editMidi(project::MoveMidiClip { "gesture-midi", track, { 960 } }, controller_.snapshot()),
+            "Moving active MIDI clip failed");
+        const auto comparison = controller_.snapshot();
+        roll.setComparisonClips({ "gesture-midi", "comparison-midi" });
+        require(roll.noteBounds(id).getX() == 124.0f, "MIDI comparison did not use arrangement positions");
+        roll.mouseDoubleClick(event(76, pitchY(65)));
+        require(controller_.snapshot().revision == comparison.revision, "Click on comparison note edited the active pattern");
+        roll.mouseDoubleClick(event(136, pitchY(65)));
+        const auto edited = controller_.snapshot();
+        require(edited.project->patterns.at("gesture-pattern").notes.size() == 3
+            && edited.project->patterns.at("comparison-pattern") == comparison.project->patterns.at("comparison-pattern"),
+            "Edit in MIDI comparison changed the wrong pattern");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *comparison.project,
+            "MIDI comparison edit Undo differs");
+        roll.setComparisonClips({});
+        for (int index = 0; index < 3; ++index) require(controller_.execute(project::Undo {}), "Comparison fixture cleanup Undo failed");
+
+        const project::MusicalKey key { 0, project::Scale::major };
+        require(controller_.execute(project::Apply { { project::SetMusicalKey { key } } }), "Setting the piano-roll key failed");
+        require(controller_.editMidi(project::AddMidiNote { "gesture-midi", "chromatic-note", { {}, { 240 }, 61, 100 } },
+            controller_.snapshot()), "Chromatic MIDI note creation failed");
+        roll.setFolded(true);
+        require(!roll.noteBounds("chromatic-note").isEmpty() && roll.pitchAtY(roll.yForPitch(63)) == 62,
+            "Fold hid an existing chromatic note or kept an unused row outside the scale");
+
+        roll.mouseDoubleClick(event(76, static_cast<float>(roll.yForPitch(62) + 8)));
+        require(roll.selectedNotes().size() == 1, "Folded note entry did not select the new note");
+        const auto foldedNote = *roll.selectedNotes().begin();
+        require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.at(foldedNote).pitch == 62,
+            "Folded note entry did not use the displayed pitch");
+        area = roll.noteBounds(foldedNote);
+        roll.mouseDown(event(area.getX() + 2, area.getCentreY()));
+        roll.mouseDrag(event(area.getX() + 2, area.getCentreY() - PianoRoll::rowHeight));
+        roll.mouseUp(event(area.getX() + 2, area.getCentreY() - PianoRoll::rowHeight));
+        require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.at(foldedNote).pitch == 64,
+            "Folded note move ignored the next visible pitch");
+        for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "Fold fixture cleanup Undo failed");
+        roll.setFolded(false);
+
+        const auto beforeStep = controller_.snapshot();
+        const double previousPlayhead = controller_.positionSeconds();
+        controller_.seek(project::secondsAtTicks(*beforeStep.project, { 480 }));
+        roll.setStepInput(true);
+        roll.mouseDown(event(12, pitchY(68)));
+        require(roll.selectedNotes().size() == 1, "Step insert did not select the new note");
+        const auto stepped = controller_.snapshot();
+        const auto& stepNote = stepped.project->patterns.at("gesture-pattern").notes.at(*roll.selectedNotes().begin());
+        require(stepped.revision == beforeStep.revision + 1 && stepNote == project::Note { { 480 }, { 240 }, 68, 100 }
+            && project::ticksAtSeconds(*stepped.project, controller_.positionSeconds()) == project::Ticks { 720 },
+            "Step input did not enter at the playhead and advance one grid step");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeStep.project,
+            "Step insert Undo did not restore the previous pattern");
+        controller_.seek(previousPlayhead);
+        roll.setStepInput(false);
+
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
+    }
+
+    void verifySampleLibrary()
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName = "AyotbiSampleLibraryTest";
+        options.millisecondsBeforeSaving = -1;
+        const auto file = folder_.getChildFile("sample-library.settings");
+        const auto kick = folder_.getChildFile("Kick.wav"), pad = folder_.getChildFile("Pad.wav");
+        const auto tagged = sampleTags(juce::String::fromUTF8("드럼, Kick, kick, , loop"));
+        require(tagged.size() == 3 && tagged.contains("KICK", true), "Sample tags were not trimmed or deduplicated");
+        require(sampleBpm("126.5") == 126.5 && !sampleBpm("126.5.0") && !sampleBpm("301"), "Sample BPM syntax/range mismatch");
+        const auto minor = sampleKeyAt(22);
+        require(minor == project::MusicalKey { 9, project::Scale::naturalMinor } && sampleKeyIndex(minor) == 22,
+            "Sample key picker lost root or minor mode");
+
+        const SampleLibrary library {
+            { kick.getFullPathName(), { tagged, 126.5, minor } },
+            { pad.getFullPathName(), { { "ambient" }, 98.0, sampleKeyAt(2) } }
+        };
+        {
+            juce::PropertiesFile preferences(file, options);
+            require(readSampleLibrary(preferences).empty() && writeSampleLibrary(preferences, library),
+                "Empty sample library did not persist new entries");
+        }
+        juce::PropertiesFile reopened(file, options);
+        const auto loaded = readSampleLibrary(reopened);
+        require(loaded == library, "Sample metadata did not survive reopening preferences");
+        const SampleFilter filter { { "kick", "LOOP" }, 120.0, 130.0, minor };
+        require(filter.matches(loaded.at(kick.getFullPathName())) && !filter.matches(loaded.at(pad.getFullPathName()))
+            && !filter.matches({}), "Sample filters did not combine tag, tempo and key conditions");
+        const SampleFilter boundary { {}, 126.5, 126.5, {} };
+        require(boundary.matches(loaded.at(kick.getFullPathName())), "Inclusive BPM boundaries excluded a matching sample");
+        project::Project song;
+        song.musicalKey = project::MusicalKey { 0, project::Scale::major };
+        song.tempoMap.push_back({ "slow", { 1920 }, 96 });
+        const auto atStart = samplePreviewTransform(loaded.at(kick.getFullPathName()), song, 0.25);
+        const auto atSlow = samplePreviewTransform(loaded.at(kick.getFullPathName()), song, 1.25);
+        require(atStart.sourceBpm == 126.5 && atStart.projectBpm == 120 && atStart.transpose == 0
+            && atSlow.projectBpm == 96, "Matched preview missed the active tempo or relative minor");
+        const auto transposed = samplePreviewTransform(loaded.at(pad.getFullPathName()), song, 1.25);
+        require(transposed.transpose == -1 && transposed.sourceBpm == 98.0, "Matched preview missed the nearest semitone");
+        require(!samplePreviewTransform({}, song, 1.25).active()
+            && !samplePreviewTransform({ {}, 120, song.musicalKey }, song, 0).active(), "Unchanged samples need no matched render");
+        require(writeSampleLibrary(reopened, {}) && readSampleLibrary(reopened).empty(), "Clearing metadata retained stale entries");
     }
 
     void verifyMidiFileExchange()
@@ -356,6 +470,22 @@ private:
         require(invalidTimeMap.code == "meter_off_bar" && withInvalidTimeMap.trackCount == 2,
             "An off-bar meter should only block timing replacement");
 
+        source.schemaVersion = project::clipLoopProjectSchema;
+        source.midiClips.at("smf-track-0-clip").loop = project::ClipLoop<project::Ticks> { {}, { 1440 } };
+        const auto looped = folder_.getChildFile("looped.mid");
+        require(std::get<std::size_t>(writeMidiFile(looped, source, 1)) == 12, "SMF export lost repeated notes or controls");
+        juce::MidiFile loopFile;
+        const auto loopStream = looped.createInputStream();
+        require(loopStream && loopFile.readFrom(*loopStream) && loopFile.getNumTracks() == 3, "Looped SMF could not be reopened");
+
+        std::vector<std::int64_t> onsets;
+        const auto* track = loopFile.getTrack(1);
+        for (int index = 0; index < track->getNumEvents(); ++index) {
+            const auto& message = track->getEventPointer(index)->message;
+            if (message.isNoteOn()) onsets.push_back(std::llround(message.getTimeStamp()));
+        }
+        require(onsets == std::vector<std::int64_t> { 1920, 2640 }, "SMF loop used the wrong source window or spacing");
+
         const auto malformed = folder_.getChildFile("malformed.mid");
         require(malformed.replaceWithText("Invalid MIDI file"), "Cannot create invalid SMF fixture");
         require(std::holds_alternative<storage::StoreError>(readMidiFile(malformed, source, {})), "Invalid SMF header accepted");
@@ -398,6 +528,106 @@ private:
         for (int index = 0; index < 5; ++index)
             require(controller_.execute(project::Undo {}), "MIDI clip gesture Undo failed");
         require(*controller_.snapshot().project == *source.project, "MIDI clip gestures did not undo to the original project");
+    }
+
+    void verifyLinkedTrackEditing()
+    {
+        const auto original = controller_.snapshot();
+        const auto& tracks = original.project->trackOrder;
+        const auto first = std::ranges::find_if(original.project->audioClips, [&](const auto& entry) {
+            return entry.second.trackId == tracks[0];
+        });
+        const auto second = std::ranges::find_if(original.project->audioClips, [&](const auto& entry) {
+            return entry.second.trackId == tracks[1];
+        });
+        require(first != original.project->audioClips.end() && second != original.project->audioClips.end(),
+            "Linked track fixture needs clips on two audio tracks");
+        auto left = original.project->tracks.at(tracks[0]);
+        auto right = original.project->tracks.at(tracks[1]);
+        auto companion = second->second;
+        companion.position = first->second.position;
+        left.folderId = right.folderId = "linked-tracks";
+        require(controller_.execute(project::Apply { {
+            project::Put<project::TrackFolder> { "linked-tracks", { "Linked", {}, false, true } },
+            project::Put<project::Track> { tracks[0], std::move(left), project::PutMode::replace },
+            project::Put<project::Track> { tracks[1], std::move(right), project::PutMode::replace },
+            project::Put<project::AudioClip> { second->first, std::move(companion), project::PutMode::replace }
+        } }), "Cannot prepare linked audio tracks");
+        const auto grouped = controller_.snapshot();
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 520);
+        const auto event = [&](float x, std::size_t row) {
+            const auto y = static_cast<float>(timeline.trackTop(row) + timeline.trackHeightAt(row) / 2);
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, y },
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline, now, { x, y }, now, 1, false);
+        };
+        timeline.mouseDown(event(350, 1));
+        require(timeline.selectedClips() == std::set<project::Id> { first->first, second->first },
+            "Clicking one aligned clip did not select the linked clips");
+        timeline.mouseDrag(event(395, 2));
+        timeline.mouseUp(event(395, 2));
+        const auto moved = controller_.snapshot();
+        const auto& movedFirst = moved.project->audioClips.at(first->first);
+        const auto& movedSecond = moved.project->audioClips.at(second->first);
+        require(moved.revision == grouped.revision + 1 && movedFirst.position > first->second.position
+            && movedFirst.position == movedSecond.position && movedFirst.trackId == tracks[0] && movedSecond.trackId == tracks[1],
+            "Linked drag did not move both clips while keeping their tracks");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *grouped.project,
+            "One Undo did not restore the linked drag");
+        timeline.refresh(1100, 520);
+        timeline.deleteSelected();
+        require(controller_.snapshot().project->audioClips.empty(), "Delete missed a linked clip");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *grouped.project
+            && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project,
+            "Undo lost the linked clips or folder fixture");
+    }
+
+    void verifyTakeLaneSwipe()
+    {
+        const auto original = controller_.snapshot();
+        const auto& reference = original.project->audioClips.begin()->second;
+        const auto samples = original.project->assets.at(reference.assetHash).sampleRateHz;
+        const project::AudioClip first { reference.trackId, reference.assetHash, {}, {}, { samples } };
+        const project::AudioClip second { reference.trackId, reference.assetHash, {}, { samples }, { samples } };
+        project::TakeGroup group;
+        group.trackId = reference.trackId;
+        group.audioTakes = { { "test-take-1", first }, { "test-take-2", second } };
+        const auto firstRange = project::clipTickRange(*original.project, first);
+        require(firstRange.has_value(), "Test take has no range");
+        group.sections = { { "test-take-1", firstRange->begin, firstRange->end, true } };
+        require(controller_.execute(project::Apply { { project::Put<project::TakeGroup> { "test-swipe", group } } }),
+            "Cannot install the take lane fixture");
+        const auto baseline = controller_.snapshot();
+
+        TakeLanes lanes(controller_);
+        lanes.setGroup(baseline, "test-swipe", { "test-take-1", "test-take-2" });
+        lanes.setSize(637, lanes.contentHeight());
+        project::Id selected;
+        lanes.onSelect = [&](const auto& take) { selected = take; };
+        lanes.onSwipe = [&](project::TakeSection section) {
+            require(controller_.applyClipCommands(project::planTakeEdit(*baseline.project,
+                project::ReplaceCompRange { "test-swipe", std::move(section) }), baseline), "Swipe could not apply");
+        };
+        const auto event = [&](float x) {
+            const juce::Point<float> point { x, 80.0f };
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &lanes, &lanes, now, point, now, 1, false);
+        };
+        lanes.mouseDown(event(240.0f));
+        lanes.mouseDrag(event(505.0f));
+        require(selected == "test-take-2" && controller_.snapshot().revision == baseline.revision,
+            "Swipe preview changed the project or selected the wrong take");
+        lanes.mouseUp(event(505.0f));
+        const auto after = controller_.snapshot();
+        const auto& sections = after.project->takeGroups.at("test-swipe").sections;
+        require(sections.size() == 3 && sections[1].takeId == "test-take-2" && after.revision == baseline.revision + 1,
+            "Swipe did not select the range with one edit");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *baseline.project
+            && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project,
+            "Swipe and test fixture did not restore correctly");
     }
 
     void verifyClipSelection()
@@ -514,6 +744,85 @@ private:
             && controller_.playbackLoop() == expected, "Undo changed workspace transport settings");
         controller_.togglePlaybackLoop();
         require(controller_.playbackLoop() == PlaybackLoop { { 1920 }, { 5760 }, false }, "Loop toggle discarded its range");
+    }
+
+    void verifyShortcuts()
+    {
+        using Action = ShortcutAction;
+        using Key = juce::KeyPress;
+        using Mod = juce::ModifierKeys;
+        const Key original('S', Mod::commandModifier, 0);
+        const Key replacement(Key::F11Key, Mod::ctrlModifier, 0);
+        ShortcutSettings settings;
+        require(settings.actionFor(original) == Action::save, "Default Save shortcut differs");
+        require(settings.assign(Action::save, Key('Z', Mod::commandModifier, 0)).isNotEmpty(), "Duplicate shortcut was accepted");
+        require(settings.assign(Action::save, Key('C', Mod::commandModifier, 0)).isNotEmpty(), "Timeline copy shortcut was overridden");
+        require(settings.assign(Action::save, Key('A')).isNotEmpty(), "Unmodified computer piano key was overridden");
+
+        require(settings.assign(Action::save, replacement).isEmpty() && !settings.actionFor(original)
+            && settings.actionFor(replacement) == Action::save, "Remapping did not replace the shortcut");
+        require(settings.assign(Action::playPause, {}).isEmpty() && !settings.actionFor(Key(Key::spaceKey)), "Cleared shortcut still fired");
+
+        juce::PropertiesFile::Options options;
+        const auto file = folder_.getChildFile("shortcuts.settings");
+        {
+            juce::PropertiesFile properties(file, options);
+            settings.save(properties);
+            require(properties.saveIfNeeded(), "Shortcut preferences failed to save");
+        }
+        juce::PropertiesFile reopened(file, options);
+        ShortcutSettings restored;
+        restored.load(reopened);
+        require(restored.actionFor(replacement) == Action::save && !restored.actionFor(Key(Key::spaceKey)), "Shortcut choices did not survive reopen");
+
+        restored.reset();
+        restored.save(reopened);
+        require(restored.actionFor(original) == Action::save && restored.actionFor(Key(Key::spaceKey)) == Action::playPause
+            && !reopened.containsKey("shortcut.save"), "Default shortcut reset did not clear overrides");
+    }
+
+    void verifyWorkspaceLayouts()
+    {
+        WorkspaceLayout layout;
+        layout.sidebar = SidebarView::none;
+        layout.lastSidebar = SidebarView::sourceControl;
+        layout.sidebarWidth = 370;
+        layout.detailHeight = 310;
+        layout.detailTab = 2;
+        layout.detailOpen = true;
+        layout.zoom = 114.5;
+        layout.timelineScroll = { 120, 80 };
+
+        juce::Displays::Display primary {};
+        primary.isMain = true;
+        primary.totalArea = { 0, 0, 1440, 900 };
+        primary.userArea = { 0, 24, 1440, 860 };
+        primary.scale = 2.0;
+        juce::Displays::Display external {};
+        external.totalArea = { 1440, -40, 1920, 1080 };
+        external.userArea = { 1440, -12, 1920, 1052 };
+        external.scale = 1.0;
+        layout.window = { { 1580, 100, 1200, 680 }, external.totalArea, external.scale, false };
+
+        const auto saved = juce::JSON::toString(encodeWorkspaceLayout(layout));
+        const auto reloaded = decodeWorkspaceLayout(juce::JSON::parse(saved));
+        require(reloaded && *reloaded == layout, "Workspace layout settings did not round-trip");
+        require(!decodeWorkspaceLayout(juce::JSON::parse(R"({"version":2})")), "Unsupported layout schema was accepted");
+        require(restoreWorkspaceWindow(layout.window, { primary, external }) == layout.window.windowBounds,
+            "Existing monitor did not retain the saved window bounds");
+
+        external.totalArea.setPosition(-1920, 0);
+        external.userArea.setPosition(-1920, 28);
+        require(restoreWorkspaceWindow(layout.window, { primary, external }) == juce::Rectangle<int>(-1780, 140, 1200, 680),
+            "Moving a matching monitor lost window placement relative to it");
+        require(restoreWorkspaceWindow(layout.window, { primary }) == juce::Rectangle<int>(140, 140, 1200, 680),
+            "Missing monitor did not fall back to the main screen");
+
+        auto oversized = layout.window;
+        oversized.windowBounds.setSize(3840, 2160);
+        require(restoreWorkspaceWindow(oversized, { primary }) == primary.userArea,
+            "Oversized window did not stay inside the usable area");
+        require(restoreWorkspaceWindow(oversized, {}).isEmpty(), "Window positioning invented a missing display");
     }
 
     void verifyGestures()

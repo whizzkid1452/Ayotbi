@@ -116,6 +116,10 @@ private:
             while (!stopping_.load()) {
                 for (int channel = 0; channel < 2; ++channel) block.copyFrom(channel, 0, feedback, channel, 0, 256);
                 if (monitorInput_.load()) for (int channel = 0; channel < 2; ++channel) juce::FloatVectorOperations::fill(block.getWritePointer(channel), 0.125f, 256);
+                if (multitrackInput_.load()) {
+                    juce::FloatVectorOperations::fill(block.getWritePointer(0), 0.2f, 256);
+                    juce::FloatVectorOperations::fill(block.getWritePointer(1), -0.35f, 256);
+                }
                 hosted.processBlock(block, midi);
                 outputPeak_.store(std::max(outputPeak_.load(), block.getMagnitude(0, block.getNumSamples())));
                 for (int channel = 0; channel < 2; ++channel) feedback.copyFrom(channel, 0, block, channel, 0, 256);
@@ -175,8 +179,53 @@ private:
                     return;
                 }
 
+                monitorInput_.store(false);
+                multitrackInput_.store(true);
+                phase_ = 5;
+                beginMultitrack("multitrack");
+                return;
+            }
+            if (phase_ == 5 || phase_ == 6) {
+                if (!multiStopped_ && blocks_.load() - phaseStartBlock_ >= 110) {
+                    multiStopped_ = true;
+                    if (phase_ == 5) recorder_->stop();
+                    else juce::Logger::writeToLog("*** ERROR: Audio recording can't keep up!");
+                }
+                if (!result_) return;
+
+                const auto expected = phase_ == 5 ? engine::RecordingFault::none : engine::RecordingFault::writeBacklog;
+                require(result_->fault == expected && result_->takes.size() == 2, "The two inputs did not finalize together");
+                verifyMultitrack(result_->takes);
+                recorder_->detach();
+                if (phase_ == 5) {
+                    phase_ = 6;
+                    beginMultitrack("multitrack-fault");
+                    return;
+                }
+
+                phase_ = 7;
+                result_.reset();
+                multiStopped_ = false;
+                phaseStartBlock_ = blocks_.load();
+                const tracktion::TimeRange cycle { tracktion::TimePosition::fromSeconds(3.0), tracktion::TimePosition::fromSeconds(5.0) };
+                const auto started = recorder_->start(runtime_->edit(), std::vector<project::Id> { "reference", "recorded" },
+                    folder_.getChildFile("cycle"), configuration_, true, false, engine::RecordingCountIn::off, {}, cycle);
+                if (started.failed()) throw std::runtime_error(started.getErrorMessage().toStdString());
+                return;
+            }
+            if (phase_ == 7) {
+                if (!multiStopped_ && blocks_.load() - phaseStartBlock_ >= 950) {
+                    multiStopped_ = true;
+                    recorder_->stop();
+                }
+                if (!result_) return;
+
+                if (result_->fault != engine::RecordingFault::none || result_->takes.size() != 2)
+                    throw std::runtime_error("Cycle capture failed: " + result_->warning.toStdString());
+                recorder_->detach();
+                verifyCycleCapture(result_->takes);
                 stopTimer();
-                completion_(true, "Hosted recording, loopback alignment, recording recovery, audio punch sample bounds and Undo passed");
+                completion_(true, "Hosted recording, two independent inputs, interrupted raw takes, cycle passes, multitrack punch and Undo passed");
                 return;
             }
             const auto& transport = runtime_->edit().getTransport();
@@ -232,6 +281,104 @@ private:
             runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
             require(recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("fault-takes"), configuration_, true, false).wasOk(), "Fault-path recording start failed");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
+    }
+
+    void beginMultitrack(const juce::String& directory)
+    {
+        result_.reset();
+        multiStopped_ = false;
+        phaseStartBlock_ = blocks_.load();
+        runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(3.0));
+        const auto target = folder_.getChildFile(directory);
+        const auto started = recorder_->start(runtime_->edit(), std::vector<project::Id> { "reference", "recorded" },
+            target, configuration_, true, false);
+        if (started.failed()) throw std::runtime_error(started.getErrorMessage().toStdString());
+    }
+
+    void verifyMultitrack(const std::vector<engine::RecordedAudioTake>& takes)
+    {
+        require(takes[0].file != takes[1].file && std::abs(takes[0].startSeconds - takes[1].startSeconds) < 0.00001
+            && std::abs(takes[0].lengthSeconds - takes[1].lengthSeconds) < 0.0001, "Multitrack recordings did not share a capture window");
+        juce::WavAudioFormat wav;
+        for (const auto& take : takes) {
+            auto stream = take.file.createInputStream();
+            require(stream != nullptr, "A multitrack WAV was not preserved");
+            std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(stream.release(), true));
+            require(reader && reader->numChannels == 1 && reader->lengthInSamples > 4096, "A physical channel was not recorded in mono");
+            juce::AudioBuffer<float> signal(1, 256);
+            require(reader->read(&signal, 0, signal.getNumSamples(), 1024, true, false), "Cannot decode a multitrack WAV");
+            const auto expected = take.trackId == "reference" ? 0.2f : -0.35f;
+            require(std::abs(signal.getSample(0, 128) - expected) < 0.02f, "A hardware channel was recorded on the wrong track");
+        }
+
+        const auto projectFolder = folder_.getChildFile("multitrack-publication");
+        storage::ProjectStore store(projectFolder.getFullPathName().toStdString());
+        (void)stored(store.importContent(storage::ContentKind::audio, folder_.getChildFile("reference.wav").getFullPathName().toStdString()));
+        project::Editor editor(model_, "multitrack-publication");
+        const auto commands = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store));
+        require(editor.execute({ "publish-all", "multitrack-publication", 0, commands }).accepted
+            && editor.snapshot().project->audioClips.size() == 3, "Both takes did not enter one edit");
+        (void)stored(store.save(editor.snapshot(), phase_ == 6 ? std::optional(stored(store.load()).documentHash) : std::nullopt));
+        require(stored(store.load()).project == *editor.snapshot().project, "Saved recording lost one of the input tracks");
+        require(editor.execute({ "undo-all", "multitrack-publication", 1, project::Undo {} }).accepted
+            && *editor.snapshot().project == model_, "One Undo did not restore the multitrack arrangement");
+    }
+
+    void verifyCycleCapture(const std::vector<engine::RecordedAudioTake>& takes)
+    {
+        const auto projectFolder = folder_.getChildFile("cycle-publication");
+        storage::ProjectStore store(projectFolder.getFullPathName().toStdString());
+        (void)stored(store.importContent(storage::ContentKind::audio, folder_.getChildFile("reference.wav").getFullPathName().toStdString()));
+        auto original = model_;
+        original.schemaVersion = project::clipLoopProjectSchema;
+        for (const auto& track : original.trackOrder) {
+            auto old = original.audioClips.at("pulse");
+            old.trackId = track;
+            old.position = { 4800 };
+            old.loop = project::ClipLoop<project::Samples> { {}, { 192000 } };
+            original.audioClips.emplace(track + "-old", std::move(old));
+        }
+        project::Editor editor(original, "cycle-publication");
+        const project::PunchRange range { { 5760 }, { 9600 } };
+        const AudioCaptureOptions options { range, CycleCapture { range, "capture-session" } };
+        std::vector<juce::int64> rawSizes;
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (const auto& take : takes) {
+            std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(take.file));
+            require(reader && reader->lengthInSamples > 192000, "The engine shortened the continuous source to one pass");
+            rawSizes.push_back(take.file.getSize());
+        }
+
+        const auto commands = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store, {}, options));
+        require(editor.execute({ "publish-cycle", "cycle-publication", 0, commands }).accepted, "Could not commit cycle recording");
+        const auto captured = editor.snapshot();
+        require(captured.project->schemaVersion == project::cycleTakeProjectSchema && captured.project->takeGroups.size() == 2,
+            "The capture did not create a take group for each input");
+        for (const auto& [id, group] : captured.project->takeGroups) {
+            (void)id;
+            require(group.captureGroup == "capture-session" && group.takeOrder.size() >= 3 && group.sections.size() == 1
+                && group.sections.front().takeId == group.takeOrder[1], "Cycle did not keep the complete second pass selected");
+            for (std::size_t index = 0; index < group.takeOrder.size(); ++index) {
+                const auto& clip = group.audioTakes.at(group.takeOrder[index]);
+                require(clip.sourceOffset.value == static_cast<std::int64_t>(index * 96000) && clip.position == range.begin,
+                    "Cycle take boundaries do not match the sample windows of the full recording");
+            }
+            const auto& before = captured.project->audioClips.at(group.trackId + "-old");
+            require(before.position.value == 4800 && before.playbackLength().value == 24000,
+                "Punch replaced material before the loop boundary");
+            const auto tail = std::ranges::find_if(captured.project->audioClips, [&](const auto& entry) {
+                return entry.second.trackId == group.trackId && entry.second.position == range.end;
+            });
+            require(tail != captured.project->audioClips.end(), "Punch discarded material after the loop boundary");
+        }
+        for (std::size_t index = 0; index < takes.size(); ++index)
+            require(takes[index].file.getSize() == rawSizes[index], "Publishing takes modified the continuous input WAV");
+
+        (void)stored(store.save(captured, {}));
+        require(stored(store.load()).project == *captured.project, "Reopening lost capture group identity or take order");
+        require(editor.execute({ "undo-cycle", "cycle-publication", 1, project::Undo {} }).accepted
+            && *editor.snapshot().project == original, "One Undo did not restore both punched tracks");
     }
 
     void verifyPunch(const engine::RecordedAudioTake& take)
@@ -316,10 +463,11 @@ private:
     std::atomic_bool stopping_ { false };
     std::atomic<int> blocks_ { 0 };
     std::atomic_bool monitorInput_ { false };
+    std::atomic_bool multitrackInput_ { false };
     std::atomic<float> outputPeak_ { 0 };
     bool stopRequested_ = false, heardCountIn_ = false, checkedMixedCountIn_ = false;
     int phase_ = 0, phaseStartBlock_ = 0;
-    bool faultInjected_ = false, monitorStopped_ = false;
+    bool faultInjected_ = false, monitorStopped_ = false, multiStopped_ = false;
     juce::uint32 started_ = juce::Time::getMillisecondCounter();
 };
 }

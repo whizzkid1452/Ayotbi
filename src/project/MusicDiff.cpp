@@ -1,4 +1,5 @@
 #include "MusicDiff.h"
+#include "TrackFolderEdit.h"
 
 #include <nlohmann/json.hpp>
 #include <set>
@@ -79,6 +80,7 @@ public:
         const auto& id = object.id;
         switch (object.kind) {
         case Kind::track: result.trackIds = { id }; break;
+        case Kind::trackFolder: result.trackIds = tracksInFolder(project_, id); break;
         case Kind::audioAsset: result.assetHash = id; result.trackIds = tracks(assetTracks_, id); break;
         case Kind::audioClip: {
             const auto& clip = project_.audioClips.at(id);
@@ -98,9 +100,13 @@ public:
             result.trackIds = { clip.trackId }; result.patternId = clip.patternId; result.position = clip.position; break;
         }
         case Kind::plugin:
-            result.pluginId = id; result.trackIds = tracks(pluginTracks_, id); break;
+            result.pluginId = id;
+            result.trackIds = tracks(pluginTracks_, id);
+            if (const auto& keyTrack = project_.plugins.at(id).sidechainSource) result.trackIds.push_back(*keyTrack);
+            break;
         case Kind::route: {
             const auto& route = project_.routes.at(id);
+            if (route.instrumentOutput) result.pluginId = route.instrumentOutput->pluginId;
             result.trackIds = { route.sourceTrackId };
             if (route.destinationTrackId) result.trackIds.push_back(*route.destinationTrackId);
             break;
@@ -158,7 +164,7 @@ MusicUnit unit(Kind kind, const std::string& property, const std::optional<Music
     if (property.ends_with("Samples")) return Unit::samples;
     if (property.ends_with("Db")) return Unit::decibels;
     if (property == "/sampleRateHz") return Unit::hertz;
-    if (property == "/bpm") return Unit::bpm;
+    if (property == "/bpm" || property == "/sourceBpm") return Unit::bpm;
     if (property == "/pitch") return Unit::midiPitch;
     if (property == "/velocity") return Unit::midiVelocity;
     if (property == "/pan") return Unit::pan;
@@ -176,7 +182,8 @@ constexpr Collection collections[] {
     { "tracks", Kind::track }, { "assets", Kind::audioAsset }, { "audioClips", Kind::audioClip },
     { "patterns", Kind::pattern, "notes", Kind::note }, { "midiClips", Kind::midiClip }, { "plugins", Kind::plugin },
     { "routes", Kind::route }, { "automation", Kind::automationLane, "points", Kind::automationPoint },
-    { "tempoMap", Kind::tempoPoint }, { "timeSignatures", Kind::timeSignature }, { "markers", Kind::timelineMarker }, { "takeGroups", Kind::takeGroup }
+    { "tempoMap", Kind::tempoPoint }, { "timeSignatures", Kind::timeSignature }, { "markers", Kind::timelineMarker }, { "takeGroups", Kind::takeGroup },
+    { "trackFolders", Kind::trackFolder }
 };
 
 class Compare {
@@ -185,7 +192,7 @@ public:
 
     std::vector<MusicChange> run(const Json& before, const Json& after, const Id& projectId)
     {
-        for (const auto* field : { "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "trackOrder" }) {
+        for (const auto* field : { "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "trackOrder", "musicalKey" }) {
             const MusicObject object { Kind::project, projectId, {} };
             properties(object, "/" + std::string(field), child(&before, field), child(&after, field),
                 ContextPair { before_.get(object), after_.get(object) });
@@ -278,7 +285,7 @@ MusicDiffResult diffMusicProjects(const Project& before, const Project& after)
 std::string_view musicName(MusicObjectKind value)
 {
     static constexpr std::string_view names[] { "project", "track", "audioAsset", "audioClip", "pattern", "note", "midiClip",
-        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl", "timelineMarker", "takeGroup" };
+        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl", "timelineMarker", "takeGroup", "trackFolder" };
     return name(value, names);
 }
 

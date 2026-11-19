@@ -1,9 +1,10 @@
 #include "TakePanel.h"
+#include "TakeLanes.h"
+#include "WorkspaceColours.h"
 
 #include "project/TakeEdit.h"
 
 #include <charconv>
-#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -13,12 +14,12 @@ juce::String tickText(project::Ticks tick) { return juce::String(static_cast<juc
 
 class TakePanel final : public juce::Component, private juce::Timer {
 public:
-    TakePanel(DesktopController& controller, Timeline& timeline) : controller_(controller), timeline_(timeline)
+    TakePanel(DesktopController& controller, Timeline& timeline) : controller_(controller), timeline_(timeline), lanes_(controller)
     {
-        setSize(670, 340);
+        setSize(670, 494);
         for (auto* component : std::initializer_list<juce::Component*> {
-            &group_, &take_, &begin_, &end_, &beginLabel_, &endLabel_, &sections_, &status_,
-            &create_, &whole_, &replace_, &loop_, &dissolve_ })
+            &group_, &take_, &begin_, &end_, &beginLabel_, &endLabel_, &sections_, &status_, &laneViewport_, &linked_,
+            &create_, &whole_, &replace_, &loop_, &dissolve_, &preview_ })
             addAndMakeVisible(*component);
 
         group_.setTitle(tr("테이크 그룹"));
@@ -26,7 +27,27 @@ public:
         take_.setTitle(tr("원본 테이크"));
         take_.setTextWhenNothingSelected(tr("원본 테이크 선택"));
         group_.onChange = [this] { refreshTakes({}); };
-        take_.onChange = [this] { fillTakeRange(); };
+        take_.onChange = [this] {
+            fillTakeRange();
+            lanes_.selectTake(takeId());
+        };
+        laneViewport_.setViewedComponent(&lanes_, false);
+        laneViewport_.setScrollBarsShown(true, false);
+        laneViewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
+        laneViewport_.setTitle(tr("테이크 레인 · 드래그하여 재생 구간 선택"));
+        linked_.setTooltip(tr("함께 녹음한 트랙에 같은 패스와 시간을 적용합니다."));
+        lanes_.onSelect = [this](const auto& id) {
+            const auto found = std::ranges::find(takes_, id);
+            if (found == takes_.end()) return;
+
+            take_.setSelectedId(static_cast<int>(found - takes_.begin()) + 1, juce::dontSendNotification);
+            lanes_.selectTake(id);
+            fillTakeRange();
+        };
+        lanes_.onSwipe = [this](project::TakeSection section) {
+            const auto id = section.takeId;
+            apply(project::ReplaceCompRange { groupId(), std::move(section) }, groupId(), id);
+        };
         beginLabel_.setText(tr("시작 (틱)"), juce::dontSendNotification);
         endLabel_.setText(tr("끝 (틱)"), juce::dontSendNotification);
         begin_.setTitle(tr("컴프 시작 (틱)"));
@@ -45,6 +66,21 @@ public:
         };
         whole_.onClick = [this] { apply(project::UseWholeTake { groupId(), takeId() }, groupId(), takeId()); };
         replace_.onClick = [this] { replaceRange(); };
+        preview_.onClick = [this] {
+            if (controller_.previewing()) {
+                controller_.stopPreview();
+                return;
+            }
+
+            const auto current = controller_.snapshot();
+            const auto group = current.project->takeGroups.find(groupId());
+            if (group == current.project->takeGroups.end()) return;
+            const auto take = group->second.audioTakes.find(takeId());
+            if (take == group->second.audioTakes.end()) return;
+
+            const auto& clip = take->second;
+            controller_.previewAudio(controller_.audioFile(clip.assetHash), clip.assetHash, AudioPreviewRange { clip.sourceOffset, clip.sourceLength });
+        };
         loop_.onClick = [this] {
             if (const auto loop = controller_.playbackLoop()) {
                 begin_.setText(tickText(loop->begin), false);
@@ -62,19 +98,30 @@ public:
         create_.setBounds(16, 16, 191, 30);
         group_.setBounds(217, 16, 285, 30);
         dissolve_.setBounds(512, 16, 142, 30);
-        take_.setBounds(16, 60, 445, 30);
-        whole_.setBounds(474, 60, 180, 30);
-        beginLabel_.setBounds(16, 102, 115, 22);
-        endLabel_.setBounds(151, 102, 115, 22);
-        begin_.setBounds(16, 126, 125, 30);
-        end_.setBounds(151, 126, 125, 30);
-        loop_.setBounds(294, 126, 167, 30);
-        replace_.setBounds(474, 126, 180, 30);
-        sections_.setBounds(16, 172, 638, 113);
-        status_.setBounds(16, 296, 638, 28);
+        take_.setBounds(16, 60, 257, 30);
+        preview_.setBounds(282, 60, 127, 30);
+        whole_.setBounds(418, 60, 116, 30);
+        linked_.setBounds(543, 60, 111, 30);
+        laneViewport_.setBounds(16, 102, 638, 142);
+        resizeLanes();
+        beginLabel_.setBounds(16, 254, 115, 22);
+        endLabel_.setBounds(151, 254, 115, 22);
+        begin_.setBounds(16, 278, 125, 30);
+        end_.setBounds(151, 278, 125, 30);
+        loop_.setBounds(294, 278, 167, 30);
+        replace_.setBounds(474, 278, 180, 30);
+        sections_.setBounds(16, 324, 638, 113);
+        status_.setBounds(16, 448, 638, 28);
     }
 
 private:
+    void resizeLanes()
+    {
+        const auto height = lanes_.contentHeight();
+        const auto gutter = height > laneViewport_.getHeight() ? laneViewport_.getScrollBarThickness() : 0;
+        lanes_.setSize(std::max(1, laneViewport_.getWidth() - gutter), height);
+    }
+
     static project::Id selectedId(const juce::ComboBox& box, const std::vector<project::Id>& ids)
     {
         const auto index = box.getSelectedItemIndex();
@@ -101,12 +148,20 @@ private:
         take_.clear(juce::dontSendNotification);
         sections_.clear();
         const auto id = groupId();
-        if (id.empty()) return;
+        if (id.empty()) {
+            lanes_.setGroup(source_, {}, {});
+            resizeLanes();
+            return;
+        }
 
         const auto& project = *source_.project;
         const auto& group = project.takeGroups.at(id);
-        for (const auto& entry : group.audioTakes) takes_.push_back(entry.first);
-        for (const auto& entry : group.midiTakes) takes_.push_back(entry.first);
+        if (!group.takeOrder.empty()) {
+            takes_ = group.takeOrder;
+        } else {
+            for (const auto& entry : group.audioTakes) takes_.push_back(entry.first);
+            for (const auto& entry : group.midiTakes) takes_.push_back(entry.first);
+        }
         for (std::size_t i = 0; i < takes_.size(); ++i) {
             const auto range = project::takeRange(project, group, takes_[i]);
             auto label = tr("테이크 ") + juce::String(static_cast<int>(i + 1));
@@ -116,6 +171,11 @@ private:
         }
         if (take_.getSelectedId() == 0) take_.setSelectedId(1, juce::dontSendNotification);
         fillTakeRange();
+        lanes_.setGroup(source_, id, takes_);
+        lanes_.selectTake(takeId());
+        resizeLanes();
+        if (project::linkedTakeGroups(project, id).size() < 2)
+            linked_.setToggleState(false, juce::dontSendNotification);
 
         juce::StringArray lines;
         for (const auto& section : group.sections) {
@@ -168,7 +228,8 @@ private:
             return;
         }
 
-        auto planned = project::planTakeEdit(*source_.project, edit);
+        auto planned = linked_.getToggleState() ? project::planLinkedCompEdit(*source_.project, edit)
+                                                : project::planTakeEdit(*source_.project, edit);
         if (const auto* issues = std::get_if<project::ValidationIssues>(&planned)) {
             status_.setText(juce::String(issues->front().message), juce::dontSendNotification);
             return;
@@ -189,6 +250,13 @@ private:
         dissolve_.setEnabled(available && !groupId().empty());
         const bool hasTake = available && !takeId().empty();
         whole_.setEnabled(hasTake);
+        lanes_.setEnabled(available);
+        linked_.setEnabled(available && source_.project && project::linkedTakeGroups(*source_.project, groupId()).size() >= 2);
+        const bool previewing = controller_.previewing();
+        const auto group = source_.project->takeGroups.find(groupId());
+        const bool audioTake = group != source_.project->takeGroups.end() && group->second.audioTakes.contains(takeId());
+        preview_.setButtonText(previewing ? tr("듣기 정지") : tr("원본 구간 듣기"));
+        preview_.setEnabled(available && (audioTake || previewing));
         replace_.setEnabled(hasTake);
         loop_.setEnabled(hasTake && controller_.playbackLoop().has_value());
     }
@@ -197,11 +265,14 @@ private:
     Timeline& timeline_;
     project::ProjectSnapshot source_;
     std::vector<project::Id> groups_, takes_;
+    TakeLanes lanes_;
+    juce::Viewport laneViewport_;
+    juce::ToggleButton linked_ { tr("연결 트랙") };
     juce::ComboBox group_, take_;
     juce::TextEditor begin_, end_, sections_;
     juce::Label beginLabel_, endLabel_, status_;
     juce::TextButton create_ { tr("선택 클립을 테이크로 묶기") }, whole_ { tr("전체 테이크 사용") },
-        replace_ { tr("이 구간에 적용") }, loop_ { tr("루프 구간 입력") }, dissolve_ { tr("그룹 풀기") };
+        preview_ { tr("원본 구간 듣기") }, replace_ { tr("이 구간에 적용") }, loop_ { tr("루프 구간 입력") }, dissolve_ { tr("그룹 풀기") };
 };
 
 }

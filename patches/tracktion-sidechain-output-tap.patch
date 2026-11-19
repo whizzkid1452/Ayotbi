@@ -1,0 +1,52 @@
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -85,6 +85,19 @@
+                 return true;
+
+         return false;
++    }
++
++    bool needsLateSidechainTap (Track& track, bool includePlugins)
++    {
++        if (! isSidechainSource (track))
++            return false;
++
++        if (includePlugins)
++            for (auto* plugin : track.pluginList)
++                if (static_cast<bool> (plugin->state.getProperty ("ayotbiOutputVolume")))
++                    return false;
++
++        return true;
+     }
+
+     constexpr int getTrackNumChannels()
+@@ -1031,7 +1044,7 @@
+     if (params.includePlugins)
+         node = createPluginNodeForTrack (track, *trackMuteState, std::move (node), playHeadState, params);
+
+-    if (isSidechainSource (track))
++    if (needsLateSidechainTap (track, params.includePlugins))
+         node = makeNode<SendNode> (std::move (node), getSidechainBusID (track.itemID));
+
+     node = makeNode<TrackMutingNode> (std::move (trackMuteState), std::move (node), false);
+@@ -1216,6 +1229,11 @@
+
+     if (! plugin.isEnabled() && ! params.includeBypassedPlugins)
+         return node;
++
++    // Ayotbi's output gain controls audible routes independently of the detector signal.
++    if (static_cast<bool> (plugin.state.getProperty ("ayotbiOutputVolume")))
++        if (auto* track = plugin.getOwnerTrack(); track != nullptr && isSidechainSource (*track))
++            node = makeNode<SendNode> (std::move (node), getSidechainBusID (track->itemID));
+
+     int maxNumChannels = -1;
+
+@@ -1497,7 +1515,7 @@
+
+     node = createPluginNodeForTrack (at, *trackMuteState, std::move (node), playHeadState, params);
+
+-    if (isSidechainSource (at))
++    if (needsLateSidechainTap (at, params.includePlugins))
+         node = makeNode<SendNode> (std::move (node), getSidechainBusID (at.itemID));
+
+     node = makeNode<TrackMutingNode> (std::move (trackMuteState), std::move (node), false);

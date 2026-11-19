@@ -18,6 +18,8 @@ storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController
 }
 void DesktopController::timerCallback()
 {
+    if (previewReader_ && previewTransport_.hasStreamFinished()) stopPreview();
+
     if (editingLocked() || busy_ || checkpointPending_ || recoveryWriting_ || recoveryFailed_ || playbackRequest_ || snapshot().project->tracks.empty()) return;
     if (!dirty() && !inputActive() && !automationRecording()) return;
     const auto current = identity(snapshot());
@@ -150,7 +152,8 @@ void DesktopController::restoreRecovery(std::int64_t sequence)
                 auto candidate = std::make_unique<session::ProjectSession>(*recovered.source.project, juce::Uuid().toString().toStdString(),
                     [&self](const project::ProjectSnapshot& snapshot) { return self.prepareRuntime(snapshot); });
                 if (recovered.automation) {
-                    auto planned = project::planAutomationTake(*recovered.source.project, *recovered.automation);
+                    auto planned = project::planAutomationTake(*recovered.source.project, *recovered.automation,
+                        [] { return juce::Uuid().toString().toStdString(); });
                     if (const auto* errors = std::get_if<project::ValidationIssues>(&planned)) throw std::runtime_error(errors->front().message);
                     const auto snapshot = candidate->editor().snapshot();
                     const auto applied = candidate->execute({ juce::Uuid().toString().toStdString(), snapshot.generation, snapshot.revision, std::get<project::Apply>(planned) });

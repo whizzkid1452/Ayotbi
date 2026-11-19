@@ -4,11 +4,17 @@
 
 namespace ayotbi::project {
 
+enum class RenderFormat { wav, aiff, flac };
+
 struct RenderSettings {
     double beginSeconds = 0, endSeconds = 0;
     int sampleRateHz = 48000, bitDepth = 24, channels = 2, blockSize = 512;
     int timeoutSeconds = 900;
     std::vector<Id> stems;
+    double tailSeconds = 0.0;
+    bool normalisePeak = false;
+    bool dither = false;
+    RenderFormat format = RenderFormat::wav;
     bool operator==(const RenderSettings&) const = default;
 };
 

@@ -108,6 +108,85 @@ bool DesktopController::replacePlugin(const project::Id& trackId, const project:
         juce::Uuid().toString().toStdString(), std::move(plugin) }, expected);
 }
 
+std::vector<engine::InstrumentOutputBus> DesktopController::instrumentOutputs(const project::Id& id) const
+{
+    auto* plugin = findNativePlugin(runtime().edit(), id);
+    if (!plugin) return {};
+
+    return engine::instrumentOutputBuses(*plugin);
+}
+
+bool DesktopController::setInstrumentOutput(const project::Id& pluginId, int busIndex,
+    std::optional<project::Id> destination, const project::ProjectSnapshot& expected)
+{
+    if (editingLocked() || busy() || inputActive() || playing()) return false;
+
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision
+        || !current.project->plugins.contains(pluginId)) {
+        changed(juce::String::fromUTF8("프로젝트나 악기가 변경되었습니다. 다시 선택해주세요."));
+        return false;
+    }
+
+    const auto& project = *current.project;
+    const auto owner = std::ranges::find_if(project.tracks, [&](const auto& entry) {
+        const auto& chain = entry.second.pluginChain;
+        return !chain.empty() && chain.front() == pluginId;
+    });
+    if (owner == project.tracks.end()) return false;
+
+    const project::InstrumentOutput address { pluginId, busIndex };
+    const auto connection = std::ranges::find_if(project.routes, [&](const auto& entry) {
+        return entry.second.instrumentOutput == address;
+    });
+    if (!destination)
+        return connection == project.routes.end() || editRouting(project::RemoveSend { connection->first }, current);
+
+    const auto outputs = instrumentOutputs(pluginId);
+    if (std::ranges::none_of(outputs, [busIndex](const auto& port) { return port.index == busIndex; })) {
+        changed(juce::String::fromUTF8("이 VST3의 보조 출력이 비활성 상태입니다."));
+        return false;
+    }
+
+    if (connection != project.routes.end()) {
+        auto route = connection->second;
+        if (route.destinationTrackId == destination) return true;
+
+        route.destinationTrackId = std::move(destination);
+        return editRouting(project::SetRoute { connection->first, std::move(route) }, current);
+    }
+
+    const auto routeId = juce::Uuid().toString().toStdString();
+    return editRouting(project::SetRoute { routeId,
+        { owner->first, std::move(destination), project::RouteKind::instrumentOutput, 0, false, address }, project::PutMode::create }, current);
+}
+
+bool DesktopController::hasPluginSidechainInput(const project::Id& id) const
+{
+    const auto* plugin = findNativePlugin(runtime().edit(), id);
+    return plugin && engine::hasSidechainInput(*plugin);
+}
+
+bool DesktopController::setPluginSidechain(const project::Id& id, std::optional<project::Id> key,
+    const project::ProjectSnapshot& expected)
+{
+    if (editingLocked() || busy() || inputActive() || playing()) return false;
+
+    const auto current = snapshot();
+    if (current.generation != expected.generation || current.revision != expected.revision
+        || !current.project->plugins.contains(id) || (key && !hasPluginSidechainInput(id))) {
+        changed(juce::String::fromUTF8("사이드체인 입력 또는 프로젝트가 변경되었습니다. 다시 선택해주세요."));
+        return false;
+    }
+    if (!applyPluginParameterEdits()) return false;
+
+    auto plugin = snapshot().project->plugins.at(id);
+    if (plugin.sidechainSource == key) return true;
+
+    plugin.sidechainSource = std::move(key);
+    return execute(project::Apply { { project::Put<project::Plugin> { id, std::move(plugin), project::PutMode::replace } } });
+}
+
 std::vector<std::pair<std::string, juce::String>> DesktopController::pluginParameters(const project::Id& id) const
 {
     std::vector<std::pair<std::string, juce::String>> parameters;
@@ -154,7 +233,7 @@ void DesktopController::setPluginParameter(const project::Id& id, const std::str
 
 bool DesktopController::openPluginEditor(const project::Id& id, const project::ProjectSnapshot& expected)
 {
-    if (editingLocked() || busy() || inputActive()) return false;
+    if (editingLocked() || inputActive() || (busy() && !canEditAutomationPlugin(id))) return false;
 
     const auto current = snapshot();
     if (expected.generation != current.generation || !current.project->plugins.contains(id)) {
@@ -163,6 +242,10 @@ bool DesktopController::openPluginEditor(const project::Id& id, const project::P
     }
 
     auto* plugin = findNativePlugin(runtime().edit(), id);
+    if (plugin && static_cast<bool>(plugin->state.getProperty("ayotbiFrozenPlugin"))) {
+        changed(juce::String::fromUTF8("장치를 편집하려면 트랙 고정을 해제해주세요."));
+        return false;
+    }
     if (plugin && plugin->windowState) {
         plugin->showWindowExplicitly();
         if (plugin->windowState->isWindowShowing()) {
@@ -192,11 +275,17 @@ void DesktopController::restorePluginEditors(const std::vector<OpenPluginEditor>
 {
     for (const auto& editor : editors) {
         auto* plugin = findNativePlugin(runtime().edit(), editor.pluginId);
-        if (!plugin || !plugin->windowState) continue;
+        if (!plugin || !plugin->windowState || static_cast<bool>(plugin->state.getProperty("ayotbiFrozenPlugin"))) continue;
 
         plugin->windowState->lastWindowBounds = editor.bounds;
         plugin->showWindowExplicitly();
     }
+}
+
+bool DesktopController::canEditAutomationPlugin(const project::Id& id) const
+{
+    return automationWriting() && automationArm_ && !busy_ && !inputActive() && !editingLocked()
+        && automationArm_->address.target == project::AutomationTarget::pluginParameter && automationArm_->address.targetId == id;
 }
 
 void DesktopController::refreshPluginEditorAvailability()
@@ -205,7 +294,11 @@ void DesktopController::refreshPluginEditorAvailability()
 
     const bool available = !busy() && !editingLocked() && !inputActive();
     for (auto* window : te::PluginWindowState::getAllWindows(runtime().edit())) {
-        if (window->pluginWindow) window->pluginWindow->setEnabled(available);
+        if (!window->pluginWindow) continue;
+
+        const auto* state = dynamic_cast<const te::Plugin::WindowState*>(window);
+        const auto pluginId = state ? state->plugin.state.getProperty("ayotbiId").toString().toStdString() : project::Id {};
+        window->pluginWindow->setEnabled(available || canEditAutomationPlugin(pluginId));
     }
     if (available) schedulePluginParameterEdits();
 }
@@ -229,6 +322,15 @@ void DesktopController::queuePluginParameter(const te::Edit& edit, const project
 
     const auto source = snapshot();
     if (!source.project->plugins.contains(id)) return;
+
+    const project::AutomationAddress address { project::AutomationTarget::pluginParameter, id, parameterId };
+    if (automationArm_ && automationArm_->generation == source.generation && automationArm_->address == address && playing()) {
+        if (undoGroup) {
+            recordAutomationControl(address, value, *undoGroup);
+            return;
+        }
+        if (automationWriting()) return;
+    }
 
     if (!pluginParameterEdits_.empty()) {
         auto& previous = pluginParameterEdits_.back();

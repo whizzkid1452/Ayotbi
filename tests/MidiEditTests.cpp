@@ -1,4 +1,6 @@
 #include "project/MidiEdit.h"
+#include "project/ClipSelection.h"
+#include "project/ClipConsolidation.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
 #include "project/TakeEdit.h"
@@ -29,6 +31,111 @@ void reject(const Project& project, MidiEdit operation)
 {
     require(std::holds_alternative<ValidationIssues>(planMidiEdit(project, operation)), "Invalid MIDI edit accepted");
 }
+void testMidiConsolidation()
+{
+    auto source = fixture();
+    source.schemaVersion = clipLoopProjectSchema;
+    source.patterns.at("pattern").controls.emplace("pedal", MidiControl { { 0 }, 64, 127, 0 });
+    source.midiClips.at("clip").length = { 960 };
+    source.midiClips.at("clip").loop = ClipLoop<Ticks> { {}, { 1920 } };
+    source.midiClips.emplace("keep", MidiClip { "midi", "pattern", { 9600 }, {}, { 960 } });
+    int nextId = 0;
+    const auto plan = std::get<MidiConsolidation>(planClipConsolidation(source, { "clip", "linked" },
+        [&] { return "consolidated-" + std::to_string(++nextId); }));
+
+    Editor editor(source, "consolidation");
+    require(editor.execute({ "commit", "consolidation", 0, plan.edit }).accepted, "MIDI consolidation edit failed");
+    const auto output = editor.snapshot().project;
+    const auto& clip = output->midiClips.at(plan.resultClip);
+    const auto& pattern = output->patterns.at(clip.patternId);
+    require(output->midiClips.size() == 2 && output->patterns.size() == 2 && output->midiClips.at("keep").patternId == "pattern"
+        && clip.length.value == 5760 && !clip.loop && pattern.notes.size() == 5 && pattern.controls.size() == 3,
+        "MIDI consolidation lost repeats, expression, clip extent or the existing alias pattern");
+    bool retainedRepeat = false;
+    bool retainedLaterTrim = false;
+    for (const auto& [id, note] : pattern.notes) {
+        (void)id;
+        retainedRepeat |= note.position.value == 1081 && note.length.value == 480;
+        retainedLaterTrim |= note.position.value == 3840 && note.length.value == 600;
+    }
+    require(retainedRepeat && retainedLaterTrim, "Joined MIDI no longer matches the audible source windows");
+    require(editor.execute({ "undo", "consolidation", 1, Undo {} }).accepted && *editor.snapshot().project == source,
+        "MIDI consolidation could not undo as one transaction");
+}
+
+void testMidiLoopAndAlias()
+{
+    const auto original = fixture();
+    Editor editor(original, "midi-loop");
+    const auto loop = std::get<Apply>(planClipRepetition(original, "clip", 3));
+    require(editor.execute({ "repeat", "midi-loop", 0, loop }).accepted, "Adding MIDI loops failed");
+    const auto repeated = editor.snapshot();
+    const auto expanded = arrangementClips(*repeated.project).midi;
+    require(expanded.size() == 4 && expanded.at("clip/loop/7680").position.value == 7680
+        && expanded.at("clip/loop/7680").sourceOffset.value == 0 && expanded.at("clip/loop/7680").length.value == 3840,
+        "Arrangement did not repeat the MIDI source window");
+
+    const auto selected = std::get<ClipClipboard>(copyClips(repeated, { "clip" }));
+    const auto alias = std::get<PastedClips>(planPasteClips(*repeated.project, selected, selected.end,
+        [] { return "alias"; }, MidiPasteMode::linkPattern));
+    require(editor.execute({ "alias", "midi-loop", 1, alias.edit }).accepted, "MIDI linked duplication failed");
+    const auto linked = editor.snapshot();
+    require(linked.project->patterns.size() == original.patterns.size() && linked.project->midiClips.at("alias").patternId == "pattern"
+        && linked.project->midiClips.at("alias").position.value == 11520,
+        "A linked copy duplicated the pattern or ignored its playback extent");
+    const auto edit = plan(*linked.project, AddMidiNote { "alias", "played-on-both", { { 120 }, { 120 }, 67, 95 } });
+    require(editor.execute({ "note", "midi-loop", 2, edit }).accepted && editor.snapshot().project->patterns.at("pattern").notes.contains("played-on-both"),
+        "Editing an alias did not update its shared pattern");
+    require(editor.execute({ "undo-note", "midi-loop", 3, Undo {} }).accepted && *editor.snapshot().project == *linked.project,
+        "Alias note failed to Undo");
+
+    const auto split = plan(*linked.project, SplitMidiClip { "clip", "part-two", {}, {}, { 4800 } });
+    require(editor.execute({ "split", "midi-loop", 4, split }).accepted, "MIDI loop could not be split");
+    const auto& tail = editor.snapshot().project->midiClips.at("part-two");
+    require(tail.loop->phase.value == 960 && tail.loop->length.value == 6720 && tail.patternId == "pattern",
+        "MIDI split changed the loop phase or the shared pattern");
+}
+
+void testMidiCapture()
+{
+    const auto original = fixture();
+    const Pattern recorded { { 2200 },
+        { { "recorded-first", { { 100 }, { 240 }, 67, 82 } }, { "recorded-tail", { { 1950 }, { 120 }, 69, 90 } } },
+        { { "recorded-pedal", { { 60 }, 64, 127, 0 } } } };
+    const Apply capture { { Put<Pattern> { "recorded-pattern", recorded },
+        Put<MidiClip> { "recorded-clip", { "midi", "recorded-pattern", { 3800 }, {}, recorded.length } } } };
+
+    const auto quantized = std::get<Apply>(planMidiCapture(original, capture, { { 240 }, {} }));
+    const auto& snapped = std::get<Put<Pattern>>(quantized.commands.front()).value;
+    require(snapped.notes.at("recorded-first") == Note { { 40 }, { 240 }, 67, 82 }
+        && snapped.controls == recorded.controls, "Capture quantization ignored the absolute grid or changed expression");
+    require(std::get<Put<Pattern>>(capture.commands.front()).value == recorded, "Capture preparation changed the raw input");
+
+    const auto trimmed = std::get<Apply>(planMidiCapture(original, capture, { {}, Id("linked") }));
+    const auto& overdub = std::get<Put<Pattern>>(trimmed.commands.front());
+    require(trimmed.commands.size() == 1 && overdub.id == "pattern" && overdub.mode == PutMode::replace
+        && overdub.value.notes.at("recorded-first").position.value == 1020
+        && overdub.value.notes.at("recorded-tail").length.value == 10
+        && overdub.value.controls.at("recorded-pedal").position.value == 980,
+        "Overdub failed to map a trimmed clip's source range or preserve expression");
+
+    Editor editor(original, "recording");
+    require(editor.execute({ "add", "recording", 0, trimmed }).accepted
+        && editor.snapshot().project->patterns.at("pattern").notes.size() == 4
+        && editor.snapshot().project->midiClips == original.midiClips
+        && editor.snapshot().project->patterns.at("pattern").notes.at("a") == original.patterns.at("pattern").notes.at("a"),
+        "Overdub changed existing notes or created an extra clip");
+    require(editor.execute({ "undo", "recording", 1, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Overdub should undo in a single edit");
+
+    const auto both = std::get<Apply>(planMidiCapture(original, capture, { { 240 }, Id("linked") }));
+    require(std::get<Put<Pattern>>(both.commands.front()).value.notes.at("recorded-first").position.value == 960
+        && !std::get<Put<Pattern>>(both.commands.front()).value.notes.contains("recorded-tail"),
+        "Quantized overdub should discard notes beyond its clip boundary");
+    require(std::holds_alternative<ValidationIssues>(planMidiCapture(original, capture, { {}, Id("missing") })),
+        "A missing overdub clip should be rejected");
+}
+
 void run()
 {
     const auto original = fixture(); Editor editor(original, "generation"); int request = 0;
@@ -143,6 +250,44 @@ void run()
     const auto quantized = editor.snapshot().project->patterns.at("pattern").notes;
     require(quantized.at("a").position.value == 240 && quantized.at("b").position.value == 720, "Nearest grid or half-up tie rule differs");
     require(quantized.at("a").length.value == 480 && quantized.at("a").velocity == 83, "Quantize changed length or velocity"); undo();
+
+    MidiQuantizeOptions half;
+    half.strengthPercent = 50;
+    execute(plan(original, QuantizeMidiNotes { "clip", { "a", "b" }, { 240 }, half }));
+    const auto halfSnapped = editor.snapshot().project;
+    require(halfSnapped->patterns.at("pattern").notes.at("a").position.value == 181
+        && halfSnapped->patterns.at("pattern").notes.at("b").position.value == 660,
+        "Strength did not blend the original and snapped position");
+    undo();
+
+    auto swingSource = original;
+    swingSource.patterns.at("pattern").notes.at("a").position = { 290 };
+    MidiQuantizeOptions swing;
+    swing.swingPercent = 75;
+    const auto swung = plan(swingSource, QuantizeMidiNotes { "clip", { "a" }, { 240 }, swing });
+    require(std::get<Put<Pattern>>(swung.commands.front()).value.notes.at("a").position.value == 360,
+        "Swing did not move the second step of the pair");
+
+    const auto extracted = extractMidiGroove(original.patterns.at("pattern"), { "a", "b" }, { 240 });
+    require(extracted && (*extracted)[1] == -496 && (*extracted)[3] == -499,
+        "Groove did not preserve the selected notes' fractional offsets");
+    MidiQuantizeOptions groove;
+    groove.groove = extracted;
+    const auto restoredRhythm = plan(swingSource, QuantizeMidiNotes { "clip", { "a" }, { 240 }, groove });
+    require(std::get<Put<Pattern>>(restoredRhythm.commands.front()).value.notes.at("a").position.value == 121,
+        "Stored groove did not move the note towards the stored grid offset");
+
+    MidiQuantizeOptions humanize;
+    humanize.timingJitterPercent = 25;
+    humanize.velocityJitter = 24;
+    humanize.seed = 10;
+    const auto preview = plan(original, QuantizeMidiNotes { "clip", { "a", "b" }, { 240 }, humanize });
+    execute(plan(original, QuantizeMidiNotes { "clip", { "b", "a" }, { 240 }, humanize }));
+    const auto humanized = editor.snapshot().project;
+    require(humanized->patterns.at("pattern") == std::get<Put<Pattern>>(preview.commands.front()).value,
+        "Preview and applied quantize disagreed on deterministic humanize");
+    undo();
+
     execute(plan(original, EraseMidiNotes { "clip", { "a", "b" } }));
     require(editor.snapshot().project->patterns.at("pattern").notes.empty(), "Delete did not remove notes together"); undo();
     execute(plan(original, CreateMidiClip { "new-clip", "new-pattern", "midi", { 960 }, { 15360 } }));
@@ -174,6 +319,6 @@ void run()
 }
 int main()
 {
-    try { run(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
+    try { run(); testMidiCapture(); testMidiLoopAndAlias(); testMidiConsolidation(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

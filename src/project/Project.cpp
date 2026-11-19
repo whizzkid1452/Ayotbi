@@ -1,9 +1,11 @@
 #include "Project.h"
+#include "ClipLoop.h"
 #include "TakeEdit.h"
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <set>
 
 namespace ayotbi::project {
@@ -17,6 +19,35 @@ bool isObjectId(std::string_view text)
 }
 
 namespace {
+
+bool validScale(Scale scale)
+{
+    return scale >= Scale::major && scale <= Scale::minorPentatonic;
+}
+
+consteval int intervalMask(std::initializer_list<int> intervals)
+{
+    int mask = 0;
+    for (const int interval : intervals) mask |= 1 << interval;
+
+    return mask;
+}
+
+int scaleIntervals(Scale scale)
+{
+    switch (scale) {
+        case Scale::major: return intervalMask({ 0, 2, 4, 5, 7, 9, 11 });
+        case Scale::naturalMinor: return intervalMask({ 0, 2, 3, 5, 7, 8, 10 });
+        case Scale::harmonicMinor: return intervalMask({ 0, 2, 3, 5, 7, 8, 11 });
+        case Scale::dorian: return intervalMask({ 0, 2, 3, 5, 7, 9, 10 });
+        case Scale::mixolydian: return intervalMask({ 0, 2, 4, 5, 7, 9, 10 });
+        case Scale::majorPentatonic: return intervalMask({ 0, 2, 4, 7, 9 });
+        case Scale::minorPentatonic: return intervalMask({ 0, 3, 5, 7, 10 });
+    }
+
+    return 0;
+}
+
 bool isHash(std::string_view text)
 {
     return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char ch) {
@@ -36,6 +67,14 @@ bool validMidiControl(const MidiControl& control, Ticks patternLength)
     return control.position.value >= 0 && control.position < patternLength
         && control.controller >= -1 && control.controller <= 127 && control.order >= 0
         && control.value >= 0 && control.value <= (control.controller == -1 ? 16383 : 127);
+}
+
+bool scaleContains(const MusicalKey& key, int pitch) noexcept
+{
+    if (key.root < 0 || key.root > 11 || pitch < 0 || pitch > 127) return false;
+
+    const auto interval = (pitch + 12 - key.root) % 12;
+    return (scaleIntervals(key.scale) & (1 << interval)) != 0;
 }
 
 ValidationIssues validateProject(const Project& project)
@@ -62,6 +101,13 @@ ValidationIssues validateProject(const Project& project)
     check(project.ticksPerQuarter > 0, "ticksPerQuarter", "invalid_timebase", "Tick resolution must be positive");
     check(project.sampleRateHz > 0, "sampleRateHz", "invalid_sample_rate", "Sample rate must be positive");
     finite(project.masterGainDb, "masterGainDb");
+    if (const auto& key = project.musicalKey) {
+        check(project.schemaVersion >= musicalKeyProjectSchema, "musicalKey", "unsupported_musical_key",
+            "Musical key requires project schema 5 or newer");
+        check(key->root >= 0 && key->root < 12, "musicalKey/root", "invalid_musical_root",
+            "Musical key root must be a pitch class from 0 to 11");
+        check(validScale(key->scale), "musicalKey/scale", "invalid_scale", "Musical key scale is not supported");
+    }
 
     auto validateTimeMap = [&](const auto& points, const std::string& path) {
         check(!points.empty(), path, "missing_time_map", "Time map must start at tick zero");
@@ -102,7 +148,31 @@ ValidationIssues validateProject(const Project& project)
     }
     check(orderedTracks.size() == project.tracks.size(), "trackOrder", "incomplete_track_order", "Track order must contain every track exactly once");
 
+    check(project.schemaVersion >= trackFolderProjectSchema || project.trackFolders.empty(), "trackFolders",
+          "unsupported_track_folders", "Track folders require project schema 8 or newer");
+    for (const auto& [id, folder] : project.trackFolders) {
+        const auto path = "trackFolders/" + id;
+        registerId(id, path);
+        check(!folder.name.empty() && folder.name.size() <= 240, path + "/name", "invalid_folder_name",
+              "Folder name must contain 1-240 UTF-8 bytes");
+        std::set<Id> chain { id };
+        auto parent = folder.parentId;
+        while (parent) {
+            const auto entry = project.trackFolders.find(*parent);
+            if (entry == project.trackFolders.end()) {
+                check(false, path + "/parentId", "missing_folder", "Parent folder does not exist");
+                break;
+            }
+            if (!chain.insert(*parent).second || chain.size() > maxTrackFolderDepth) {
+                check(false, path + "/parentId", "invalid_folder_nesting", "Folders must be acyclic and at most six levels deep");
+                break;
+            }
+            parent = entry->second.parentId;
+        }
+    }
+
     std::map<Id, int> pluginOwners;
+    std::map<Id, Id> pluginTracks;
     for (const auto& [id, track] : project.tracks) {
         const auto path = "tracks/" + id;
         registerId(id, path);
@@ -113,9 +183,20 @@ ValidationIssues validateProject(const Project& project)
               path + "/pan", "invalid_pan", "Pan must be in [-1, 1]");
         check(!track.colour || (*track.colour >= 0 && *track.colour < trackColourCount),
               path + "/colour", "invalid_track_colour", "Track colour must be a palette index in [0, 15]");
+        check(!track.folderId || project.trackFolders.contains(*track.folderId), path + "/folderId",
+              "missing_folder", "Track folder does not exist");
+        if (track.frozen) {
+            const auto frozenPath = path + "/frozen";
+            const auto& audio = *track.frozen;
+            check(project.schemaVersion >= frozenTrackProjectSchema, frozenPath, "unsupported_frozen_track", "Frozen tracks require schema 12 or newer");
+            check(track.kind != TrackKind::bus, frozenPath, "invalid_frozen_track", "Only audio and MIDI tracks can be frozen");
+            check(audio.position.value >= 0, frozenPath + "/positionTicks", "invalid_frozen_position", "Frozen audio cannot start before the arrangement");
+            check(project.assets.contains(audio.assetHash), frozenPath + "/assetHash", "missing_asset", "Frozen audio asset does not exist");
+        }
         for (const auto& pluginId : track.pluginChain) {
             check(project.plugins.contains(pluginId), path + "/pluginChain", "missing_plugin", "Referenced plugin does not exist");
             ++pluginOwners[pluginId];
+            pluginTracks.try_emplace(pluginId, id);
         }
     }
     for (const auto& [id, plugin] : project.plugins) {
@@ -153,10 +234,23 @@ ValidationIssues validateProject(const Project& project)
         if (asset != project.assets.end())
             check(rangeFits(clip.sourceOffset.value, clip.sourceLength.value, asset->second.length.value),
                   path, "invalid_range", "Audio source range exceeds the asset");
-        check(clip.fadeIn.value >= 0 && clip.fadeOut.value >= 0 && clip.fadeIn.value <= clip.sourceLength.value
-                  && clip.fadeOut.value <= clip.sourceLength.value - clip.fadeIn.value,
+        const auto length = clip.playbackLength().value;
+        check(clip.fadeIn.value >= 0 && clip.fadeOut.value >= 0 && clip.fadeIn.value <= length
+                  && clip.fadeOut.value <= length - clip.fadeIn.value,
               path, "invalid_fade", "Fades must fit inside the source range");
+        if (clip.loop) {
+            check(project.schemaVersion >= clipLoopProjectSchema, path + "/loop", "unsupported_clip_loop",
+                "Clip loops require project schema 7 or newer");
+            check(validClipLoop(clip.sourceLength, *clip.loop), path + "/loop", "invalid_clip_loop",
+                "Audio loop must have a valid phase and length");
+        }
         finite(clip.gainDb, path + "/gainDb");
+        check(project.schemaVersion >= audioSampleProjectSchema || !clip.hasSampleAdjustment(), path,
+            "unsupported_sample_adjustment", "Sample tempo and pitch require project schema 6 or newer");
+        check(!clip.sourceBpm || (*clip.sourceBpm >= minSampleBpm && *clip.sourceBpm <= maxSampleBpm), path + "/sourceBpm",
+            "invalid_sample_bpm", "Sample BPM must be between 20 and 300");
+        check(clip.transposeSemitones >= -maxSampleTranspose && clip.transposeSemitones <= maxSampleTranspose, path + "/transposeSemitones",
+            "invalid_sample_transpose", "Sample transposition must be between -48 and 48 semitones");
     };
     for (const auto& [id, clip] : project.audioClips) {
         const auto path = "audioClips/" + id;
@@ -190,6 +284,13 @@ ValidationIssues validateProject(const Project& project)
             check(track->second.kind == TrackKind::midi, path, "invalid_clip_track", "MIDI clips require a MIDI track");
         check(clip.position.value >= 0, path + "/positionTicks", "invalid_position", "Position must not be negative");
         check(clip.sourceOffset.value >= 0 && clip.length.value > 0, path, "invalid_range", "MIDI source range is invalid");
+        if (clip.loop) {
+            check(project.schemaVersion >= clipLoopProjectSchema, path + "/loop", "unsupported_clip_loop",
+                "Clip loops require project schema 7 or newer");
+            check(validClipLoop(clip.length, *clip.loop) && clip.position.value >= 0
+                  && clip.loop->length.value <= std::numeric_limits<std::int64_t>::max() - clip.position.value,
+                path + "/loop", "invalid_clip_loop", "MIDI loop must have a valid phase and length");
+        }
         const auto pattern = project.patterns.find(clip.patternId);
         check(pattern != project.patterns.end(), path, "missing_pattern", "MIDI pattern does not exist");
         if (pattern != project.patterns.end())
@@ -223,6 +324,18 @@ ValidationIssues validateProject(const Project& project)
             check(clip.trackId == group.trackId, takePath, "invalid_take_track", "Take must belong to its group's track");
             midiClip(clip, takePath);
         }
+        if (group.captureGroup || !group.takeOrder.empty()) {
+            const std::set<Id> ordered(group.takeOrder.begin(), group.takeOrder.end());
+            check(project.schemaVersion >= cycleTakeProjectSchema, path, "unsupported_cycle_takes",
+                  "Recorded take ordering requires project schema 9 or newer");
+            check(group.captureGroup && isObjectId(*group.captureGroup), path + "/captureGroup",
+                  "invalid_capture_group", "Cycle takes require a valid capture group ID");
+            check(ordered.size() == group.takeOrder.size() && ordered.size() == group.audioTakes.size() + group.midiTakes.size(),
+                  path + "/takeOrder", "invalid_take_order", "Cycle take order must contain each take once");
+            for (const auto& take : ordered)
+                check(group.audioTakes.contains(take) || group.midiTakes.contains(take),
+                      path + "/takeOrder", "invalid_take_order", "Cycle take order references a missing take");
+        }
         Ticks end;
         for (std::size_t index = 0; index < group.sections.size(); ++index) {
             const auto& section = group.sections[index];
@@ -238,12 +351,30 @@ ValidationIssues validateProject(const Project& project)
 
     std::map<Id, int> outputs;
     std::map<Id, std::vector<Id>> adjacency;
+    std::set<std::pair<Id, int>> instrumentOutputs;
     for (const auto& [id, route] : project.routes) {
         const auto path = "routes/" + id;
         registerId(id, path);
         trackExists(route.sourceTrackId, path + "/sourceTrackId");
-        check(route.kind == RouteKind::output || route.kind == RouteKind::send,
+        const bool instrument = route.kind == RouteKind::instrumentOutput;
+        check(route.kind == RouteKind::output || route.kind == RouteKind::send || instrument,
               path, "invalid_route_kind", "Unknown route kind");
+        check(instrument == route.instrumentOutput.has_value(), path, "invalid_instrument_output", "Instrument output must identify a plugin and bus");
+        if (route.instrumentOutput) {
+            const auto& output = *route.instrumentOutput;
+            const auto plugin = project.plugins.find(output.pluginId);
+            const auto track = project.tracks.find(route.sourceTrackId);
+            check(project.schemaVersion >= instrumentOutputProjectSchema, path, "unsupported_instrument_output", "Instrument outputs require schema 11 or newer");
+            check(track != project.tracks.end() && track->second.kind == TrackKind::midi
+                && !track->second.pluginChain.empty() && track->second.pluginChain.front() == output.pluginId
+                && plugin != project.plugins.end() && plugin->second.format == PluginFormat::vst3,
+                path, "invalid_instrument_output_source", "Instrument output requires the first VST3 on a MIDI track");
+            check(track == project.tracks.end() || !track->second.frozen, path, "frozen_instrument_output", "Unfreeze the source before routing another instrument output");
+            check(route.destinationTrackId.has_value() && !route.preFader, path, "invalid_instrument_output_target", "Instrument outputs must route directly to a bus");
+            check(output.busIndex > 0 && output.busIndex <= maxInstrumentOutputBus, path, "invalid_instrument_output_bus", "Invalid auxiliary output index");
+            check(instrumentOutputs.emplace(output.pluginId, output.busIndex).second,
+                path, "duplicate_instrument_output", "Each instrument output can feed one bus track");
+        }
         if (route.kind == RouteKind::output) {
             ++outputs[route.sourceTrackId];
             check(!route.preFader, path, "invalid_output_route", "Only sends can be pre-fader");
@@ -259,6 +390,16 @@ ValidationIssues validateProject(const Project& project)
     for (const auto& [id, track] : project.tracks) {
         (void)track;
         check(outputs[id] == 1, "tracks/" + id, "invalid_output_count", "Every track must have exactly one output route");
+    }
+    for (const auto& [id, plugin] : project.plugins) {
+        if (!plugin.sidechainSource) continue;
+
+        const auto path = "plugins/" + id + "/sidechainSource";
+        check(project.schemaVersion >= sidechainProjectSchema, path, "unsupported_sidechain", "Sidechain inputs require schema 10 or newer");
+        check(plugin.format == PluginFormat::vst3, path, "invalid_sidechain_plugin", "Sidechain inputs require a VST3 plugin");
+        trackExists(*plugin.sidechainSource, path);
+        if (const auto owner = pluginTracks.find(id); owner != pluginTracks.end())
+            adjacency[*plugin.sidechainSource].push_back(owner->second);
     }
     // Kahn's algorithm avoids recursion for deeply nested imported routing graphs.
     std::map<Id, std::size_t> indegree;

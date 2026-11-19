@@ -31,13 +31,20 @@ struct SetTimeMap {
     std::vector<TempoPoint> tempo;
     std::vector<TimeSignature> meters;
 };
+struct SetMusicalKey { std::optional<MusicalKey> value; };
 using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,
     Put<Track>, Erase<Track>, Put<AudioAsset>, Erase<AudioAsset>,
     Put<AudioClip>, Erase<AudioClip>, Put<Pattern>, Erase<Pattern>,
     Put<MidiClip>, Erase<MidiClip>, Put<Plugin>, Erase<Plugin>,
     Put<Route>, Erase<Route>, Put<AutomationLane>, Erase<AutomationLane>,
-    Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>>;
-struct Apply { std::vector<Command> commands; };
+    Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>, SetMusicalKey,
+    Put<TrackFolder>, Erase<TrackFolder>>;
+struct Apply {
+    std::vector<Command> commands;
+    // Preserve the captured live state of plugins changed by this edit in the
+    // previous Undo snapshot.
+    std::vector<Put<Plugin>> pluginUndoStates {};
+};
 struct Undo {};
 struct Redo {};
 using EditAction = std::variant<Apply, Undo, Redo>;
@@ -70,6 +77,7 @@ struct EditPreview {
     ProjectSnapshot source;
     std::shared_ptr<const Project> candidate;
     std::vector<std::string> changedPaths;
+    std::shared_ptr<const Project> undoProject;
 };
 
 using EditPreviewResult = std::variant<EditPreview, ValidationIssues>;

@@ -1,6 +1,7 @@
 #pragma once
 
-#include "project/TakeEdit.h"
+#include "project/SongForm.h"
+#include "project/TrackFolderEdit.h"
 
 #include "DesktopController.h"
 #include "AutomationCurveView.h"
@@ -28,15 +29,16 @@ public:
     void selectClip(project::Id);
     void selectTrack(project::Id);
     void showAutomationLane(project::Id lane);
-    void setInputTracks(project::Id armed, std::optional<project::Id> monitored);
+    void setInputTracks(std::set<project::Id> armed, std::set<project::Id> monitored);
     [[nodiscard]] std::optional<DesktopController::ImportPlacement> importPlacement(juce::Point<int>) const;
     [[nodiscard]] const project::Id& selectedClip() const { return primary_; }
     [[nodiscard]] const project::Id& selectedTrack() const { return selectedTrack_; }
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;
     std::function<void(project::Id)> onMidiEdit;
+    std::function<bool(const juce::KeyPress&)> onPerformanceKey;
     std::function<void(const project::Id&, bool monitor)> onTrackInput;
-    [[nodiscard]] double zoom() const { return pixelsPerSecond_; }
+    [[nodiscard]] double zoom() const { return controller_.timelineZoom(); }
     [[nodiscard]] int trackTop(std::size_t index) const { return rowTop(index); }
     [[nodiscard]] int trackHeightAt(std::size_t index) const { return rowHeight(index); }
     [[nodiscard]] const std::map<project::Id, int>& trackHeights() const { return trackHeights_; }
@@ -72,10 +74,16 @@ private:
     void selectAll();
     void copySelected(bool cut);
     void pasteCopied();
-    void duplicateSelected();
-    void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&);
+    void duplicateSelected(project::MidiPasteMode = project::MidiPasteMode::copyPattern);
+    void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&,
+        project::MidiPasteMode = project::MidiPasteMode::copyPattern);
+    void editClipRepetitions();
     void showEditMenu(juce::Point<int> screenPosition);
     void showTimeMenu(const juce::MouseEvent&, const project::ProjectSnapshot&);
+    [[nodiscard]] juce::PopupMenu songFormMenu(project::Ticks atBar, const project::ProjectSnapshot&);
+    void nameSongSection(project::Ticks, const project::ProjectSnapshot&);
+    void editSongForm(project::SongFormEdit, const project::ProjectSnapshot&);
+    void paintSongRange(juce::Graphics&, const project::Project&) const;
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
     void paintTimeGrid(juce::Graphics&, const project::Project&) const;
     struct TimeLabel {
@@ -88,10 +96,17 @@ private:
     class TrackHeader;
     void refreshTrackHeaders(const project::ProjectSnapshot&);
     void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
+    void showFolderMenu(const project::Id&, juce::Rectangle<int> anchor);
+    void showFolderNameEditor(std::optional<project::Id> folder, std::optional<project::Id> track);
+    void toggleFolder(const project::Id&);
     void showRenameTrack(const project::Id&, const project::ProjectSnapshot&);
     std::map<project::Id, std::unique_ptr<TrackHeader>> trackHeaders_;
+    class FolderHeader;
+    std::map<project::Id, std::unique_ptr<FolderHeader>> folderHeaders_;
+    std::vector<project::TrackRow> rows_;
+    [[nodiscard]] std::optional<std::size_t> rowFor(const project::Id&) const;
     juce::AudioThumbnail& thumbnail(const std::string& hash);
-    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::Id& trackId,
+    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Id& trackId,
         double startSeconds, double lengthSeconds) const;
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::AudioClip&) const;
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::MidiClip&) const;
@@ -112,11 +127,13 @@ private:
         project::GridDivision gridDivision;
         std::set<project::Id> moving;
         std::map<project::Id, TimelineClip> moved;
+        bool keepTrack = false;
     };
     struct LoopGesture {
         project::ProjectSnapshot source;
         project::Ticks origin, current;
         project::GridDivision gridDivision;
+        bool songForm = false;
     };
     [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
         const project::Project&, float x, project::GridDivision) const;
@@ -129,7 +146,7 @@ private:
     ChangeMarks changeMarks_;
     std::vector<int> rowHeights_;
     int lastMinimumWidth_ = 0, lastMinimumHeight_ = 0;
-    [[nodiscard]] std::optional<std::size_t> trackRowAt(int y, std::size_t trackCount) const;
+    [[nodiscard]] std::optional<std::size_t> trackRowAt(int y) const;
     DesktopController& controller_;
     AutomationCurveView automationCurve_ { controller_ };
     project::Id automationLane_;
@@ -141,14 +158,13 @@ private:
     std::shared_ptr<const project::Project> compSource_;
     project::CompClips comp_;
     project::Id primary_, selectedTrack_;
-    project::Id armedTrack_;
-    std::optional<project::Id> monitoredTrack_;
+    std::set<project::Id> armedTracks_, monitoredTracks_;
     std::set<project::Id> selected_;
     std::optional<project::ClipClipboard> clipboard_;
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
-    double pixelsPerSecond_ = 90;
+    std::optional<project::TakeRange> songRange_;
     static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 60;
     static constexpr int timeLabelTop = 18;

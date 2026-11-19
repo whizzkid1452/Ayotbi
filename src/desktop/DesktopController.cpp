@@ -1,6 +1,7 @@
 #include "DesktopController.h"
 #include "NativePluginEditor.h"
 #include "engine/DeviceUpdates.h"
+#include "engine/ProjectEngineBehaviour.h"
 #include "storage/JuceFilePath.h"
 
 #include <cmath>
@@ -10,7 +11,7 @@ namespace te = tracktion::engine;
 namespace model = project;
 namespace {
 
-class DesktopBehaviour final : public te::EngineBehaviour {
+class DesktopBehaviour final : public ayotbi::engine::ProjectEngineBehaviour {
 public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }
@@ -260,9 +261,14 @@ model::GridDivision DesktopController::gridDivision() const
     return model::gridStep(*snapshot().project, gridDivision_) ? gridDivision_ : model::GridDivision::quarter;
 }
 
-model::Ticks DesktopController::snapStep() const
+void DesktopController::setTimelineZoom(double pixelsPerSecond)
 {
-    return model::gridStep(*snapshot().project, gridDivision()).value_or(model::Ticks {});
+    timelineZoom_ = juce::jlimit(24.0, 240.0, pixelsPerSecond);
+}
+
+model::Ticks DesktopController::snapArrangementPosition(const model::Project& project, model::Ticks position) const
+{
+    return model::snapTimelineTicks(project, position, gridDivision(), timelineZoom_);
 }
 
 void DesktopController::setGridDivision(model::GridDivision division)
@@ -406,7 +412,10 @@ void DesktopController::activateProject(std::unique_ptr<session::ProjectSession>
     stop();
     session_ = std::move(session);
     store_ = std::move(store);
+    automationArm_.reset();
     folder_ = std::move(folder);
+    missingMedia_.reset();
+    missingMediaFolder_ = juce::File {};
     renderListening_ = false;
     renderedPlayback_.reset();
 
@@ -502,11 +511,14 @@ void DesktopController::open(const juce::File& folder)
     if (hasPendingMidiBackup()) { changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요.")); return; }
     if (!canCloseWithoutSaving()) { changed(juce::String::fromUTF8("현재 프로젝트를 먼저 저장한 뒤 열어주세요.")); return; }
     busy_ = true;
+    missingMedia_.reset();
+    missingMediaFolder_ = juce::File {};
     changed(juce::String::fromUTF8("프로젝트 읽는 중…"));
     const auto dispatch = snapshot();
     io_.addJob([target = std::weak_ptr(completion_), folder, dispatch] {
         auto selected = folder; std::shared_ptr<storage::ProjectStore> store;
         storage::StoreResult<storage::StoredProject> loadedProject;
+        std::optional<storage::MissingAudioReport> missingMedia;
         try {
             auto root = storage::filePath(folder);
             const bool managedMain = std::filesystem::is_directory(root / ".git") && std::filesystem::exists(root / ".git/ayotbi-project.json");
@@ -517,17 +529,35 @@ void DesktopController::open(const juce::File& folder)
                 root = std::get<std::filesystem::path>(std::move(active));
                 selected = storage::juceFile(root);
             }
-            store = std::make_shared<storage::ProjectStore>(root); loadedProject = store->load();
+            store = std::make_shared<storage::ProjectStore>(root);
+            loadedProject = store->load();
+            if (const auto* error = std::get_if<storage::StoreError>(&loadedProject); error && error->code == "missing_content") {
+                auto report = store->missingAudio();
+                if (auto* missing = std::get_if<storage::MissingAudioReport>(&report); missing && !missing->assets.empty())
+                    missingMedia = std::move(*missing);
+            }
         } catch (const storage::StoreError& error) { loadedProject = error; }
         catch (const std::exception& error) { loadedProject = storage::StoreError { "project_open", error.what(), {} }; }
-        post(target, [result = std::move(loadedProject), store, folder = selected, dispatch](DesktopController& self) {
+        post(target, [result = std::move(loadedProject), missing = std::move(missingMedia), store, folder = selected, dispatch](DesktopController& self) {
             if (self.preparingRuntime_) { self.busy_ = false; self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 이전 열기 요청을 취소했습니다.")); return; }
             const auto current = self.snapshot();
             if (current.generation != dispatch.generation || current.revision != dispatch.revision) {
                 self.busy_ = false;
                 self.changed(juce::String::fromUTF8("읽는 동안 편집이 변경되어 프로젝트 열기를 취소했습니다.")); return;
             }
-            if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.busy_ = false; self.changed(error->message); return; }
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.busy_ = false;
+                if (!missing) {
+                    self.changed(error->message);
+                    return;
+                }
+
+                self.missingMedia_ = std::move(missing);
+                self.missingMediaFolder_ = folder;
+                self.changed(juce::String::fromUTF8("누락된 오디오를 다시 연결한 뒤 프로젝트를 엽니다."));
+                if (self.onMissingMedia) self.onMissingMedia();
+                return;
+            }
             auto& loaded = std::get<storage::StoredProject>(result);
             try {
                 juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
@@ -536,11 +566,183 @@ void DesktopController::open(const juce::File& folder)
                 self.activateProject(std::move(candidate), store, folder, loaded.documentHash);
             } catch (const std::exception& error) {
                 self.busy_ = false; self.changed(juce::String::fromUTF8(error.what())
-                    + juce::String::fromUTF8(" · 플러그인이 없다면 WAV 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
+                    + juce::String::fromUTF8(" · 플러그인이 없다면 오디오 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
             }
             self.busy_ = false;
             self.refreshRecoveries();
             self.changed(loaded.recovered ? juce::String::fromUTF8("이전 정상 저장에서 복구했습니다.") : juce::String::fromUTF8("프로젝트 열기 완료"));
+        });
+    });
+}
+
+void DesktopController::relinkMissingAudio(std::string hash, const juce::File& source)
+{
+    if (busy() || inputActive() || !missingMedia_) return;
+
+    const auto folder = missingMediaFolder_;
+    const auto documentHash = missingMedia_->documentHash;
+    const auto dispatch = snapshot();
+    busy_ = true;
+    changed(juce::String::fromUTF8("선택한 오디오의 해시를 확인하는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), folder, source, hash = std::move(hash), documentHash, dispatch, lifetime = cancelled_] {
+        storage::ProjectStore store(storage::filePath(folder));
+        const auto result = store.relinkAudio(hash, storage::filePath(source), documentHash, [lifetime] { return lifetime->load(); });
+        post(owner, [result, folder, dispatch](DesktopController& self) {
+            self.busy_ = false;
+            const auto current = self.snapshot();
+            if (current.generation != dispatch.generation || current.revision != dispatch.revision) return;
+
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.changed(error->code == "replacement_hash_mismatch"
+                    ? juce::String::fromUTF8("선택한 파일의 해시가 다릅니다. 이 프로젝트의 원본 WAV를 선택해주세요.")
+                    : juce::String::fromUTF8(error->message.c_str()));
+                return;
+            }
+
+            self.open(folder);
+        });
+    });
+}
+
+void DesktopController::packProject(const juce::File& destination)
+{
+    if (busy() || inputActive() || editingLocked()) return;
+    if (dirty() || !documentHash_) {
+        save([this, destination](const storage::SavedProjectSnapshot& saved) {
+            if (saved.matches(snapshot()) && !dirty()) packProject(destination);
+            else changed(juce::String::fromUTF8("저장 중 편집이 바뀌었습니다. 다시 패킹해주세요."));
+        });
+        return;
+    }
+
+    busy_ = true;
+    changed(juce::String::fromUTF8("프로젝트와 오디오를 휴대용 폴더에 모으는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), store = store_, destination,
+        documentHash = *documentHash_, lifetime = cancelled_] {
+        const auto packed = store->pack(storage::filePath(destination), documentHash, [lifetime] { return lifetime->load(); });
+        post(owner, [packed](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&packed)) self.changed(error->message);
+            else self.changed(juce::String::fromUTF8("휴대용 프로젝트 저장 완료 · ")
+                + storage::juceFile(std::get<std::filesystem::path>(packed)).getFullPathName());
+        });
+    });
+}
+
+void DesktopController::saveProjectTemplate(const juce::File& destination, storage::ProjectIdentity identity,
+    std::function<void()> onPacked)
+{
+    if (busy() || inputActive() || editingLocked() || !applyPluginParameterEdits()) return;
+
+    stop();
+    auto captured = [&] {
+        juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
+        return storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
+    }();
+    if (const auto* error = std::get_if<storage::StoreError>(&captured)) {
+        changed(error->message);
+        return;
+    }
+
+    const auto dispatch = snapshot();
+    busy_ = true;
+    changed(juce::String::fromUTF8("템플릿을 저장하는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), store = store_, destination, dispatch,
+        capture = std::get<storage::CapturedProjectSnapshot>(std::move(captured)), lifetime = cancelled_,
+        identity = std::move(identity), onPacked = std::move(onPacked)] {
+        const auto packed = [&]() -> storage::StoreResult<std::filesystem::path> {
+            const auto materialised = storage::materialiseProjectSnapshot(capture, dispatch, *store);
+            if (const auto* error = std::get_if<storage::StoreError>(&materialised)) return *error;
+
+            return store->packSnapshot(storage::filePath(destination), std::get<project::ProjectSnapshot>(materialised),
+                identity, [lifetime] { return lifetime->load(); });
+        }();
+        post(owner, [packed, onPacked](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&packed)) {
+                self.changed(error->message);
+                return;
+            }
+
+            self.changed(juce::String::fromUTF8("템플릿 저장 완료 · ")
+                + storage::juceFile(std::get<std::filesystem::path>(packed)).getFullPathName());
+            if (onPacked) onPacked();
+        });
+    });
+}
+
+void DesktopController::createProjectFromTemplate(const juce::File& source, const juce::File& destination)
+{
+    if (busy() || inputActive() || recoveryWriting_ || hasPendingMidiBackup() || editingLocked()) return;
+    if (!applyPluginParameterEdits()) return;
+    if (!canCloseWithoutSaving()) {
+        changed(juce::String::fromUTF8("현재 프로젝트를 저장한 뒤 템플릿에서 새 프로젝트를 만들어주세요."));
+        return;
+    }
+
+    const auto dispatch = snapshot();
+    busy_ = true;
+    changed(juce::String::fromUTF8("템플릿에서 새 프로젝트를 만드는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), source, destination, dispatch, lifetime = cancelled_] {
+        const auto copy = [&]() -> storage::StoreResult<std::filesystem::path> {
+            storage::ProjectStore templateStore(storage::filePath(source));
+            const auto stored = templateStore.load();
+            if (const auto* error = std::get_if<storage::StoreError>(&stored)) return *error;
+
+            const auto& project = std::get<storage::StoredProject>(stored);
+            return templateStore.pack(storage::filePath(destination), project.documentHash, [lifetime] { return lifetime->load(); },
+                storage::ProjectIdentity { newId(), project.project.name });
+        }();
+        post(owner, [copy, destination, dispatch](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&copy)) {
+                self.changed(error->message);
+                return;
+            }
+            const auto current = self.snapshot();
+            if (dispatch.generation != current.generation || dispatch.revision != current.revision || !self.canCloseWithoutSaving()) {
+                self.changed(juce::String::fromUTF8("템플릿 복제 완료 · ") + destination.getFullPathName());
+                return;
+            }
+
+            self.open(destination);
+        });
+    });
+}
+
+void DesktopController::updateUnusedMedia(UnusedMediaAction action, std::string hash,
+    std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion)
+{
+    if (busy() || inputActive() || editingLocked()) {
+        completion(storage::StoreError { "busy", "진행 중인 작업을 완료한 뒤 미디어 패널을 다시 열어주세요.", {} });
+        return;
+    }
+
+    auto protectedHashes = action == UnusedMediaAction::quarantine
+        ? session_->editor().referencedContent() : std::set<std::string> {};
+    busy_ = true;
+    mediaMoving_ = action != UnusedMediaAction::list;
+    changed(juce::String::fromUTF8("미디어 보관함 확인 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), store = store_, root = storage::filePath(folder_),
+        action, hash = std::move(hash), protectedHashes = std::move(protectedHashes), completion = std::move(completion)]() mutable {
+        juce::String message;
+        if (action == UnusedMediaAction::quarantine) {
+            auto moved = store->quarantineUnusedAudio(std::move(protectedHashes),
+                [&] { return version::GitRepository(root).trackedAudio(); });
+            if (const auto* error = std::get_if<storage::StoreError>(&moved)) message = juce::String::fromUTF8(error->message.c_str());
+            else message = juce::String(std::get<storage::CacheCollection>(moved).files) + juce::String::fromUTF8("개 WAV를 보관했습니다.");
+        } else if (action == UnusedMediaAction::restore) {
+            auto restored = store->restoreArchivedAudio(hash);
+            if (const auto* error = std::get_if<storage::StoreError>(&restored)) message = juce::String::fromUTF8(error->message.c_str());
+            else message = juce::String::fromUTF8("WAV를 assets 폴더로 복원했습니다.");
+        }
+
+        auto listing = store->archivedAudio();
+        post(owner, [completion = std::move(completion), listing = std::move(listing), message](DesktopController& self) mutable {
+            self.busy_ = false;
+            self.mediaMoving_ = false;
+            self.changed(message.isNotEmpty() ? message : juce::String::fromUTF8("미디어 보관함을 열었습니다."));
+            completion(std::move(listing));
         });
     });
 }
@@ -607,6 +809,7 @@ void DesktopController::stop()
     playbackRequest_.reset();
     if (automationRecording()) { finishAutomationRecording(); return; }
     if (inputActive()) { stopInput(); return; }
+    automationArm_.reset();
     runtime().stop(); changed(juce::String::fromUTF8("정지됨"));
 }
 void DesktopController::seek(double seconds)
@@ -680,7 +883,7 @@ void DesktopController::addAudioTrack()
     execute(model::Apply { { model::Put<model::Track> { id, track }, model::Put<model::Route> { newId(), route }, model::SetTrackOrder { order } } });
 }
 
-void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, model::Id target, bool record, bool monitor)
+void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, std::vector<model::Id> targets, bool record, bool monitor)
 {
     if (!applyPluginParameterEdits()) return;
 
@@ -688,36 +891,59 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
     if (busy() || inputActive()) return;
     if (const auto valid = engine::validateAudioDeviceConfiguration(configuration); valid.failed()) { changed(valid.getErrorMessage()); return; }
     const auto current = snapshot();
-    const auto found = current.project->tracks.find(target);
-    if (found == current.project->tracks.end() || found->second.kind != model::TrackKind::audio || !found->second.enabled) {
-        changed(juce::String::fromUTF8("오디오 트랙을 만들고 녹음 대상을 선택해주세요.")); return;
+    const auto validTrack = [&](const model::Id& id) {
+        const auto found = current.project->tracks.find(id);
+        return found != current.project->tracks.end() && found->second.kind == model::TrackKind::audio
+            && found->second.enabled && !found->second.frozen;
+    };
+    const std::set<model::Id> distinct(targets.begin(), targets.end());
+    if (targets.empty() || distinct.size() != targets.size() || !std::ranges::all_of(targets, validTrack)) {
+        changed(juce::String::fromUTF8("활성 오디오 트랙을 녹음 대상으로 지정해주세요."));
+        return;
+    }
+    if ((targets.size() == 1 && configuration.channels > 2)
+        || (targets.size() > 1 && (!record || targets.size() != static_cast<std::size_t>(configuration.channels)))) {
+        changed(juce::String::fromUTF8("준비한 트랙마다 모노 입력 채널 하나가 필요합니다."));
+        return;
     }
     if (juce::RuntimePermissions::isRequired(juce::RuntimePermissions::recordAudio)
         && !juce::RuntimePermissions::isGranted(juce::RuntimePermissions::recordAudio)) {
         busy_ = true; changed(juce::String::fromUTF8("마이크 사용 권한을 기다리는 중…"));
         juce::RuntimePermissions::request(juce::RuntimePermissions::recordAudio,
-            [targetOwner = std::weak_ptr(completion_), configuration, target, current, record, monitor](bool granted) {
-                post(targetOwner, [configuration, target, current, record, monitor, granted](DesktopController& self) {
+            [targetOwner = std::weak_ptr(completion_), configuration, targets, current, record, monitor](bool granted) {
+                post(targetOwner, [configuration, targets, current, record, monitor, granted](DesktopController& self) {
                     self.busy_ = false;
                     if (!granted) { self.changed(juce::String::fromUTF8("마이크 권한을 허용해야 입력을 사용할 수 있습니다.")); return; }
                     if (self.snapshot().generation != current.generation || self.snapshot().revision != current.revision) {
                         self.changed(juce::String::fromUTF8("권한 확인 중 프로젝트가 바뀌었습니다. 다시 시작해주세요.")); return;
                     }
-                    self.startPermittedInput(configuration, target, record, monitor);
+                    self.startPermittedInput(configuration, targets, record, monitor);
                 });
             });
         return;
     }
-    startPermittedInput(configuration, target, record, monitor);
+    startPermittedInput(configuration, targets, record, monitor);
 }
 
-void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration, const model::Id& target, bool record, bool monitor)
+void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration, const std::vector<model::Id>& targets, bool record, bool monitor)
 {
     stopPreview();
     const auto source = snapshot();
     const auto punch = record ? punchRange() : std::nullopt;
+    const auto loop = record ? playbackLoop() : std::nullopt;
+    std::optional<tracktion::TimeRange> cycle;
     auto startSeconds = positionSeconds();
-    if (punch) {
+    if (loop && loop->enabled) {
+        const auto begin = model::secondsAtTicks(*source.project, loop->begin);
+        const auto end = model::secondsAtTicks(*source.project, loop->end);
+        if (end - begin < engine::minCycleRecordingSeconds) {
+            changed(juce::String::fromUTF8("루프 녹음 구간은 2초 이상이어야 합니다."));
+            return;
+        }
+
+        startSeconds = begin;
+        cycle = tracktion::TimeRange { tracktion::TimePosition::fromSeconds(begin), tracktion::TimePosition::fromSeconds(end) };
+    } else if (punch) {
         const auto playhead = model::ticksAtSeconds(*source.project, startSeconds);
         const auto start = playhead ? std::min(*playhead, punch->begin) : punch->begin;
         startSeconds = model::secondsAtTicks(*source.project, start);
@@ -736,7 +962,16 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
         }
         auto metadata = juce::DynamicObject::Ptr(new juce::DynamicObject());
         metadata->setProperty("projectId", juce::String(snapshot().project->id));
-        metadata->setProperty("trackId", juce::String(target));
+        if (targets.size() == 1) metadata->setProperty("trackId", juce::String(targets.front()));
+        juce::Array<juce::var> channels;
+        for (std::size_t index = 0; index < targets.size(); ++index) {
+            auto binding = juce::DynamicObject::Ptr(new juce::DynamicObject());
+            binding->setProperty("trackId", juce::String(targets[index]));
+            binding->setProperty("firstInputChannel", static_cast<int>(index + 1));
+            binding->setProperty("channels", targets.size() == 1 ? configuration.channels : 1);
+            channels.add(juce::var(binding.get()));
+        }
+        metadata->setProperty("targets", std::move(channels));
         metadata->setProperty("positionTicks", static_cast<juce::int64>(startTicks->value));
         metadata->setProperty("sampleRateHz", configuration.sampleRate);
         metadata->setProperty("input", configuration.input); metadata->setProperty("output", configuration.output);
@@ -745,17 +980,37 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
             metadata->setProperty("punchBeginTicks", static_cast<juce::int64>(punch->begin.value));
             metadata->setProperty("punchEndTicks", static_cast<juce::int64>(punch->end.value));
         }
+        if (cycle) {
+            metadata->setProperty("cycleBeginTicks", static_cast<juce::int64>(loop->begin.value));
+            metadata->setProperty("cycleEndTicks", static_cast<juce::int64>(loop->end.value));
+        }
         if (!recordingFolder_.getChildFile("recording.json").replaceWithText(juce::JSON::toString(juce::var(metadata.get())))) {
             const auto closeError = closeInputDevice(); changed(juce::String::fromUTF8("녹음 복구 정보를 기록하지 못했습니다. ") + closeError); return;
         }
     }
     applyMetronome();
-    const auto stopAt = punch ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
-    const auto started = recorder_->start(runtime().edit(), target, recordingFolder_, configuration, record, monitor, countIn_, stopAt);
+    const auto stopAt = punch && !cycle ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
+    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_, stopAt, cycle);
     if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
-    monitoringTrack_ = monitor ? std::optional(target) : std::nullopt;
-    if (record) recordingSource_ = source;
+    monitoringTracks_.clear();
+    if (monitor) monitoringTracks_.insert(targets.begin(), targets.end());
+    if (record) {
+        recordingSource_ = source;
+        recordingTargets_ = targets;
+    }
     recordingPunch_ = punch;
+    recordingCycle_ = cycle
+        ? std::optional(CycleCapture { { loop->begin, loop->end }, recordingFolder_.getFileName().toStdString() })
+        : std::nullopt;
+    if (recordingCycle_) {
+        changed(juce::String::fromUTF8(punch ? "루프·펀치 녹음 중 · 패스마다 테이크를 쌓습니다."
+                                           : "루프 녹음 중 · 패스마다 테이크를 쌓습니다."));
+        return;
+    }
+    if (record && targets.size() > 1) {
+        changed(juce::String(targets.size()) + juce::String::fromUTF8("개 오디오 트랙 동시 녹음 중"));
+        return;
+    }
     changed(punch ? juce::String::fromUTF8("오디오 펀치 녹음 · 구간 끝에서 자동 정지합니다.")
         : record ? juce::String::fromUTF8("녹음 중 · 정지하면 원본 자산으로 등록합니다.") : juce::String::fromUTF8("입력 모니터링 중 · 편집하려면 입력을 정지하세요."));
 }
@@ -776,13 +1031,26 @@ void DesktopController::stopInput() { if (midiRecorder_->active()) midiRecorder_
 
 void DesktopController::finishInput(engine::AudioRecordingResult recording)
 {
-    monitoringTrack_.reset();
+    monitoringTracks_.clear();
     recorder_->detach();
-    const auto punch = std::exchange(recordingPunch_, {});
+    const auto targets = std::exchange(recordingTargets_, {});
+    const AudioCaptureOptions options { std::exchange(recordingPunch_, {}), std::exchange(recordingCycle_, {}) };
     const auto closeError = closeInputDevice();
+    applyPlaybackLoop();
     if (!recordingSource_) { changed(juce::String::fromUTF8("입력 모니터링 정지됨 ") + recording.warning + " " + closeError); return; }
-    if (recording.fault == engine::RecordingFault::pluginLatencyChanged || (punch && recording.fault != engine::RecordingFault::none)) {
+    if (recording.fault == engine::RecordingFault::pluginLatencyChanged
+        || ((options.punch || options.cycle) && recording.fault != engine::RecordingFault::none)) {
         recordingSource_.reset(); changed(recording.warning + juce::String::fromUTF8(" · 원본 폴더: ") + recordingFolder_.getFullPathName()); return;
+    }
+    if (targets.size() > 1) {
+        std::set<model::Id> completed;
+        for (const auto& take : recording.takes) completed.insert(take.trackId);
+        if (recording.fault != engine::RecordingFault::none || completed != std::set<model::Id>(targets.begin(), targets.end())) {
+            recordingSource_.reset();
+            changed(juce::String::fromUTF8("동시 녹음을 등록하지 못했습니다. 트랙별 원본을 보존했습니다. ")
+                + recordingFolder_.getFullPathName() + " " + recording.warning + " " + closeError);
+            return;
+        }
     }
     if (recording.takes.empty()) {
         recordingSource_.reset();
@@ -793,15 +1061,9 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
     const auto store = store_;
     const auto scratch = folder_.getChildFile(".local/import");
     const auto cancel = cancelled_;
-    io_.addJob([owner = std::weak_ptr(completion_), source, store, scratch, cancel, recording, closeError, punch] {
-        auto imported = importRecordingTakes(recording.takes, source, scratch, *store, [cancel] { return cancel->load(); });
-        if (auto* commands = std::get_if<model::Apply>(&imported); commands && punch) {
-            auto plan = model::planPunchRecording(*source.project, recording.takes.front().trackId, *punch, std::move(*commands), newId);
-            if (const auto* issues = std::get_if<model::ValidationIssues>(&plan))
-                imported = storage::StoreError { issues->front().code, issues->front().message, {} };
-            else imported = std::get<model::Apply>(std::move(plan));
-        }
-        post(owner, [result = std::move(imported), source, warning = recording.warning, closeError, punch](DesktopController& self) {
+    io_.addJob([owner = std::weak_ptr(completion_), source, store, scratch, cancel, recording, closeError, options] {
+        auto imported = importRecordingTakes(recording.takes, source, scratch, *store, [cancel] { return cancel->load(); }, options);
+        post(owner, [result = std::move(imported), source, warning = recording.warning, closeError, options](DesktopController& self) {
             self.busy_ = false; self.recordingSource_.reset();
             const auto current = self.snapshot();
             if (current.generation != source.generation || current.revision != source.revision) {
@@ -811,8 +1073,8 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
                 self.changed(juce::String(error->message) + juce::String::fromUTF8(" · 원본 폴더: ") + self.recordingFolder_.getFullPathName()); return;
             }
             if (self.execute(std::get<model::Apply>(result))) {
-                const auto message = juce::String::fromUTF8(punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 "
-                                                                  : "녹음 등록 완료 · Undo 한 번으로 복원 ");
+                const auto message = juce::String::fromUTF8(options.cycle ? "루프 녹음 등록 완료 · Undo 한 번으로 복원 "
+                    : options.punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 " : "녹음 등록 완료 · Undo 한 번으로 복원 ");
                 self.changed(message + warning + " " + closeError);
             }
         });

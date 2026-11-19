@@ -2,6 +2,8 @@
 
 #include "desktop/Workspace.h"
 #include "desktop/QuickPick.h"
+#include "desktop/SampleMetadata.h"
+#include "storage/JuceFilePath.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -19,6 +21,7 @@ public:
         output_.createDirectory();
         Workspace::settingsFolder = "Ayotbi UI Snapshot";
         juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support/Ayotbi UI Snapshot").deleteRecursively();
+        seedSampleLibrary();
         workspace_ = std::make_unique<Workspace>(folder_, true);
         workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
         workspace_->setTopLeftPosition(40, 40);
@@ -34,11 +37,45 @@ public:
     }
 
 private:
+    void seedSampleLibrary()
+    {
+        const auto wavFolder = folder_.getChildFile("samples");
+        if (wavFolder.createDirectory().failed()) return;
+
+        const auto kick = wavFolder.getChildFile("Night Kick.wav");
+        const auto loop = wavFolder.getChildFile("Glass Loop.wav");
+        juce::WavAudioFormat wav;
+        juce::AudioBuffer<float> frames(1, 1024);
+        frames.clear();
+        for (const auto& file : { kick, loop }) {
+            auto stream = file.createOutputStream();
+            if (!stream) return;
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(stream.release(), 48000, 1, 24, {}, 0));
+            if (!writer || !writer->writeFromAudioSampleBuffer(frames, 0, frames.getNumSamples())) return;
+        }
+
+        juce::PropertiesFile::Options options;
+        options.applicationName = "Ayotbi";
+        options.filenameSuffix = "settings";
+        options.folderName = Workspace::settingsFolder;
+        options.osxLibrarySubFolder = "Application Support";
+        juce::PropertiesFile preferences(options);
+        preferences.setValue("soundPlace", 1);
+        preferences.setValue("soundMatchPreview", true);
+        preferences.setValue("recentSounds", kick.getFullPathName() + "\n" + loop.getFullPathName());
+        const SampleLibrary metadata {
+            { kick.getFullPathName(), { { "Drum", "Kick" }, 124.0, project::MusicalKey { 0, project::Scale::major } } },
+            { loop.getFullPathName(), { { "Loop", "Texture" }, 98.0, project::MusicalKey { 9, project::Scale::naturalMinor } } }
+        };
+        if (!writeSampleLibrary(preferences, metadata)) juce::Logger::writeToLog("Cannot seed snapshot sample metadata");
+    }
+
     enum class Phase { demo, saved, initialised, committed, edited, capturing };
 
     struct Shot {
         juce::String name;
         std::function<void(Workspace&)> prepare;
+        std::function<bool(Workspace&)> afterLoad {};
     };
 
     void timerCallback() override
@@ -88,7 +125,73 @@ private:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
                     { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
-                    { "source-control", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); } },
+                    { "song-form", [](Workspace& w) {
+                        auto& projectController = w.controller();
+                        projectController.execute(project::Apply { {
+                            project::Put<project::TimelineMarker> { "snapshot-intro", { tr("인트로").toStdString(), {} } },
+                            project::Put<project::TimelineMarker> { "snapshot-verse", { tr("벌스").toStdString(), { 3840 } } },
+                            project::Put<project::TimelineMarker> { "snapshot-chorus", { tr("코러스").toStdString(), { 7680 } } }
+                        } });
+                        const auto source = projectController.snapshot();
+                        projectController.applyClipCommands(project::planSongFormEdit(*source.project,
+                            { project::SongFormAction::duplicate, { { 3840 }, { 7680 } }, {} },
+                            [] { return juce::Uuid().toString().toStdString(); }), source);
+
+                        auto& timeline = w.timeline();
+                        const auto event = [&](double seconds) {
+                            const juce::Point<float> point { 220.0f + static_cast<float>(seconds * timeline.zoom()), 16.0f };
+                            const auto now = juce::Time::getCurrentTime();
+                            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point,
+                                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier),
+                                0, 0, 0, 0, 0, &timeline, &timeline, now, point, now, 1, false);
+                        };
+                        timeline.mouseDown(event(4.0));
+                        timeline.mouseDrag(event(6.0));
+                        timeline.mouseUp(event(6.0));
+                    } },
+                    { "track-folders-expanded", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        auto& controller = w.controller();
+                        if (controller.snapshot().project->markers.contains("snapshot-intro")) {
+                            controller.execute(project::Undo {});
+                            controller.execute(project::Undo {});
+                            w.timeline().keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                        }
+                        const auto source = controller.snapshot();
+                        const auto& order = source.project->trackOrder;
+                        if (order.size() < 2) return;
+
+                        auto audio = source.project->tracks.at(order[0]);
+                        auto texture = source.project->tracks.at(order[1]);
+                        audio.folderId = "snapshot-vocal-folder";
+                        texture.folderId = "snapshot-layer-folder";
+                        controller.execute(project::Apply { {
+                            project::Put<project::TrackFolder> { "snapshot-vocal-folder", { tr("보컬 편곡").toStdString(), {}, false, true } },
+                            project::Put<project::TrackFolder> { "snapshot-layer-folder", { tr("레이어").toStdString(), "snapshot-vocal-folder" } },
+                            project::Put<project::Track> { order[0], std::move(audio), project::PutMode::replace },
+                            project::Put<project::Track> { order[1], std::move(texture), project::PutMode::replace }
+                        } });
+                    } },
+                    { "track-folders-collapsed", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto found = source.project->trackFolders.find("snapshot-vocal-folder");
+                        if (found == source.project->trackFolders.end()) return;
+
+                        auto folder = found->second;
+                        folder.collapsed = true;
+                        controller.execute(project::Apply { {
+                            project::Put<project::TrackFolder> { found->first, std::move(folder), project::PutMode::replace }
+                        } });
+                    } },
+                    { "source-control", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        if (controller.snapshot().project->trackFolders.contains("snapshot-vocal-folder")) {
+                            controller.execute(project::Undo {});
+                            controller.execute(project::Undo {});
+                        }
+                        w.showSidebar(SidebarView::sourceControl);
+                    } },
                     { "sidebar-closed", [](Workspace& w) { w.showSidebar(SidebarView::none); } },
                     { "detail-clip", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
@@ -98,9 +201,222 @@ private:
                     } },
                     { "detail-mixer", [](Workspace& w) { w.openDetail(Workspace::DetailTab::mixer); } },
                     { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
-                    { "branch-picker", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showBranchPicker(); } },
+                    { "multitrack-recording", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        const auto source = w.controller().snapshot();
+                        for (const auto& id : source.project->trackOrder)
+                            if (source.project->tracks.at(id).kind == project::TrackKind::audio)
+                                w.timeline().onTrackInput(id, false);
+                    } },
+                    { "cycle-recording", [](Workspace& w) {
+                        w.controller().setPlaybackLoop({}, { 3840 });
+                        w.controller().togglePunchRecording();
+                    } },
+                    { "linked-comping", [](Workspace& w) {
+                        auto& projectController = w.controller();
+                        const auto source = projectController.snapshot();
+                        project::Apply edit;
+                        for (const auto& [id, clip] : source.project->audioClips) {
+                            const auto rate = source.project->assets.at(clip.assetHash).sampleRateHz;
+                            project::TakeGroup group;
+                            group.trackId = clip.trackId;
+                            group.captureGroup = "snapshot-linked-capture";
+                            group.takeOrder = { id + "-first", id + "-next", id + "-last" };
+                            for (std::size_t index = 0; index < group.takeOrder.size(); ++index) {
+                                const auto offset = static_cast<std::int64_t>(index) * rate;
+                                const auto length = index == 2 ? rate / 2 : rate;
+                                group.audioTakes.emplace(group.takeOrder[index], project::AudioClip {
+                                    clip.trackId, clip.assetHash, {}, { offset }, { length } });
+                            }
+                            group.sections = {
+                                { group.takeOrder[0], {}, { 480 } },
+                                { group.takeOrder[1], { 480 }, { 1440 } },
+                                { group.takeOrder[0], { 1440 }, { 1920 } }
+                            };
+                            edit.commands.emplace_back(project::Put<project::TakeGroup> { "snapshot-comp-" + id, std::move(group) });
+                        }
+                        projectController.execute(std::move(edit));
+                        w.openDetail(Workspace::DetailTab::takes);
+                    } },
+                    { "branch-picker", [](Workspace& w) {
+                        const auto fixture = w.controller().snapshot();
+                        if (!fixture.project->takeGroups.empty()) w.controller().execute(project::Undo {});
+                        auto transport = w.controller().transportSettings();
+                        transport.loop.reset();
+                        transport.punch = false;
+                        w.controller().restoreTransportSettings(transport);
+                        const auto source = w.controller().snapshot();
+                        for (const auto& id : source.project->trackOrder)
+                            if (source.project->tracks.at(id).kind == project::TrackKind::audio)
+                                w.timeline().onTrackInput(id, false);
+                        w.showSidebar(SidebarView::sourceControl);
+                        w.showBranchPicker();
+                    } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
+                    { "vst3-presets", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        auto& projectController = w.controller();
+                        projectController.addMidiTrack();
+                        const auto track = projectController.snapshot().project->trackOrder.back();
+                        w.timeline().selectTrack(track);
+                        w.openDetail(Workspace::DetailTab::device);
+                        projectController.scanInstrument(plugins::bundledSine(), track);
+                    } },
+                    { "automation-modes", [](Workspace& w) {
+                        w.openDetail(Workspace::DetailTab::automation);
+                        const auto selectTouch = [&](const auto& self, juce::Component& parent) -> bool {
+                            if (auto* combo = dynamic_cast<juce::ComboBox*>(&parent); combo && combo->getTitle() == tr("오토메이션 기록 모드")) {
+                                combo->setSelectedId(static_cast<int>(AutomationRecordMode::touch), juce::sendNotificationSync);
+                                return true;
+                            }
+                            for (auto* child : parent.getChildren())
+                                if (self(self, *child)) return true;
+
+                            return false;
+                        };
+                        selectTouch(selectTouch, w);
+                    } },
+                    { "sidechain", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = controller.snapshot().project->trackOrder.at(1);
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        w.openDetail(Workspace::DetailTab::device);
+                        controller.scanEffect(juce::File(AYOTBI_TEST_SIDECHAIN_BUNDLE), target);
+                    }, [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto& tracks = source.project->trackOrder;
+                        const auto& chain = source.project->tracks.at(tracks.at(1)).pluginChain;
+                        return !chain.empty() && controller.setPluginSidechain(chain.back(), tracks.front(), source);
+                    } },
+                    { "instrument-outputs", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        controller.addMidiTrack();
+                        const auto target = controller.snapshot().project->trackOrder.back();
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        w.openDetail(Workspace::DetailTab::device);
+                        controller.editRouting(project::CreateBus { "snapshot-aux", "snapshot-aux-out", "Aux Stereo" }, controller.snapshot());
+                        controller.scanInstrument(juce::File(AYOTBI_TEST_MULTI_OUTPUT_BUNDLE), target);
+                    }, [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = w.timeline().selectedTrack();
+                        const auto source = controller.snapshot();
+                        const auto& chain = source.project->tracks.at(target).pluginChain;
+                        return !chain.empty() && controller.setInstrumentOutput(chain.front(), 1, "snapshot-aux", source);
+                    } },
+                    { "track-bounce", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = controller.snapshot().project->trackOrder.front();
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        const auto safe = juce::Component::SafePointer<Workspace>(&w);
+                        controller.bounceTracks({ target }, false, [safe](project::Id clip) {
+                            if (!safe) return;
+
+                            safe->timeline().selectClip(std::move(clip));
+                            safe->openDetail(Workspace::DetailTab::clip);
+                        });
+                    } },
+                    { "track-freeze", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = controller.snapshot().project->trackOrder.at(1);
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        w.openDetail(Workspace::DetailTab::device);
+                        controller.setTrackFrozen(target, true);
+                    }, [](Workspace& w) {
+                        const auto target = w.timeline().selectedTrack();
+                        return w.controller().snapshot().project->tracks.at(target).frozen.has_value();
+                    } },
+                    { "lossless-render-output", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        const auto projectMenu = w.getMenuForIndex(0, {});
+                        for (juce::PopupMenu::MenuItemIterator item(projectMenu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("오디오 내보내기·청취") && entry.action) entry.action();
+                        }
+                        const auto selectFlac = [&](const auto& self, juce::Component& component) -> void {
+                            if (auto* choice = dynamic_cast<juce::ComboBox*>(&component);
+                                choice && choice->getTitle() == tr("오디오 파일 포맷")) {
+                                choice->setSelectedId(3, juce::sendNotificationSync);
+                                return;
+                            }
+
+                            for (auto* child : component.getChildren()) self(self, *child);
+                        };
+                        selectFlac(selectFlac, w);
+                    } },
+                    { "workspace-layouts", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        w.openDetail(Workspace::DetailTab::mixer);
+                        const auto menu = w.getMenuForIndex(3, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("작업 화면 세트…") && entry.action) entry.action();
+                        }
+                    } },
+                    { "project-templates", [](Workspace& w) {
+                        const auto menu = w.getMenuForIndex(0, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("프로젝트 템플릿…") && entry.action) entry.action();
+                        }
+                    } },
+                    { "user-shortcuts", [](Workspace& w) {
+                        const auto menu = w.getMenuForIndex(5, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("단축키 설정") && entry.action) entry.action();
+                        }
+                    } },
+                    { "unused-media-archive", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto& model = *controller.snapshot().project;
+                        if (model.assets.empty()) return;
+
+                        const auto original = controller.audioFile(model.assets.begin()->first);
+                        juce::MemoryBlock bytes;
+                        if (!original.loadFileAsData(bytes) || bytes.getSize() <= 44) return;
+
+                        auto* data = static_cast<char*>(bytes.getData());
+                        data[bytes.getSize() - 1] ^= 1;
+                        juce::TemporaryFile orphan(".wav");
+                        if (!orphan.getFile().replaceWithData(data, bytes.getSize())) return;
+
+                        storage::ProjectStore store(storage::filePath(controller.folder()));
+                        auto imported = store.importContent(storage::ContentKind::audio, storage::filePath(orphan.getFile()));
+                        if (!std::holds_alternative<std::string>(imported)) return;
+
+                        const auto target = juce::Component::SafePointer<Workspace>(&w);
+                        controller.updateUnusedMedia(UnusedMediaAction::quarantine, {}, [target](auto items) {
+                            if (!target || !std::holds_alternative<std::vector<storage::ArchivedAudio>>(items)) return;
+
+                            const auto menu = target->getMenuForIndex(0, {});
+                            for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                                const auto& entry = item.getItem();
+                                if (entry.text == tr("미사용 미디어 보관함") && entry.action) entry.action();
+                            }
+                        });
+                    } },
+                    { "missing-media", [portable = folder_.getChildFile("portable-snapshot")](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        w.controller().packProject(portable);
+                    }, [portable = folder_.getChildFile("portable-snapshot")](Workspace& w) {
+                        storage::ProjectStore store(storage::filePath(portable));
+                        const auto project = store.load();
+                        const auto* packed = std::get_if<storage::StoredProject>(&project);
+                        if (!packed || packed->project.audioClips.empty()) return false;
+
+                        const auto& hash = packed->project.audioClips.begin()->second.assetHash;
+                        if (!storage::juceFile(store.contentPath(storage::ContentKind::audio, hash)).deleteFile()) return false;
+
+                        w.controller().open(portable);
+                        return w.controller().busy();
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
+
                 };
                 phase_ = Phase::capturing;
                 return;
@@ -113,6 +429,7 @@ private:
     void capture()
     {
         static constexpr std::array sizes { std::pair { 1100, 620 }, std::pair { 1460, 760 }, std::pair { 2560, 1440 } };
+        if (workspace_->controller().busy()) return;
         if (waitTicks_ > 0) { --waitTicks_; return; }
 
         if (shot_ >= shots_.size()) {
@@ -127,6 +444,17 @@ private:
             prepared_ = true;
             workspace_->setSize(sizes[0].first, sizes[0].second);
             waitTicks_ = 15;
+            return;
+        }
+
+        if (shot.afterLoad) {
+            const auto setup = std::exchange(shot.afterLoad, {});
+            if (!setup(*workspace_)) {
+                finish(false, "Cannot set up snapshot " + shot.name);
+                return;
+            }
+
+            waitTicks_ = 4;
             return;
         }
 

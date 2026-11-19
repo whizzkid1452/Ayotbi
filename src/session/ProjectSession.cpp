@@ -53,9 +53,12 @@ project::EditResult ProjectSession::execute(const project::EditRequest& request)
     PreparingScope scope(preparing_);
     std::unique_ptr<ProjectRuntime> prepared;
     std::unique_ptr<PreparedRuntimeUpdate> update;
+    const auto* apply = std::get_if<project::Apply>(&request.action);
+    const bool replacePluginState = apply && !apply->pluginUndoStates.empty();
     const auto result = editor_->execute(request, [&](const project::ProjectSnapshot& candidate) {
         try {
-            auto staged = runtime_->prepareUpdate(candidate);
+            storage::StoreResult<std::unique_ptr<PreparedRuntimeUpdate>> staged;
+            if (!replacePluginState) staged = runtime_->prepareUpdate(candidate);
             if (const auto* error = std::get_if<storage::StoreError>(&staged))
                 return project::ValidationIssues { { "runtime", error->code, error->message } };
             update = std::get<std::unique_ptr<PreparedRuntimeUpdate>>(std::move(staged));

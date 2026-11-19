@@ -18,11 +18,18 @@
 #include "version/GitRepository.h"
 #include "version/RemoteSync.h"
 
+#include <array>
 #include <atomic>
 #include <deque>
 
 namespace ayotbi::desktop {
 
+namespace testing { struct AutomationWorkflowAccess; }
+
+enum class KeyboardSource : unsigned { screen = 1, pad = 2, computer = 4 };
+struct SampleMetadata;
+
+struct AudioPreviewRange { project::Samples offset, length; };
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
 struct MixerValues { double gainDb = 0, pan = 0; bool muted = false, solo = false; };
@@ -34,6 +41,8 @@ struct PluginLatencyStatus {
 };
 
 enum class RemoteOperation { save, push, fetch, pull };
+
+enum class AutomationRecordMode { read = 1, touch, latch, write };
 
 enum class MetronomeMode { off = 1, playbackAndRecording, recordingOnly };
 
@@ -51,6 +60,8 @@ struct TransportSettings {
     bool punch = false;
 };
 
+enum class UnusedMediaAction { list, quarantine, restore };
+
 class DesktopController : private juce::Timer {
 public:
     explicit DesktopController(juce::File workspaceFolder, juce::File pluginCatalogue = {});
@@ -59,13 +70,13 @@ public:
     [[nodiscard]] juce::File audioFile(const std::string& hash) const;
     [[nodiscard]] const juce::File& folder() const { return folder_; }
     [[nodiscard]] bool busy() const { return busy_ || preparingRuntime_ || rendering_ || versionWriting_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
-    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_; }
+    [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_ || mediaMoving_; }
     [[nodiscard]] bool renderListening() const { return renderListening_; }
     [[nodiscard]] bool rendering() const { return rendering_; }
     [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }
     [[nodiscard]] const juce::String& renderStatus() const { return renderStatus_; }
     [[nodiscard]] const juce::File& lastRenderFolder() const { return lastRenderFolder_; }
-    void exportWav(const project::RenderSettings&, const juce::File& destinationParent);
+    void exportAudio(const project::RenderSettings&, const juce::File& destinationParent);
     void cancelRender();
     void openRenderedProject(const juce::File& packageFolder);
     void loadRemoteConnection();
@@ -160,14 +171,22 @@ public:
     void importFile(const juce::File&, std::optional<ImportPlacement> = {});
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
+    void packProject(const juce::File& destination);
+    void saveProjectTemplate(const juce::File& destination, storage::ProjectIdentity identity, std::function<void()> onPacked = {});
+    void createProjectFromTemplate(const juce::File& source, const juce::File& destination);
+    void updateUnusedMedia(UnusedMediaAction action, std::string hash,
+        std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion);
+    void relinkMissingAudio(std::string hash, const juce::File& source);
+    [[nodiscard]] const std::optional<storage::MissingAudioReport>& missingMedia() const { return missingMedia_; }
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
     void save(SaveCompletion = {});
-    void saveAndExportWav(project::RenderSettings, juce::File destinationParent);
+    void saveAndExportAudio(project::RenderSettings, juce::File destinationParent);
     void createProject();
     void createDemo();
-    void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {});
+    void previewAudio(const juce::File&, std::optional<std::string> expectedHash = {}, std::optional<AudioPreviewRange> range = {});
+    void previewMatchedSample(const juce::File&, const SampleMetadata&);
     void stopPreview();
-    [[nodiscard]] bool previewing() const { return previewTransport_.isPlaying(); }
+    [[nodiscard]] bool previewing() const { return previewRequest_.has_value() || previewTransport_.isPlaying(); }
     void previewRender(const juce::File&);
     void playPause();
     void stop();
@@ -189,9 +208,13 @@ public:
     bool editRouting(const project::RoutingEdit&, const project::ProjectSnapshot& expected);
     bool editAutomation(const project::AutomationEdit&, const project::ProjectSnapshot& expected);
     bool startAutomationRecording(const project::AutomationAddress&, double initialValue);
+    bool armAutomationRecording(const project::AutomationAddress&, AutomationRecordMode, double initialValue);
+    bool recordAutomationControl(const project::AutomationAddress&, double value, const project::Id& gesture);
+    void endAutomationGesture(const project::AutomationAddress&, const project::Id& gesture);
     bool recordAutomationValue(double);
-    bool finishAutomationRecording();
+    bool finishAutomationRecording(bool continuePlaying = false);
     void cancelAutomationRecording();
+    [[nodiscard]] bool automationArmed() const { return automationArm_.has_value(); }
     [[nodiscard]] bool automationRecording() const { return automationTake_ != nullptr; }
     [[nodiscard]] bool automationWriting() const { return automationTake_ && automationTake_->write != nullptr; }
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
@@ -204,6 +227,13 @@ public:
     bool removePlugin(const project::Id& track, const project::Id& plugin, const project::ProjectSnapshot&);
     bool replacePlugin(const project::Id& track, const project::Id& plugin, const std::string& identity, const project::ProjectSnapshot&);
     bool openPluginEditor(const project::Id&, const project::ProjectSnapshot& expected);
+    void exportPluginPreset(const project::Id&, const juce::File&, const project::ProjectSnapshot& expected);
+    void applyPluginPreset(const project::Id&, const juce::File&, const project::ProjectSnapshot& expected);
+    [[nodiscard]] std::vector<engine::InstrumentOutputBus> instrumentOutputs(const project::Id&) const;
+    bool setInstrumentOutput(const project::Id&, int busIndex, std::optional<project::Id> destination,
+        const project::ProjectSnapshot& expected);
+    [[nodiscard]] bool hasPluginSidechainInput(const project::Id&) const;
+    bool setPluginSidechain(const project::Id&, std::optional<project::Id> source, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<std::pair<std::string, juce::String>> pluginParameters(const project::Id&) const;
     void setPluginParameter(const project::Id&, const std::string&, float, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::optional<float> pluginParameterValue(const project::Id&, const std::string&) const;
@@ -215,18 +245,23 @@ public:
     bool editMeter(int numerator, int denominator, const project::ProjectSnapshot& expected, project::Ticks position = {});
     bool removeTimePoint(project::TimeMapKind, project::Ticks position, const project::ProjectSnapshot& expected);
     [[nodiscard]] project::GridDivision gridDivision() const;
-    [[nodiscard]] project::Ticks snapStep() const;
     void setGridDivision(project::GridDivision);
+    [[nodiscard]] double timelineZoom() const { return timelineZoom_; }
+    void setTimelineZoom(double pixelsPerSecond);
+    [[nodiscard]] project::Ticks snapArrangementPosition(const project::Project&, project::Ticks) const;
     bool applyClipCommands(project::ClipEditPlan, const project::ProjectSnapshot& expected);
+    void setTrackFrozen(const project::Id&, bool frozen);
+    void bounceTracks(std::vector<project::Id> tracks, bool group, std::function<void(project::Id)> onComplete = {});
+    void consolidateClips(const std::set<project::Id>&, std::function<void(project::Id)> onComplete = {});
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;
-    [[nodiscard]] const std::optional<project::Id>& monitoringTrack() const { return monitoringTrack_; }
+    [[nodiscard]] const std::set<project::Id>& monitoringTracks() const { return monitoringTracks_; }
     [[nodiscard]] bool recording() const;
     void addAudioTrack();
     bool renameTrack(const project::Id&, juce::String name, const project::ProjectSnapshot& expected);
     bool moveTrack(const project::Id&, std::size_t destination, const project::ProjectSnapshot& expected);
-    void startInput(engine::AudioDeviceConfiguration, project::Id target, bool record, bool monitor);
+    void startInput(engine::AudioDeviceConfiguration, std::vector<project::Id> targets, bool record, bool monitor);
     void stopInput();
     void addMidiTrack();
     bool editMidi(const project::MidiEdit&, const project::ProjectSnapshot& expected);
@@ -239,8 +274,10 @@ public:
     [[nodiscard]] std::vector<MidiDeviceChoice> midiDeviceChoices() const;
     void prepareKeyboard();
     [[nodiscard]] bool midiInputActive() const { return midiRecorder_->active(); }
-    void sendKeyboardNote(int pitch, float velocity, bool on);
-    void startMidiInput(const juce::String& input, const project::Id& target, bool record);
+    [[nodiscard]] bool performanceKeyboardAvailable() const;
+    void sendKeyboardNote(int pitch, float velocity, bool on, KeyboardSource);
+    void releaseKeyboardNotes(KeyboardSource);
+    void startMidiInput(const juce::String& input, const project::Id& target, bool record, project::MidiCaptureOptions = {});
     void importMidiFile(const juce::File&);
     void exportMidiFile(const juce::File&, int format);
     void exportMidiBackups(const juce::File& folder);
@@ -256,8 +293,16 @@ public:
     [[nodiscard]] const juce::String& recoveryStatus() const { return recoveryStatus_; }
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
+    std::function<void()> onMissingMedia;
+    std::function<std::optional<bool>(const juce::KeyPress&)> onHistoryShortcut;
 
 private:
+    juce::File missingMediaFolder_;
+    std::optional<storage::MissingAudioReport> missingMedia_;
+
+    enum class TrackRenderAction { bounce, folderBounce, freeze };
+    void renderTrackAudio(std::vector<project::Id>, TrackRenderAction, std::function<void(project::Id)> onComplete = {});
+
     bool applyTimeMapEdit(std::variant<project::Apply, project::ValidationIssues>, const project::ProjectSnapshot& expected);
     struct PluginParameterEdit {
         project::Id generation, pluginId;
@@ -272,8 +317,12 @@ private:
     [[nodiscard]] std::vector<OpenPluginEditor> openPluginEditors() const;
     void restorePluginEditors(const std::vector<OpenPluginEditor>&);
     void refreshPluginEditorAvailability();
+    [[nodiscard]] bool canEditAutomationPlugin(const project::Id&) const;
+    storage::StoreResult<std::optional<project::Put<project::Plugin>>> automationRegistration(
+        const project::AutomationAddress&, const project::Project&);
     void schedulePluginParameterEdits();
     bool applyPluginParameterEdits();
+    storage::StoreResult<storage::CapturedPluginState> capturePresetState(const project::Id&, const project::ProjectSnapshot& expected);
     std::deque<PluginParameterEdit> pluginParameterEdits_;
     bool flushingPluginParameters_ = false;
     bool pluginParameterUpdateScheduled_ = false;
@@ -293,12 +342,21 @@ private:
     std::optional<WorkspaceLoop> playbackLoop_;
     bool punchEnabled_ = false;
     std::optional<project::PunchRange> recordingPunch_;
+    std::optional<CycleCapture> recordingCycle_;
 
+    friend struct testing::AutomationWorkflowAccess;
+
+    struct AutomationArm {
+        project::Id generation;
+        project::AutomationAddress address;
+        AutomationRecordMode mode;
+    };
     struct AutomationRecordingState {
         project::ProjectSnapshot source;
         project::AutomationTake take;
         std::unique_ptr<engine::AutomationWrite> write;
         double lastValue = 0;
+        project::Id gesture;
     };
     struct Completion { DesktopController* owner; };
     static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
@@ -307,10 +365,11 @@ private:
         juce::File, std::optional<std::string> hash);
     void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
     void startAudioImport(const juce::File&, bool recover, std::optional<ImportPlacement> = {});
-    void startPermittedInput(const engine::AudioDeviceConfiguration&, const project::Id&, bool record, bool monitor);
+    void startPermittedInput(const engine::AudioDeviceConfiguration&, const std::vector<project::Id>&, bool record, bool monitor);
     void finishInput(engine::AudioRecordingResult);
     juce::String closeInputDevice();
     bool ensureAudioOutput();
+    void startPreview(std::unique_ptr<juce::AudioFormatReader>, juce::String status, std::shared_ptr<juce::TemporaryFile> = {});
     void registerPlugins(const std::vector<juce::PluginDescription>&);
     void scanPluginForRole(const juce::File&, const project::Id&, bool instrument);
     void finishMidiInput(engine::MidiRecordingResult);
@@ -341,8 +400,10 @@ private:
     juce::TimeSliceThread previewThread_ { "Audio preview" };
     juce::AudioTransportSource previewTransport_;
     juce::AudioSourcePlayer previewPlayer_;
+    std::shared_ptr<juce::TemporaryFile> previewFile_;
     std::unique_ptr<juce::AudioFormatReaderSource> previewReader_;
     std::optional<project::Id> previewRequest_;
+    std::shared_ptr<std::atomic_bool> previewCancel_;
     std::unique_ptr<engine::AudioRecording> recorder_;
     std::unique_ptr<engine::MidiRecording> midiRecorder_;
     engine::PluginRegistry plugins_;
@@ -350,14 +411,19 @@ private:
     std::optional<storage::SavedProjectSnapshot> saved_;
     std::optional<std::string> documentHash_;
     std::optional<project::ProjectSnapshot> recordingSource_;
-    std::optional<project::Id> monitoringTrack_;
+    std::set<project::Id> monitoringTracks_;
+    std::vector<project::Id> recordingTargets_;
     juce::File recordingFolder_;
     juce::File catalogueFile_;
     juce::String keyboardId_;
+    std::array<unsigned, 128> keyboardNotes_ {};
     std::vector<engine::MidiBackup> midiBackups_;
+    project::MidiCaptureOptions midiCaptureOptions_;
     bool busy_ = false;
+    bool mediaMoving_ = false;
     bool pristine_ = true;
     project::GridDivision gridDivision_ = project::GridDivision::sixteenth;
+    double timelineZoom_ = 90.0;
     bool devicesReady_ = false;
     std::optional<project::Id> playbackRequest_;
     storage::RecoveryListing recoveries_;
@@ -365,6 +431,7 @@ private:
     bool recoveryWriting_ = false, checkpointPending_ = false, recoveryFailed_ = false, preparingRuntime_ = false;
     std::optional<storage::SnapshotIdentity> recoveryIdentity_;
     storage::RecoveryKind recoveryKind_ = storage::RecoveryKind::modelDraft;
+    std::optional<AutomationArm> automationArm_;
     std::unique_ptr<AutomationRecordingState> automationTake_;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");
     std::shared_ptr<Completion> completion_;

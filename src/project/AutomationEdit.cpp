@@ -1,11 +1,43 @@
 #include "AutomationEdit.h"
+#include "AudioClipEdit.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 
 namespace ayotbi::project {
 namespace {
 ValidationIssues failure(const char* code, const char* message) { return { { "automation", code, message } }; }
+double automationRestValue(const Project& project, const AutomationAddress& address)
+{
+    if (address.target == AutomationTarget::pluginParameter) {
+        const auto& plugin = project.plugins.at(address.targetId);
+        const auto override = plugin.parameterOverrides.find(address.parameterId);
+        return override == plugin.parameterOverrides.end() ? plugin.parameters.at(address.parameterId) : override->second;
+    }
+    const auto& track = project.tracks.at(address.targetId);
+    return address.target == AutomationTarget::trackGain ? track.gainDb : track.pan;
+}
+
+AutomationPoint previousCurveAt(const AutomationLane* lane, Ticks position, double fallback)
+{
+    if (!lane || lane->points.empty()) return { position, fallback };
+
+    const AutomationPoint* before = nullptr;
+    const AutomationPoint* after = nullptr;
+    for (const auto& [id, point] : lane->points) {
+        (void)id;
+        if (point.position <= position && (!before || point.position > before->position)) before = &point;
+        if (point.position >= position && (!after || point.position < after->position)) after = &point;
+    }
+    if (!before) return { position, after->value };
+    if (!after || before == after) return { position, before->value };
+
+    const auto relative = static_cast<double>(position.value - before->position.value)
+        / static_cast<double>(after->position.value - before->position.value);
+    return { position, std::lerp(before->value, after->value, relative) };
+}
+
 }
 bool validAutomationValue(AutomationTarget target, double value)
 {
@@ -89,18 +121,51 @@ ValidationIssues recordAutomationSample(AutomationTake& take, const AutomationSa
     take.points.emplace(pointId, AutomationPoint { position, value }); take.lastPointId = pointId;
     take.end = position; return {};
 }
-AutomationEditResult planAutomationTake(const Project& project, const AutomationTake& take)
+AutomationEditResult planAutomationTake(const Project& project, const AutomationTake& take, const std::function<Id()>& boundaryId)
 {
-    if (take.points.empty() || take.begin.value < 0 || take.end < take.begin) return failure("empty_automation_take", "기록한 포인트와 범위를 확인해주세요.");
-    const auto lane = project.automation.find(take.laneId);
-    if (lane != project.automation.end()) {
-        if (automationAddress(lane->second) != take.address) return failure("automation_target_changed", "기록한 레인의 대상이 바뀌었습니다.");
-        return planAutomationEdit(project, ReplaceAutomationRange { take.laneId, take.begin, take.end, take.points });
-    }
+    if (take.points.empty() || take.begin.value < 0 || take.end < take.begin)
+        return failure("empty_automation_take", "기록한 포인트와 범위를 확인해주세요.");
+
     for (const auto& [id, point] : take.points) {
         (void)id;
-        if (point.position < take.begin || point.position > take.end) return failure("automation_range", "기록 포인트가 범위를 벗어났습니다.");
+        if (point.position < take.begin || point.position > take.end)
+            return failure("automation_range", "기록 포인트가 범위를 벗어났습니다.");
     }
-    return planAutomationEdit(project, CreateAutomationLane { take.laneId, take.address, take.points });
+
+    const auto lane = project.automation.find(take.laneId);
+    const auto* previous = lane == project.automation.end() ? nullptr : &lane->second;
+    if (previous && automationAddress(*previous) != take.address)
+        return failure("automation_target_changed", "기록한 레인의 대상이 바뀌었습니다.");
+
+    const auto make = [&](Ticks begin, Ticks end, auto points) {
+        return previous ? planAutomationEdit(project, ReplaceAutomationRange { take.laneId, begin, end, std::move(points) })
+                        : planAutomationEdit(project, CreateAutomationLane { take.laneId, take.address, std::move(points) });
+    };
+    if (!boundaryId) return make(take.begin, take.end, take.points);
+
+    auto plan = make(take.begin, take.end, take.points);
+    if (std::holds_alternative<ValidationIssues>(plan)) return plan;
+
+    auto points = take.points;
+    auto begin = take.begin;
+    auto end = take.end;
+    const auto fallback = automationRestValue(project, take.address);
+    const auto boundary = [&](Ticks position) {
+        if (previous) {
+            const auto found = std::ranges::find_if(previous->points, [&](const auto& entry) {
+                return entry.second.position == position;
+            });
+            if (found != previous->points.end()) return points.emplace(found->first, found->second).second;
+        }
+        return points.emplace(boundaryId(), previousCurveAt(previous, position, fallback)).second;
+    };
+    if (begin.value > 0 && !boundary({ --begin.value }))
+        return failure("duplicate_id", "기록 경계의 포인트 ID가 중복됩니다.");
+    if (end.value < std::numeric_limits<std::int64_t>::max() && secondsAtTicks(project, { end.value + 1 }) <= 86400
+        && !boundary({ ++end.value }))
+        return failure("duplicate_id", "기록 경계의 포인트 ID가 중복됩니다.");
+
+    return make(begin, end, std::move(points));
 }
+
 }

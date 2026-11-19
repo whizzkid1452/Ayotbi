@@ -24,12 +24,25 @@ void run()
     const auto plan = std::get<RenderPlan>(result);
     require(plan.firstFrame == 5926 && plan.frames == 53333 && plan.settings.endSeconds == 59259.0 / 48000, "Sample boundary rounding differs");
     require(plan.estimatedBytes == (53333ULL * 2 * 3 + 65536) * 3, "Disk estimate omits stems/header");
+    auto finished = settings;
+    finished.tailSeconds = 0.312503;
+    finished.normalisePeak = true;
+    finished.dither = true;
+    const auto withTail = std::get<RenderPlan>(planRender(model, finished));
+    require(withTail.frames == plan.frames + 15000 && withTail.firstFrame == plan.firstFrame
+        && withTail.settings.endSeconds == plan.settings.endSeconds && withTail.settings.tailSeconds == 0.3125
+        && withTail.settings.normalisePeak && withTail.settings.dither, "Tail did not preserve sample-aligned source range and settings");
     auto isolated = isolateRenderTrack(model, "a");
     require(isolated.tracks.at("a").solo && !isolated.tracks.at("b").solo && !isolated.tracks.at("bus").solo, "Stem retained unrelated solo");
     require(model == original && isolated.routes == model.routes, "Stem changed source/routing");
     require(routingAudibility(isolated).tracks.contains("a") && routingAudibility(isolated).tracks.contains("bus") && !routingAudibility(isolated).tracks.contains("b"), "Stem bus path is wrong");
     const auto bad = [&](RenderSettings value) { require(std::holds_alternative<ValidationIssues>(planRender(model, value)), "Invalid settings accepted"); };
-    auto value = settings; value.sampleRateHz = 192000; bad(value); value = settings; value.channels = 0; bad(value);
+    auto value = settings;
+    value.tailSeconds = -0.1; bad(value);
+    value.tailSeconds = std::numeric_limits<double>::infinity(); bad(value);
+    value.tailSeconds = 86400; bad(value);
+    value = settings; value.bitDepth = 32; value.dither = true; bad(value);
+    value = settings; value.sampleRateHz = 192000; bad(value); value = settings; value.channels = 0; bad(value);
     value = settings; value.bitDepth = 20; bad(value); value = settings; value.blockSize = 64; bad(value);
     value = settings; value.beginSeconds = -1; bad(value); value = settings; value.endSeconds = value.beginSeconds; bad(value);
     value = settings; value.endSeconds = std::numeric_limits<double>::infinity(); bad(value);
@@ -41,6 +54,16 @@ void run()
     for (const int rate : { 44100, 48000, 96000 }) for (const int depth : { 16, 24, 32 }) for (const int channels : { 1, 2 }) {
         value = settings; value.sampleRateHz = rate; value.bitDepth = depth; value.channels = channels;
         require(std::holds_alternative<RenderPlan>(planRender(model, value)), "Supported WAV format rejected");
+    }
+    for (const auto format : { RenderFormat::aiff, RenderFormat::flac }) {
+        value = settings;
+        value.format = format;
+        for (const int depth : { 16, 24 }) {
+            value.bitDepth = depth;
+            require(std::holds_alternative<RenderPlan>(planRender(model, value)), "Supported lossless format rejected");
+        }
+        value.bitDepth = 32;
+        bad(value);
     }
     Editor timeEditor(original, "time-map");
     const auto applyTime = [&](auto planned) {
@@ -75,6 +98,21 @@ void run()
     const auto followingBar = barAt(*irregular.project, { 7200 });
     require(followingBar && followingBar->index == 2 && followingBar->start == Ticks { 7200 }
         && followingBar->length == Ticks { 3360 }, "7/8 bar numbering collapsed");
+    const auto& oddMeter = *irregular.project;
+    require(gridStep(oddMeter, GridDivision::quarterTriplet) == Ticks { 640 }
+        && gridStep(oddMeter, GridDivision::eighthTriplet) == Ticks { 320 }
+        && gridStep(oddMeter, GridDivision::sixteenthTriplet) == Ticks { 160 }
+        && gridStep(oddMeter, GridDivision::thirtySecondTriplet) == Ticks { 80 }, "Triplet duration differs");
+    require(snapTimelineTicks(oddMeter, { 7310 }, GridDivision::eighthTriplet) == Ticks { 7200 }
+        && snapTimelineTicks(oddMeter, { 10485 }, GridDivision::quarterTriplet) == Ticks { 10560 },
+        "Triplets did not restart at the irregular bar or snap to its next boundary");
+    require(snapTimelineTicks(oddMeter, { 7450 }, GridDivision::adaptive, 30) == Ticks { 7200 }
+        && snapTimelineTicks(oddMeter, { 7450 }, GridDivision::adaptive, 240) == Ticks { 7440 },
+        "Adaptive snapping did not follow zoom in the same bar");
+    const auto slowFastBar = barAt(oddMeter, { 3840 });
+    require(slowFastBar && timelineGridDivision(oddMeter, *slowFastBar, GridDivision::adaptive, 64) == GridDivision::eighth,
+        "Adaptive division must stay legible on the fast side of a mid-bar tempo point");
+
     require(std::holds_alternative<ValidationIssues>(planMeterEdit(*irregular.project, 5, 4)),
         "Changing the first meter orphaned an existing bar boundary");
     require(std::holds_alternative<Apply>(planMeterEdit(original, 5, 4))

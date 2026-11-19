@@ -12,6 +12,7 @@
 #include "MeterMenu.h"
 #include "TakePanel.h"
 #include "RecoveryPanel.h"
+#include "MediaRepairPanel.h"
 #include "RenderPanel.h"
 #include "ClipDetail.h"
 #include "VersionReviewPanel.h"
@@ -21,6 +22,7 @@
 #include "RemoteSyncPanel.h"
 #include "ReviewListPanel.h"
 #include "GitHubReviews.h"
+#include "project/TrackFolderEdit.h"
 
 #include <cmath>
 
@@ -47,6 +49,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     preferences.osxLibrarySubFolder = "Application Support";
     preferences_.setStorageParameters(preferences);
     auto* settings = preferences_.getUserSettings();
+    shortcuts_.load(*settings);
     recentProjects_.addLines(settings->getValue("recentProjects"));
     sidebarWidth_ = juce::jlimit(220, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
     detailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
@@ -120,7 +123,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 
     const TrackSelection trackSelection { [this] { return timeline_.selectedTrack(); },
         [this](project::Id id) { timeline_.selectTrack(std::move(id)); } };
-    bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection); });
+    bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection, [this] { return armedAudioTracks(); }); });
     bindTool(mixer_, [this, trackSelection] { return createMixerPanel(controller_, trackSelection); });
     bindTool(plugins_, [this, trackSelection] { return createPluginLatencyPanel(controller_, trackSelection); });
     bindTool(automation_, [this] {
@@ -143,8 +146,8 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         tab->setClickingTogglesState(false);
         tab->setLookAndFeel(&tabLook_);
     }
-    clipTab_.setTooltip(tr("클립 · 선택한 클립의 게인·페이드 또는 피아노롤 (Shift+Tab으로 장치와 전환)"));
-    plugins_.setTooltip(tr("장치 · 선택한 트랙의 플러그인 체인과 지연 (Shift+Tab으로 클립과 전환)"));
+    clipTab_.setTooltip(tr("클립 · 선택한 클립의 게인·페이드 또는 피아노롤"));
+    plugins_.setTooltip(tr("장치 · 선택한 트랙의 플러그인 체인과 지연"));
     mixer_.setTooltip(tr("믹서 · 트랙별 볼륨·팬·음소거·솔로와 레벨"));
     automation_.setTooltip(tr("자동화 · 오토메이션 레인 편집과 기록"));
 
@@ -154,6 +157,11 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     closeTool_.onClick = [this] { detailDismissed_ = true; closeTool(); timeline_.grabKeyboardFocus(); };
     addAndMakeVisible(controlBar_);
     controlBar_.onRecord = [this] { toggleRecord(); };
+    controlBar_.onComputerKeysChanged = [this](bool enabled) {
+        if (enabled) timeline_.grabKeyboardFocus();
+        else releaseComputerKeys();
+    };
+    timeline_.onPerformanceKey = [this](const juce::KeyPress& key) { return playComputerKey(key); };
     controlBar_.onStatus = [this](const juce::String& message) { showStatus(message); };
     import_.onClick = [this] { browser_->chooseAudio(); };
     save_.onClick = [this] { controller_.save(); };
@@ -182,6 +190,13 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
+    controller_.onMissingMedia = [this] { showMissingMedia(); };
+    controller_.onHistoryShortcut = [this](const juce::KeyPress& key) -> std::optional<bool> {
+        const auto action = shortcuts_.actionFor(key);
+        if (action == ShortcutAction::undo) return false;
+        if (action == ShortcutAction::redo) return true;
+        return std::nullopt;
+    };
     activity_.setActive(sidebarView_);
     browser_->setVisible(sidebarView_ == SidebarView::browser);
     sourceControl_.setVisible(sidebarView_ == SidebarView::sourceControl);
@@ -196,7 +211,10 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 Workspace::~Workspace()
 {
     stopTimer();
+    releaseComputerKeys();
     controller_.onChange = {};
+    controller_.onMissingMedia = {};
+    controller_.onHistoryShortcut = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
 }
@@ -326,7 +344,7 @@ void Workspace::refreshProjectPreferences()
                 const int value = static_cast<int>(saved.getProperty(name, static_cast<int>(fallback)));
                 return value >= 1 && value <= static_cast<int>(last) ? static_cast<decltype(fallback)>(value) : fallback;
             };
-            transport.grid = readChoice("grid", transport.grid, project::GridDivision::thirtySecond);
+            transport.grid = readChoice("grid", transport.grid, project::GridDivision::adaptive);
             transport.metronome = readChoice("metronome", transport.metronome, MetronomeMode::recordingOnly);
             transport.countIn = readChoice("countIn", transport.countIn, engine::RecordingCountIn::twoBars);
             const auto begin = static_cast<juce::int64>(saved.getProperty("loopBegin", -1));
@@ -382,11 +400,13 @@ void Workspace::refresh()
     const auto source = controller_.snapshot();
     if (inputGeneration_ != source.generation) {
         inputGeneration_ = source.generation;
-        armedTrack_.clear();
+        armedTracks_.clear();
     }
-    const auto armed = source.project->tracks.find(armedTrack_);
-    if (armed == source.project->tracks.end() || !armed->second.enabled) armedTrack_.clear();
-    timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
+    std::erase_if(armedTracks_, [&](const auto& id) {
+        const auto track = source.project->tracks.find(id);
+        return track == source.project->tracks.end() || !track->second.enabled || track->second.frozen.has_value();
+    });
+    timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
 
     const auto empty = source.project->tracks.empty();
     demo_.setEnabled(empty && available);
@@ -396,7 +416,7 @@ void Workspace::refresh()
         controller_.loadVersionAuthor();
     projectTitle_.setText(juce::String::fromUTF8(source.project->name.c_str())
         + (controller_.dirty() && !empty ? tr("  •") : ""), juce::dontSendNotification);
-    projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다. ⌘S로 저장합니다.") : controller_.folder().getFullPathName());
+    projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다.") : controller_.folder().getFullPathName());
     refreshSourceControlStatus();
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
     if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
@@ -406,6 +426,19 @@ void Workspace::refresh()
 void Workspace::timerCallback()
 {
     controlBar_.tick();
+    const auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    const auto* peer = getPeer();
+    if (!controlBar_.computerKeysEnabled() || !peer || !peer->isFocused() || !focused || (focused != this && !isParentOf(focused))
+        || dynamic_cast<const juce::TextEditor*>(focused) != nullptr) {
+        releaseComputerKeys();
+    } else {
+        for (auto it = computerNotes_.begin(); it != computerNotes_.end();) {
+            if (juce::KeyPress::isKeyCurrentlyDown(it->first)) { ++it; continue; }
+
+            controller_.sendKeyboardNote(it->second, 0.0f, false, KeyboardSource::computer);
+            it = computerNotes_.erase(it);
+        }
+    }
     timeline_.repaint();
     recovery_.setTooltip(controller_.recoveryStatus());
 
@@ -553,7 +586,7 @@ void Workspace::openCommandPalette()
     items.push_back({ tr("Git: 커밋"), tr("⌘Enter"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.commit(); }, false, initialised });
     items.push_back({ tr("Git: 브랜치 전환…"), {}, {}, [this] { requestBranchPicker(); }, false, initialised });
     items.push_back({ tr("Git: 새로고침"), {}, {}, [this] { controller_.refreshVersions(); }, false, initialised });
-    items.push_back({ tr("Git: 소스 제어 보기"), tr("⌃⇧G"), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.focusMessage(); } });
+    items.push_back({ tr("Git: 소스 제어 보기"), shortcutLabel(ShortcutAction::sourceControl), {}, [this] { showSidebar(SidebarView::sourceControl); sourceControl_.focusMessage(); } });
     if (sourceControl_.onSync) items.push_back({ tr("Git: 동기화"), {}, {}, sourceControl_.onSync, false, initialised });
     if (sourceControl_.onPull) items.push_back({ tr("Git: 내려받기"), {}, {}, sourceControl_.onPull, false, initialised });
     if (sourceControl_.onPush) items.push_back({ tr("Git: 밀어넣기"), {}, {}, sourceControl_.onPush, false, initialised });
@@ -784,7 +817,13 @@ void Workspace::showDetail(juce::TextButton& tab)
 void Workspace::openDetail(DetailTab tab)
 {
     detailDismissed_ = false;
-    showDetail(tab == DetailTab::clip ? clipTab_ : tab == DetailTab::device ? plugins_ : tab == DetailTab::mixer ? mixer_ : automation_);
+    switch (tab) {
+    case DetailTab::clip: showDetail(clipTab_); break;
+    case DetailTab::device: showDetail(plugins_); break;
+    case DetailTab::mixer: showDetail(mixer_); break;
+    case DetailTab::automation: showDetail(automation_); break;
+    case DetailTab::takes: showDetail(takes_); break;
+    }
 }
 
 void Workspace::toggleDetail()
@@ -819,8 +858,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
     const auto add = [&](juce::String name, auto action, bool enabled = true, bool checked = false) {
         menu.addItem(std::move(name), enabled, checked, [safe, action] { if (safe) action(*safe); });
     };
-    const auto addButton = [&](juce::TextButton& button, bool checked = false) {
-        menu.addItem(button.getButtonText(), button.isEnabled(), checked,
+    const auto menuLabel = [&](juce::String label, ShortcutAction action) {
+        const auto shortcut = shortcutLabel(action);
+        return shortcut.isEmpty() ? label : label + "\t" + shortcut;
+    };
+    const auto addButton = [&](juce::TextButton& button, bool checked = false, std::optional<ShortcutAction> shortcut = {}) {
+        auto label = shortcut ? menuLabel(button.getButtonText(), *shortcut) : button.getButtonText();
+        menu.addItem(std::move(label), button.isEnabled(), checked,
             [target = juce::Component::SafePointer(&button)] {
                 if (target && target->isEnabled() && target->onClick) target->onClick();
             });
@@ -829,7 +873,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
     const auto source = controller_.snapshot();
     switch (index) {
         case 0: {
-            add(tr("새 프로젝트"), [](Workspace& w) { w.controller_.createProject(); }, available);
+            add(tr("새 프로젝트"), [](Workspace& w) { w.createDefaultProject(); }, available);
+            add(tr("빈 프로젝트 만들기"), [](Workspace& w) { w.controller_.createProject(); }, available);
+            add(tr("프로젝트 템플릿…"), [](Workspace& w) { w.showProjectTemplates(); }, available);
             add(tr("프로젝트 열기…"), [](Workspace& w) { w.chooseOpenProject(); }, available);
             juce::PopupMenu recent;
             for (const auto& path : recentProjects_) {
@@ -841,7 +887,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             }
             menu.addSubMenu(tr("최근 프로젝트"), recent, recent.getNumItems() > 0);
             menu.addSeparator();
-            addButton(save_);
+            addButton(save_, false, ShortcutAction::save);
+            add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);
+            add(tr("누락 미디어 재연결"), [](Workspace& w) { w.showMissingMedia(); }, controller_.missingMedia().has_value());
+            add(tr("미사용 미디어 보관함"), [](Workspace& w) {
+                w.showTool(createUnusedMediaPanel(w.controller_), nullptr, tr("미사용 미디어 보관함"));
+            }, available);
             addButton(import_);
             addButton(render_, activeTab_ == &render_);
             addButton(recovery_, activeTab_ == &recovery_);
@@ -849,14 +900,15 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 1:
-            addButton(undo_);
-            addButton(redo_);
+            addButton(undo_, false, ShortcutAction::undo);
+            addButton(redo_, false, ShortcutAction::redo);
             menu.addSeparator();
             add(tr("재생 위치에서 분할"), [](Workspace& w) { w.timeline_.splitSelected(); }, available && !timeline_.selectedClips().empty());
             add(tr("크로스페이드"), [](Workspace& w) { w.applyCrossfade(); }, available && timeline_.selectedClips().size() == 2);
             add(tr("클립 삭제"), [](Workspace& w) { w.timeline_.deleteSelected(); }, available && !timeline_.selectedClips().empty());
             break;
         case 2: {
+            add(menuLabel(tr("재생·정지"), ShortcutAction::playPause), [](Workspace& w) { w.runShortcut(ShortcutAction::playPause); });
             add(tr("처음으로 이동"), [](Workspace& w) { w.controller_.seek(0); }, !controller_.inputActive());
             add(tr("루프"), [](Workspace& w) { w.controller_.togglePlaybackLoop(); }, available,
                 controller_.playbackLoop().value_or(PlaybackLoop {}).enabled);
@@ -891,37 +943,66 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             break;
         }
         case 3:
-            add(tr("소리 탐색\t⌥⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); },
+            add(tr("작업 화면 세트…"), [](Workspace& w) { w.showWorkspaceLayouts(); });
+            menu.addSeparator();
+            add(menuLabel(tr("소리 탐색"), ShortcutAction::browser), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); },
                 true, sidebarView_ == SidebarView::browser);
-            add(tr("소스 제어\t⌃⇧G"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); },
+            add(menuLabel(tr("소스 제어"), ShortcutAction::sourceControl), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); },
                 true, sidebarView_ == SidebarView::sourceControl);
             add(tr("리뷰"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::reviews ? SidebarView::none : SidebarView::reviews); },
                 true, sidebarView_ == SidebarView::reviews);
-            add(tr("사이드바 표시\t⌘B"), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::none ? w.lastSidebarView_ : SidebarView::none); },
+            add(menuLabel(tr("사이드바 표시"), ShortcutAction::sidebar), [](Workspace& w) { w.showSidebar(w.sidebarView_ == SidebarView::none ? w.lastSidebarView_ : SidebarView::none); },
                 true, sidebarView_ != SidebarView::none);
             menu.addSeparator();
             addButton(clipTab_, activeTab_ == &clipTab_);
             addButton(plugins_, activeTab_ == &plugins_);
             addButton(mixer_, activeTab_ == &mixer_);
             addButton(automation_, activeTab_ == &automation_);
-            add(tr("디테일 뷰 표시\t⌥⌘L"), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
+            add(menuLabel(tr("디테일 뷰 표시"), ShortcutAction::detail), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
             menu.addSeparator();
-            add(tr("확대\t⌘="), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
-            add(tr("축소\t⌘-"), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
-            add(tr("기본 배율\t⌘0"), [](Workspace& w) { w.timeline_.zoomBy(90.0 / w.timeline_.zoom()); });
+            add(menuLabel(tr("확대"), ShortcutAction::zoomIn), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
+            add(menuLabel(tr("축소"), ShortcutAction::zoomOut), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
+            add(menuLabel(tr("기본 배율"), ShortcutAction::resetZoom), [](Workspace& w) { w.timeline_.zoomBy(90.0 / w.timeline_.zoom()); });
             add(tr("변경 표시 (HEAD와 다른 트랙·클립)"), [](Workspace& w) { w.showChangeMarks_ = !w.showChangeMarks_; }, true, showChangeMarks_);
             add(tr("모든 트랙 높이 초기화"), [](Workspace& w) { w.timeline_.setTrackHeights({}); w.refresh(); w.storeProjectPreferences(); },
                 !timeline_.trackHeights().empty());
             break;
-        case 4:
+        case 4: {
             add(tr("오디오 트랙 추가"), [](Workspace& w) { w.controller_.addAudioTrack(); }, available);
             add(tr("MIDI 트랙 추가"), [](Workspace& w) { w.controller_.addMidiTrack(); }, available);
+            menu.addSeparator();
+            const auto id = timeline_.selectedTrack();
+            const auto track = source.project->tracks.find(id);
+            const bool hasAudioTrack = track != source.project->tracks.end() && track->second.kind != project::TrackKind::bus;
+            const bool frozen = hasAudioTrack && track->second.frozen.has_value();
+            const auto selectBouncedClip = [safe](project::Id clip) {
+                if (!safe) return;
+
+                safe->timeline_.selectClip(std::move(clip));
+                safe->openDetail(DetailTab::clip);
+            };
+            add(tr("제자리 바운스"), [id, selectBouncedClip](Workspace& w) {
+                w.controller_.bounceTracks({ id }, false, selectBouncedClip);
+            }, available && hasAudioTrack && !frozen);
+            add(tr(frozen ? "트랙 고정 해제" : "트랙 고정"), [id, frozen](Workspace& w) {
+                w.controller_.setTrackFrozen(id, !frozen);
+            }, available && hasAudioTrack);
+            if (track != source.project->tracks.end() && track->second.folderId) {
+                auto group = project::tracksInFolder(*source.project, *track->second.folderId);
+                add(tr("폴더 트랙 바운스"), [group = std::move(group), selectBouncedClip](Workspace& w) {
+                    w.controller_.bounceTracks(group, true, selectBouncedClip);
+                }, available);
+            }
             menu.addSeparator();
             addButton(input_, activeTab_ == &input_);
             addButton(midi_, activeTab_ == &midi_);
             addButton(takes_, activeTab_ == &takes_);
             break;
+        }
         case 5:
+            add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
+            add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
+            menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
             break;
         default: break;
@@ -931,7 +1012,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
 
 void Workspace::selectInputTrack(const project::Id& id, bool monitor)
 {
-    if (monitor && controller_.monitoringTrack() == id && !controller_.recording()) {
+    if (monitor && controller_.monitoringTracks().contains(id) && !controller_.recording()) {
         controller_.stopInput();
         return;
     }
@@ -940,12 +1021,15 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
     const auto source = controller_.snapshot();
     const auto track = source.project->tracks.find(id);
     if (track == source.project->tracks.end() || track->second.kind == project::TrackKind::bus || !track->second.enabled) return;
+    if (track->second.frozen) {
+        showStatus(tr("녹음하려면 트랙 고정을 해제해주세요."));
+        return;
+    }
 
     const bool midi = track->second.kind == project::TrackKind::midi;
     auto& tab = midi ? midi_ : input_;
-    if (!monitor && armedTrack_ == id) {
-        armedTrack_.clear();
-        timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
+    if (!monitor && armedTracks_.erase(id) != 0) {
+        timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
         showStatus(tr("녹음 준비 해제"));
         return;
     }
@@ -961,9 +1045,27 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
         return;
     }
 
-    armedTrack_ = id;
-    timeline_.setInputTracks(armedTrack_, controller_.monitoringTrack());
+    if (midi || (!armedTracks_.empty() && source.project->tracks.at(*armedTracks_.begin()).kind != track->second.kind))
+        armedTracks_.clear();
+    if (armedTracks_.size() >= static_cast<std::size_t>(engine::maxRecordingInputChannels)) {
+        showStatus(tr("장치 입력은 최대 32채널까지 준비할 수 있습니다."));
+        return;
+    }
+
+    armedTracks_.insert(id);
+    timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
     showStatus(juce::String::fromUTF8(track->second.name.c_str()) + tr(" · 녹음 준비"));
+}
+
+std::vector<project::Id> Workspace::armedAudioTracks() const
+{
+    const auto source = controller_.snapshot();
+    std::vector<project::Id> tracks;
+    for (const auto& id : source.project->trackOrder)
+        if (armedTracks_.contains(id) && source.project->tracks.at(id).kind == project::TrackKind::audio)
+            tracks.push_back(id);
+
+    return tracks;
 }
 
 void Workspace::toggleRecord()
@@ -975,16 +1077,16 @@ void Workspace::toggleRecord()
     if (controller_.busy() || controller_.editingLocked()) return;
 
     const auto source = controller_.snapshot();
-    const auto track = source.project->tracks.find(armedTrack_);
-    if (track == source.project->tracks.end()) {
+    const auto track = std::ranges::find_if(source.project->trackOrder, [&](const auto& id) { return armedTracks_.contains(id); });
+    if (track == source.project->trackOrder.end()) {
         showStatus(tr("트랙의 R을 눌러 녹음 대상을 준비하세요."));
         return;
     }
 
-    auto& tab = track->second.kind == project::TrackKind::midi ? midi_ : input_;
+    auto& tab = source.project->tracks.at(*track).kind == project::TrackKind::midi ? midi_ : input_;
     if (activeTab_ != &tab) tab.onClick();
     auto* panel = dynamic_cast<InputPanel*>(tool_.get());
-    if (panel && panel->selectInputTrack(armedTrack_) && panel->canStartInput()) {
+    if (panel && panel->selectInputTrack(*track) && panel->canStartInput()) {
         panel->beginInput(true);
         return;
     }
@@ -1012,48 +1114,107 @@ void Workspace::chooseOpenProject()
         });
 }
 
+void Workspace::choosePackDestination()
+{
+    chooser_ = std::make_unique<juce::FileChooser>(tr("휴대용 프로젝트를 저장할 상위 폴더"), controller_.folder().getParentDirectory());
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+            if (!safe || !chooser.getResult().isDirectory()) return;
+
+            const auto name = safe->controller_.folder().getFileName() + " Pack";
+            safe->controller_.packProject(chooser.getResult().getNonexistentChildFile(name, {}, false));
+        });
+}
+
+void Workspace::showMissingMedia()
+{
+    if (controller_.missingMedia())
+        showTool(createMediaRepairPanel(controller_), nullptr, tr("누락 미디어 재연결"));
+}
+
+bool Workspace::playComputerKey(const juce::KeyPress& key)
+{
+    if (!controlBar_.computerKeysEnabled() || !controller_.performanceKeyboardAvailable() || key.getModifiers().isAnyModifierKeyDown())
+        return false;
+
+    constexpr std::string_view keys = "AWSEDFTGYHUJK";
+    const auto code = juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
+    if (code > 127) return false;
+
+    const auto found = keys.find(static_cast<char>(code));
+    if (found == std::string_view::npos) return false;
+
+    const auto pitch = 60 + static_cast<int>(found);
+    if (computerNotes_.emplace(static_cast<int>(code), pitch).second)
+        controller_.sendKeyboardNote(pitch, 0.8f, true, KeyboardSource::computer);
+
+    return true;
+}
+
+void Workspace::releaseComputerKeys()
+{
+    if (computerNotes_.empty()) return;
+
+    controller_.releaseKeyboardNotes(KeyboardSource::computer);
+    computerNotes_.clear();
+}
+
+juce::String Workspace::shortcutLabel(ShortcutAction action) const
+{
+    const auto key = shortcuts_.keyFor(action);
+    return key.isValid() ? key.getTextDescriptionWithIcons() : juce::String {};
+}
+
+void Workspace::showShortcutSettings()
+{
+    showTool(createShortcutSettingsPanel(shortcuts_, [this] {
+        auto* settings = preferences_.getUserSettings();
+        shortcuts_.save(*settings);
+        settings->saveIfNeeded();
+    }), nullptr, tr("단축키 설정"));
+}
+
+void Workspace::runShortcut(ShortcutAction action)
+{
+    switch (action) {
+        case ShortcutAction::playPause: controller_.playPause(); break;
+        case ShortcutAction::save: controller_.save(); break;
+        case ShortcutAction::undo: controller_.execute(project::Undo {}); break;
+        case ShortcutAction::redo: controller_.execute(project::Redo {}); break;
+        case ShortcutAction::commandPalette: openCommandPalette(); break;
+        case ShortcutAction::browser: showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); break;
+        case ShortcutAction::sourceControl: showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); break;
+        case ShortcutAction::sidebar: showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none); break;
+        case ShortcutAction::detail: toggleDetail(); break;
+        case ShortcutAction::switchDetail: showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_); break;
+        case ShortcutAction::zoomIn: timeline_.zoomBy(1.25); break;
+        case ShortcutAction::zoomOut: timeline_.zoomBy(1.0 / 1.25); break;
+        case ShortcutAction::resetZoom: timeline_.zoomBy(90.0 / timeline_.zoom()); break;
+    }
+}
+
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
-    const auto modifiers = key.getModifiers();
-    const auto letter = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
-    if (modifiers.isCtrlDown() && modifiers.isShiftDown() && !modifiers.isCommandDown() && letter == 'g') {
-        showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl);
-        return true;
-    }
-    if (modifiers.isCommandDown() && modifiers.isShiftDown() && letter == 'p') {
-        openCommandPalette();
-        return true;
-    }
-    if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'b') {
-        showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser);
-        return true;
-    }
-    if (modifiers.isCommandDown() && !modifiers.isAltDown() && !modifiers.isShiftDown() && letter == 'b') {
-        showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none);
+    const auto action = shortcuts_.actionFor(key);
+    if (action == ShortcutAction::commandPalette || action == ShortcutAction::browser
+        || action == ShortcutAction::sourceControl || action == ShortcutAction::sidebar) {
+        runShortcut(*action);
         return true;
     }
 
-    if (const auto* focused = juce::Component::getCurrentlyFocusedComponent();
-        dynamic_cast<const juce::TextEditor*>(focused) != nullptr) return false;
+    if (dynamic_cast<const juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+        return false;
 
-    if (key == juce::KeyPress::escapeKey && tool_) { detailDismissed_ = true; closeTool(); return true; }
-    if (key.getKeyCode() == juce::KeyPress::tabKey && key.getModifiers().isShiftDown() && !key.getModifiers().isCommandDown()) {
-        showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_);
+    if (playComputerKey(key)) return true;
+    if (key == juce::KeyPress::escapeKey && tool_) {
+        detailDismissed_ = true;
+        closeTool();
         return true;
     }
-    if (modifiers.isCommandDown() && modifiers.isAltDown() && letter == 'l') { toggleDetail(); return true; }
-    if (key == juce::KeyPress::spaceKey) { controller_.playPause(); return true; }
-    if (key.getModifiers().isCommandDown()) {
-        if (key.getKeyCode() == 'S') { controller_.save(); return true; }
-        if (key.getTextCharacter() == '=' || key.getTextCharacter() == '+' || key.getKeyCode() == '=') { timeline_.zoomBy(1.25); return true; }
-        if (key.getTextCharacter() == '-' || key.getKeyCode() == '-') { timeline_.zoomBy(1.0 / 1.25); return true; }
-        if (key.getKeyCode() == '0') { timeline_.zoomBy(90.0 / timeline_.zoom()); return true; }
-        if (key.getKeyCode() == 'Z') {
-            if (key.getModifiers().isShiftDown()) controller_.execute(project::Redo {}); else controller_.execute(project::Undo {});
-            return true;
-        }
-    }
-    return false;
+    if (!action) return false;
+
+    runShortcut(*action);
+    return true;
 }
 
 void Workspace::filesDropped(const juce::StringArray& files, int x, int y)

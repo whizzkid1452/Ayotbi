@@ -88,7 +88,8 @@ public:
     void sync(const project::ProjectSnapshot& source, std::size_t index)
     {
         const auto& track = source.project->tracks.at(id_);
-        const auto name = juce::String::fromUTF8(track.name.c_str());
+        const auto name = juce::String::fromUTF8(track.name.c_str())
+            + (track.frozen ? juce::String::fromUTF8(" · 고정") : juce::String {});
         number_.setText(juce::String(index + 1), juce::dontSendNotification);
         name_.setText(name, juce::dontSendNotification);
         const auto label = [&](juce::Component& control, const char* purpose) {

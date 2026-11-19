@@ -12,7 +12,7 @@ namespace ayotbi::project {
 double projectEndSeconds(const Project& model)
 {
     double end = 0;
-    const auto arrangement = arrangementClips(model);
+    const auto arrangement = playbackClips(model);
     for (const auto& [id, clip] : arrangement.audio) {
         (void) id;
         end = std::max(end, audioClipSecondsAtSample(model, clip, clip.playbackLength().value));

@@ -135,11 +135,12 @@ void to_json(Json& j, const Track& v)
     if (!v.enabled) j["enabled"] = false;
     if (v.colour) j["colour"] = *v.colour;
     if (v.folderId) j["folderId"] = *v.folderId;
+    if (v.frozen) j["frozen"] = { { "assetHash", v.frozen->assetHash }, { "positionTicks", v.frozen->position.value } };
 }
 
 void from_json(const Json& j, Track& v)
 {
-    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour", "folderId" });
+    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour", "folderId", "frozen" });
     v.name = text(j, "name");
     v.kind = enumValue<TrackKind>(j, "kind", { { "audio", TrackKind::audio }, { "midi", TrackKind::midi }, { "bus", TrackKind::bus } });
     v.gainDb = number(j, "gainDb"); v.pan = number(j, "pan");
@@ -148,6 +149,11 @@ void from_json(const Json& j, Track& v)
     v.enabled = j.value("enabled", true);
     if (j.contains("colour")) v.colour = smallInteger(j, "colour");
     if (j.contains("folderId")) v.folderId = text(j, "folderId");
+    if (j.contains("frozen")) {
+        const auto& frozen = j.at("frozen");
+        fields(frozen, { "assetHash", "positionTicks" });
+        v.frozen = FrozenTrackAudio { text(frozen, "assetHash"), { integer(frozen, "positionTicks") } };
+    }
 }
 
 void to_json(Json& j, const TrackFolder& folder)

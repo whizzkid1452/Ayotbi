@@ -13,7 +13,7 @@ struct PreFaderRender {
 
 using TrackRenderPlan = std::variant<PreFaderRender, ValidationIssues>;
 
-struct BouncedTrack {
+struct RenderedTrack {
     Id track;
     Id clip;
     std::string hash;
@@ -22,6 +22,7 @@ struct BouncedTrack {
 };
 
 [[nodiscard]] TrackRenderPlan planPreFaderRender(const Project&, const Id& track);
-[[nodiscard]] ClipEditPlan applyTrackBounce(const Project& source, const Project& renderedSource, const std::vector<BouncedTrack>&);
+[[nodiscard]] ClipEditPlan applyTrackFreeze(const Project& source, const Project& renderedSource, const RenderedTrack&);
+[[nodiscard]] ClipEditPlan applyTrackBounce(const Project& source, const Project& renderedSource, const std::vector<RenderedTrack>&);
 
 }

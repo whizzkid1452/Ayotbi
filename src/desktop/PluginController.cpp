@@ -242,6 +242,10 @@ bool DesktopController::openPluginEditor(const project::Id& id, const project::P
     }
 
     auto* plugin = findNativePlugin(runtime().edit(), id);
+    if (plugin && static_cast<bool>(plugin->state.getProperty("ayotbiFrozenPlugin"))) {
+        changed(juce::String::fromUTF8("장치를 편집하려면 트랙 고정을 해제해주세요."));
+        return false;
+    }
     if (plugin && plugin->windowState) {
         plugin->showWindowExplicitly();
         if (plugin->windowState->isWindowShowing()) {
@@ -271,7 +275,7 @@ void DesktopController::restorePluginEditors(const std::vector<OpenPluginEditor>
 {
     for (const auto& editor : editors) {
         auto* plugin = findNativePlugin(runtime().edit(), editor.pluginId);
-        if (!plugin || !plugin->windowState) continue;
+        if (!plugin || !plugin->windowState || static_cast<bool>(plugin->state.getProperty("ayotbiFrozenPlugin"))) continue;
 
         plugin->windowState->lastWindowBounds = editor.bounds;
         plugin->showWindowExplicitly();

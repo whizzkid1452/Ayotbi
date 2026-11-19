@@ -185,6 +185,14 @@ ValidationIssues validateProject(const Project& project)
               path + "/colour", "invalid_track_colour", "Track colour must be a palette index in [0, 15]");
         check(!track.folderId || project.trackFolders.contains(*track.folderId), path + "/folderId",
               "missing_folder", "Track folder does not exist");
+        if (track.frozen) {
+            const auto frozenPath = path + "/frozen";
+            const auto& audio = *track.frozen;
+            check(project.schemaVersion >= frozenTrackProjectSchema, frozenPath, "unsupported_frozen_track", "Frozen tracks require schema 12 or newer");
+            check(track.kind != TrackKind::bus, frozenPath, "invalid_frozen_track", "Only audio and MIDI tracks can be frozen");
+            check(audio.position.value >= 0, frozenPath + "/positionTicks", "invalid_frozen_position", "Frozen audio cannot start before the arrangement");
+            check(project.assets.contains(audio.assetHash), frozenPath + "/assetHash", "missing_asset", "Frozen audio asset does not exist");
+        }
         for (const auto& pluginId : track.pluginChain) {
             check(project.plugins.contains(pluginId), path + "/pluginChain", "missing_plugin", "Referenced plugin does not exist");
             ++pluginOwners[pluginId];
@@ -361,6 +369,7 @@ ValidationIssues validateProject(const Project& project)
                 && !track->second.pluginChain.empty() && track->second.pluginChain.front() == output.pluginId
                 && plugin != project.plugins.end() && plugin->second.format == PluginFormat::vst3,
                 path, "invalid_instrument_output_source", "Instrument output requires the first VST3 on a MIDI track");
+            check(track == project.tracks.end() || !track->second.frozen, path, "frozen_instrument_output", "Unfreeze the source before routing another instrument output");
             check(route.destinationTrackId.has_value() && !route.preFader, path, "invalid_instrument_output_target", "Instrument outputs must route directly to a bus");
             check(output.busIndex > 0 && output.busIndex <= maxInstrumentOutputBus, path, "invalid_instrument_output_bus", "Invalid auxiliary output index");
             check(instrumentOutputs.emplace(output.pluginId, output.busIndex).second,

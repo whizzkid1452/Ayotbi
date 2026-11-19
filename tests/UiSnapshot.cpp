@@ -318,6 +318,17 @@ private:
                             safe->openDetail(Workspace::DetailTab::clip);
                         });
                     } },
+                    { "track-freeze", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = controller.snapshot().project->trackOrder.at(1);
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        w.openDetail(Workspace::DetailTab::device);
+                        controller.setTrackFrozen(target, true);
+                    }, [](Workspace& w) {
+                        const auto target = w.timeline().selectedTrack();
+                        return w.controller().snapshot().project->tracks.at(target).frozen.has_value();
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };

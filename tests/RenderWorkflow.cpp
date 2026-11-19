@@ -602,13 +602,54 @@ private:
                 track.gainDb = -6;
                 require(controller_->execute(project::Apply { { project::Put<project::Track> { "a", track, project::PutMode::replace } } }),
                     "Cannot set bounce fader");
-                beforeBounce_ = controller_->snapshot();
-                controller_->bounceTracks({ "a", "b" }, true, [this](project::Id id) { bouncedClip_ = std::move(id); });
-                require(controller_->busy(), "Bounce did not start: " + controller_->status().toStdString());
+                beforeFreeze_ = controller_->snapshot().project;
+                controller_->setTrackFrozen("a", true);
+                require(controller_->busy(), "Freeze did not start: " + controller_->status().toStdString());
                 ++stage_;
                 return;
             }
             if (stage_ == 10) {
+                const auto model = controller_->snapshot().project;
+                const auto& frozen = model->tracks.at("a").frozen;
+                require(frozen && model->audioClips == beforeFreeze_->audioClips && model->takeGroups == beforeFreeze_->takeGroups
+                    && model->tracks.at("a").pluginChain == beforeFreeze_->tracks.at("a").pluginChain,
+                    "Freeze removed original content: " + controller_->status().toStdString());
+                sample(controller_->audioFile(frozen->assetHash), 0.1);
+                frozenProject_ = model;
+                controller_->save();
+                ++stage_;
+                return;
+            }
+            if (stage_ == 11) {
+                controller_->open(song_);
+                ++stage_;
+                return;
+            }
+            if (stage_ == 12) {
+                require(*controller_->snapshot().project == *frozenProject_, "Saved frozen track did not reopen unchanged");
+                const auto saved = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                project::RenderSettings settings;
+                settings.endSeconds = 2.0;
+                settings.stems = { "a" };
+                const auto rendered = stored(render::exportProject(song_, saved.documentHash, registry_, settings, root_, [] { return false; }, progress_));
+                sample(rendered.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
+
+                controller_->setTrackFrozen("a", false);
+                require(!controller_->snapshot().project->tracks.at("a").frozen
+                    && controller_->snapshot().project->audioClips == beforeFreeze_->audioClips,
+                    "Unfreeze did not restore original editable audio");
+                require(controller_->execute(project::Undo {}) && controller_->snapshot().project->tracks.at("a").frozen
+                    && controller_->execute(project::Redo {}) && !controller_->snapshot().project->tracks.at("a").frozen,
+                    "Unfreeze did not support Undo and Redo");
+
+                beforeBounce_ = controller_->snapshot();
+                controller_->bounceTracks({ "a", "b" }, true, [this](project::Id id) { bouncedClip_ = std::move(id); });
+                require(controller_->busy(), "Bounce did not start: " + controller_->status().toStdString());
+                deadline_ = juce::Time::getMillisecondCounterHiRes() + 30000;
+                ++stage_;
+                return;
+            }
+            if (stage_ == 13) {
                 const auto after = controller_->snapshot();
                 require(!bouncedClip_.empty() && after.revision == beforeBounce_.revision + 1 && after.project->audioClips.size() == 2
                     && after.project->takeGroups.empty() && after.project->plugins.empty()
@@ -630,7 +671,7 @@ private:
                 ++stage_;
                 return;
             }
-            if (stage_ == 11) {
+            if (stage_ == 14) {
                 controller_->open(song_);
                 ++stage_;
                 return;
@@ -644,13 +685,13 @@ private:
             sample(checked.folder.getChildFile("stem-a.wav"), 0.1 * std::pow(10.0, -6.0 / 20.0));
 
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce, 16/24/32 WAV, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, 16/24/32 WAV, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;
     project::Id consolidatedClip_, bouncedClip_;
     project::ProjectSnapshot beforeBounce_;
-    std::shared_ptr<const project::Project> bouncedProject_;
+    std::shared_ptr<const project::Project> beforeFreeze_, frozenProject_, bouncedProject_;
     bool cancelledClipApplied_ = false;
     juce::File plugin_; std::function<void(bool, juce::String)> completion_;
     juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-render-" + juce::Uuid().toString());

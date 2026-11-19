@@ -150,6 +150,8 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
     if (c.mode == PutMode::replace && !exists)
         return ValidationIssue { c.id, "missing_object", "Replace requires an existing object ID" };
     values.insert_or_assign(c.id, c.value);
+    if constexpr (std::is_same_v<T, Track>)
+        if (c.value.frozen) p.schemaVersion = std::max(p.schemaVersion, frozenTrackProjectSchema);
     if constexpr (std::is_same_v<T, Plugin>)
         if (c.value.sidechainSource) p.schemaVersion = std::max(p.schemaVersion, sidechainProjectSchema);
     if constexpr (std::is_same_v<T, Route>)
@@ -222,6 +224,65 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
     return changes;
 }
 
+template <typename Item, typename Predicate>
+bool frozenItemsUnchanged(const std::map<Id, Item>& original, const std::map<Id, Item>& candidate, Predicate belongsToTrack)
+{
+    const auto containsSame = [&](const auto& input, const auto& output) {
+        return std::ranges::all_of(input, [&](const auto& entry) {
+            if (!belongsToTrack(entry.second)) return true;
+
+            const auto found = output.find(entry.first);
+            return found != output.end() && found->second == entry.second;
+        });
+    };
+    return containsSame(original, candidate) && containsSame(candidate, original);
+}
+
+std::optional<Id> changedFrozenTrack(const Project& before, const Project& after)
+{
+    for (const auto& [id, track] : before.tracks) {
+        if (!track.frozen) continue;
+        const auto next = after.tracks.find(id);
+        if (next == after.tracks.end() || !next->second.frozen) continue;
+
+        const auto ownsClip = [&](const auto& clip) { return clip.trackId == id; };
+        const auto ownsPluginLane = [&](const AutomationLane& lane) {
+            return lane.target == AutomationTarget::pluginParameter
+                && std::ranges::find(track.pluginChain, lane.targetId) != track.pluginChain.end();
+        };
+        if (next->second.frozen != track.frozen || next->second.kind != track.kind || next->second.pluginChain != track.pluginChain
+            || !frozenItemsUnchanged(before.audioClips, after.audioClips, ownsClip)
+            || !frozenItemsUnchanged(before.midiClips, after.midiClips, ownsClip)
+            || !frozenItemsUnchanged(before.takeGroups, after.takeGroups, ownsClip)
+            || !frozenItemsUnchanged(before.automation, after.automation, ownsPluginLane))
+            return id;
+
+        for (const auto& plugin : track.pluginChain) {
+            const auto current = after.plugins.find(plugin);
+            if (current == after.plugins.end() || current->second != before.plugins.at(plugin)) return id;
+        }
+        const auto patternUnchanged = [&](const Id& pattern) {
+            const auto current = after.patterns.find(pattern);
+            return current != after.patterns.end() && current->second == before.patterns.at(pattern);
+        };
+        for (const auto& [clipId, clip] : before.midiClips) {
+            (void)clipId;
+            if (clip.trackId == id && !patternUnchanged(clip.patternId)) return id;
+        }
+        for (const auto& [groupId, group] : before.takeGroups) {
+            (void)groupId;
+            if (group.trackId != id) continue;
+
+            for (const auto& [take, clip] : group.midiTakes) {
+                (void)take;
+                if (!patternUnchanged(clip.patternId)) return id;
+            }
+        }
+
+    }
+    return {};
+}
+
 bool equivalentPluginAddress(const Plugin& a, const Plugin& b)
 {
     return a.format == b.format && a.identifier == b.identifier && a.bypassed == b.bypassed && a.sidechainSource == b.sidechainSource;
@@ -263,10 +324,13 @@ EditPreviewResult Editor::evaluate(const EditRequest& request) const
     if (const auto* apply = std::get_if<Apply>(&request.action)) {
         if (!apply->pluginUndoStates.empty()) {
             std::set<Id> erased, restoredIds;
-            for (const auto& command : apply->commands)
-                if (const auto* plugin = std::get_if<Erase<Plugin>>(&command)) erased.insert(plugin->id);
+            std::map<Id, const Plugin*> replacements;
+            for (const auto& command : apply->commands) {
+                if (const auto* remove = std::get_if<Erase<Plugin>>(&command)) erased.insert(remove->id);
+                if (const auto* replace = std::get_if<Put<Plugin>>(&command); replace && replace->mode == PutMode::replace)
+                    replacements.emplace(replace->id, &replace->value);
+            }
 
-            const auto* preset = apply->commands.size() == 1 ? std::get_if<Put<Plugin>>(&apply->commands.front()) : nullptr;
             auto restored = *target;
             for (const auto& undo : apply->pluginUndoStates) {
                 const auto current = target->plugins.find(undo.id);
@@ -274,9 +338,10 @@ EditPreviewResult Editor::evaluate(const EditRequest& request) const
                     || !restoredIds.insert(undo.id).second || !equivalentPluginAddress(undo.value, current->second))
                     return ValidationIssues { { "plugins/" + undo.id, "invalid_undo_state", "Captured state must match an existing plugin" } };
 
-                const bool replacesPreset = preset && preset->id == undo.id && preset->mode == PutMode::replace
-                    && preset->value.stateHash && equivalentPluginAddress(preset->value, current->second);
-                if (!replacesPreset && !erased.contains(undo.id))
+                const auto replacement = replacements.find(undo.id);
+                const bool replacesState = replacement != replacements.end() && replacement->second->stateHash
+                    && equivalentPluginAddress(*replacement->second, current->second);
+                if (!replacesState && !erased.contains(undo.id))
                     return ValidationIssues { { "plugins/" + undo.id, "invalid_undo_state", "Captured state requires preset replacement or plugin removal" } };
 
                 restored.plugins.at(undo.id) = undo.value;
@@ -295,6 +360,9 @@ EditPreviewResult Editor::evaluate(const EditRequest& request) const
                 return ValidationIssues { std::move(*issue) };
             }
         }
+
+        if (const auto frozen = changedFrozenTrack(*target, candidate))
+            return ValidationIssues { { "tracks/" + *frozen, "frozen_track", "트랙 고정을 해제한 뒤 원본 클립과 장치를 편집해주세요." } };
 
         auto serialised = writeProjectJson(candidate);
         if (auto* errors = std::get_if<ValidationIssues>(&serialised)) return std::move(*errors);

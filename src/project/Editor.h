@@ -41,8 +41,8 @@ using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,
     Put<TrackFolder>, Erase<TrackFolder>>;
 struct Apply {
     std::vector<Command> commands;
-    // Replacing a preset or removing a rendered plugin preserves the captured
-    // live plugin state in the previous Undo snapshot.
+    // Preserve the captured live state of plugins changed by this edit in the
+    // previous Undo snapshot.
     std::vector<Put<Plugin>> pluginUndoStates {};
 };
 struct Undo {};

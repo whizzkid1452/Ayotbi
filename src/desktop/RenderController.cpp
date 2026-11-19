@@ -126,6 +126,30 @@ void DesktopController::consolidateClips(const std::set<project::Id>& selected, 
 
 void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group, std::function<void(project::Id)> onComplete)
 {
+    renderTrackAudio(std::move(tracks), group ? TrackRenderAction::folderBounce : TrackRenderAction::bounce, std::move(onComplete));
+}
+
+void DesktopController::setTrackFrozen(const project::Id& id, bool frozen)
+{
+    if (busy() || inputActive() || automationRecording() || editingLocked()) return;
+
+    const auto current = snapshot();
+    const auto track = current.project->tracks.find(id);
+    if (track == current.project->tracks.end() || track->second.frozen.has_value() == frozen) return;
+
+    if (frozen) {
+        renderTrackAudio({ id }, TrackRenderAction::freeze);
+        return;
+    }
+
+    auto editable = track->second;
+    editable.frozen.reset();
+    if (execute(project::Apply { { project::Put<project::Track> { id, std::move(editable), project::PutMode::replace } } }))
+        changed(juce::String::fromUTF8("트랙 고정 해제 · 원본 클립과 장치 복원"));
+}
+
+void DesktopController::renderTrackAudio(std::vector<project::Id> tracks, TrackRenderAction action, std::function<void(project::Id)> onComplete)
+{
     if (busy() || inputActive() || automationRecording() || editingLocked()) return;
     if (!applyPluginParameterEdits()) return;
 
@@ -135,7 +159,7 @@ void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group
         const auto prepared = project::planPreFaderRender(*source.project, id);
         if (const auto* issues = std::get_if<project::ValidationIssues>(&prepared)) {
             const auto& issue = issues->front();
-            if (group && (issue.code == "bounce_empty" || issue.code == "bounce_track")) continue;
+            if (action == TrackRenderAction::folderBounce && (issue.code == "bounce_empty" || issue.code == "bounce_track")) continue;
 
             changed(juce::String::fromUTF8(issue.message.c_str()));
             return;
@@ -162,21 +186,22 @@ void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group
     rendering_ = true;
     renderCancelled_->store(false);
     renderProgress_->store(0.0f);
-    renderStatus_ = juce::String::fromUTF8("트랙 바운스 렌더 중…");
+    const bool freeze = action == TrackRenderAction::freeze;
+    renderStatus_ = juce::String::fromUTF8(freeze ? "트랙 고정 렌더 중…" : "트랙 바운스 렌더 중…");
     changed(renderStatus_);
     io_.addJob([target = std::weak_ptr(completion_), targets = std::move(targets), source, store = store_,
         captured = std::get<storage::CapturedProjectSnapshot>(std::move(captured)), registry = plugins_,
         cancellation = renderCancelled_, lifetime = cancelled_, progress = renderProgress_,
-        onComplete = std::move(onComplete)]() mutable {
+        freeze, onComplete = std::move(onComplete)]() mutable {
         const auto cancelled = [cancellation, lifetime] { return cancellation->load() || lifetime->load(); };
-        using CompletedBounce = std::pair<project::ProjectSnapshot, std::vector<project::BouncedTrack>>;
-        auto result = [&]() -> storage::StoreResult<CompletedBounce> {
+        using RenderedTracks = std::pair<project::ProjectSnapshot, std::vector<project::RenderedTrack>>;
+        auto result = [&]() -> storage::StoreResult<RenderedTracks> {
             try {
                 auto snapshot = storage::materialiseProjectSnapshot(captured, source, *store);
                 if (const auto* error = std::get_if<storage::StoreError>(&snapshot)) return *error;
 
                 auto renderedSource = std::get<project::ProjectSnapshot>(std::move(snapshot));
-                std::vector<project::BouncedTrack> outputs;
+                std::vector<project::RenderedTrack> outputs;
                 for (const auto& id : targets) {
                     auto job = project::planPreFaderRender(*renderedSource.project, id);
                     if (const auto* issues = std::get_if<project::ValidationIssues>(&job))
@@ -194,15 +219,15 @@ void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group
                     progress->store(static_cast<float>(outputs.size()) / static_cast<float>(targets.size()));
                 }
 
-                return CompletedBounce { std::move(renderedSource), std::move(outputs) };
+                return RenderedTracks { std::move(renderedSource), std::move(outputs) };
             } catch (const std::exception& error) {
                 return storage::StoreError { "bounce_render", error.what(), {} };
             }
         }();
-        post(target, [source, result = std::move(result), cancellation, onComplete = std::move(onComplete)](DesktopController& self) {
+        post(target, [source, result = std::move(result), cancellation, freeze, onComplete = std::move(onComplete)](DesktopController& self) {
             self.rendering_ = false;
             if (cancellation->load()) {
-                self.renderStatus_ = juce::String::fromUTF8("트랙 바운스를 취소했습니다.");
+                self.renderStatus_ = juce::String::fromUTF8(freeze ? "트랙 고정을 취소했습니다." : "트랙 바운스를 취소했습니다.");
                 self.changed(self.renderStatus_);
                 return;
             }
@@ -214,8 +239,9 @@ void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group
 
             if (!self.applyPluginParameterEdits()) return;
 
-            const auto& [rendered, outputs] = std::get<CompletedBounce>(result);
-            auto edit = project::applyTrackBounce(*source.project, *rendered.project, outputs);
+            const auto& [rendered, outputs] = std::get<RenderedTracks>(result);
+            auto edit = freeze ? project::applyTrackFreeze(*source.project, *rendered.project, outputs.front())
+                : project::applyTrackBounce(*source.project, *rendered.project, outputs);
             if (!self.applyClipCommands(std::move(edit), source)) {
                 self.renderStatus_ = self.status_;
                 return;
@@ -223,7 +249,7 @@ void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group
 
             if (onComplete) onComplete(outputs.front().clip);
 
-            self.renderStatus_ = juce::String::fromUTF8("트랙 바운스 완료 · Undo 한 번으로 복원");
+            self.renderStatus_ = juce::String::fromUTF8(freeze ? "트랙 고정 완료" : "트랙 바운스 완료 · Undo 한 번으로 복원");
             self.changed(self.renderStatus_);
         });
     });

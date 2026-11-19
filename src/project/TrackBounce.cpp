@@ -22,6 +22,9 @@ TrackRenderPlan planPreFaderRender(const Project& source, const Id& id)
     if (track == source.tracks.end() || track->second.kind == TrackKind::bus)
         return problem(id, "bounce_track", "클립이 들어 있는 오디오 또는 MIDI 트랙을 선택해주세요.");
 
+    if (track->second.frozen)
+        return problem(id, "bounce_frozen", "트랙 고정을 해제한 뒤 다시 시도해주세요.");
+
     if (std::ranges::any_of(source.routes, [&](const auto& entry) {
         const auto& route = entry.second;
         return route.sourceTrackId == id && route.instrumentOutput.has_value();
@@ -79,7 +82,35 @@ TrackRenderPlan planPreFaderRender(const Project& source, const Id& id)
     return PreFaderRender { std::move(isolated), std::get<RenderPlan>(std::move(render)), *first };
 }
 
-ClipEditPlan applyTrackBounce(const Project& source, const Project& renderedSource, const std::vector<BouncedTrack>& tracks)
+ClipEditPlan applyTrackFreeze(const Project& source, const Project& renderedSource, const RenderedTrack& result)
+{
+    const auto found = source.tracks.find(result.track);
+    if (found == source.tracks.end() || found->second.kind == TrackKind::bus || found->second.frozen)
+        return problem(result.track, "freeze_track", "고정할 오디오 또는 MIDI 트랙을 선택해주세요.");
+
+    const auto existing = source.assets.find(result.hash);
+    if (existing != source.assets.end() && existing->second != result.asset)
+        return problem(result.track, "freeze_asset", "고정된 오디오 파일 정보가 일치하지 않습니다.");
+
+    Apply edit;
+    if (existing == source.assets.end())
+        edit.commands.emplace_back(Put<AudioAsset> { result.hash, result.asset });
+
+    auto track = found->second;
+    track.frozen = FrozenTrackAudio { result.hash, result.position };
+    for (const auto& id : track.pluginChain) {
+        const auto& captured = renderedSource.plugins.at(id);
+        if (captured == source.plugins.at(id)) continue;
+
+        Put<Plugin> state { id, captured, PutMode::replace };
+        edit.commands.emplace_back(state);
+        edit.pluginUndoStates.push_back(std::move(state));
+    }
+    edit.commands.emplace_back(Put<Track> { result.track, std::move(track), PutMode::replace });
+    return edit;
+}
+
+ClipEditPlan applyTrackBounce(const Project& source, const Project& renderedSource, const std::vector<RenderedTrack>& tracks)
 {
     Apply edit;
     std::set<Id> ids;

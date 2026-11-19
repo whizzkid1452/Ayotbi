@@ -362,4 +362,24 @@ CompClips arrangementClips(const Project& project)
     return arrangement;
 }
 
+CompClips playbackClips(const Project& project)
+{
+    auto result = arrangementClips(project);
+    const auto frozen = [&](const auto& entry) { return project.tracks.at(entry.second.trackId).frozen.has_value(); };
+    std::erase_if(result.audio, frozen);
+    std::erase_if(result.midi, frozen);
+
+    for (const auto& [id, track] : project.tracks) {
+        if (!track.frozen) continue;
+
+        AudioClip audio;
+        audio.trackId = id;
+        audio.assetHash = track.frozen->assetHash;
+        audio.position = track.frozen->position;
+        audio.sourceLength = project.assets.at(audio.assetHash).length;
+        result.audio.emplace(id + "/frozen", std::move(audio));
+    }
+    return result;
+}
+
 }

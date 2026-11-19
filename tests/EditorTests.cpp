@@ -49,7 +49,7 @@ void testPresetUndoState()
     auto live = preset;
     live.stateHash = std::string(64, 'b');
     const Apply replace { { Put<Plugin> { "native", preset, PutMode::replace } },
-        Put<Plugin> { "native", live, PutMode::replace } };
+        { Put<Plugin> { "native", live, PutMode::replace } } };
     Editor editor(source, "activation-a");
     const auto operation = request("preset", 0, replace);
     const auto rejected = editor.execute(request("preset-failed", 0, replace), [](const ProjectSnapshot&) {
@@ -63,7 +63,7 @@ void testPresetUndoState()
         "An opaque live change must be replaced even when the preset matches the stored document");
     require(editor.execute(operation) == result, "Repeating a preset request applied it twice");
     auto altered = replace;
-    altered.pluginUndoState->value.stateHash = std::string(64, 'c');
+    altered.pluginUndoStates.front().value.stateHash = std::string(64, 'c');
     expectError(editor.execute(request("preset", 0, altered)), "request_id_conflict");
     require(editor.execute(request("undo-preset", 1, Undo {})).accepted && editor.snapshot().project->plugins.at("native") == live
         && !editor.canUndo(), "One Undo did not restore the selected plugin's opaque live state");

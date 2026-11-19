@@ -305,6 +305,19 @@ private:
                         const auto& chain = source.project->tracks.at(target).pluginChain;
                         return !chain.empty() && controller.setInstrumentOutput(chain.front(), 1, "snapshot-aux", source);
                     } },
+                    { "track-bounce", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto target = controller.snapshot().project->trackOrder.front();
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectTrack(target);
+                        const auto safe = juce::Component::SafePointer<Workspace>(&w);
+                        controller.bounceTracks({ target }, false, [safe](project::Id clip) {
+                            if (!safe) return;
+
+                            safe->timeline().selectClip(std::move(clip));
+                            safe->openDetail(Workspace::DetailTab::clip);
+                        });
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };

@@ -1,6 +1,7 @@
 #include "DesktopController.h"
 #include "SamplePreview.h"
 #include "project/ClipConsolidation.h"
+#include "project/TrackBounce.h"
 #include "render/RenderJob.h"
 #include "storage/JuceFilePath.h"
 
@@ -9,12 +10,13 @@
 namespace ayotbi::desktop {
 namespace {
 
-storage::StoreResult<std::string> renderConsolidation(const project::AudioConsolidation& plan,
-    storage::ProjectStore& destination, const std::function<bool()>& cancelled, std::atomic<float>& progress)
+storage::StoreResult<std::string> renderGeneratedAudio(const project::Project& model, const project::RenderSettings& settings,
+    const engine::PluginRegistry& plugins, storage::ProjectStore& destination, const std::function<bool()>& cancelled,
+    std::atomic<float>& progress)
 {
-    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-consolidate-" + juce::Uuid().toString());
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-generated-audio-" + juce::Uuid().toString());
     if (const auto result = folder.createDirectory(); result.failed())
-        return storage::StoreError { "consolidation_io", result.getErrorMessage().toStdString(), {} };
+        return storage::StoreError { "generated_audio_io", result.getErrorMessage().toStdString(), {} };
 
     struct ScratchFolder {
         juce::File folder;
@@ -23,21 +25,31 @@ storage::StoreResult<std::string> renderConsolidation(const project::AudioConsol
 
     const auto projectFolder = folder.getChildFile("source");
     storage::ProjectStore source(storage::filePath(projectFolder));
-    for (const auto& [hash, asset] : plan.renderProject.assets) {
-        (void)asset;
-        const auto copied = source.importContent(storage::ContentKind::audio,
-            destination.contentPath(storage::ContentKind::audio, hash), cancelled);
+    const auto copyContent = [&](storage::ContentKind kind, const std::string& hash) -> std::optional<storage::StoreError> {
+        const auto copied = source.importContent(kind, destination.contentPath(kind, hash), cancelled);
         if (const auto* error = std::get_if<storage::StoreError>(&copied)) return *error;
         if (std::get<std::string>(copied) != hash)
-            return storage::StoreError { "consolidation_source", "통합할 원본 오디오의 해시가 일치하지 않습니다.", {} };
+            return storage::StoreError { "generated_audio_source", "렌더 원본의 해시가 일치하지 않습니다.", {} };
+
+        return {};
+    };
+    for (const auto& [hash, asset] : model.assets) {
+        (void)asset;
+        if (auto error = copyContent(storage::ContentKind::audio, hash)) return std::move(*error);
+    }
+    for (const auto& [id, plugin] : model.plugins) {
+        (void)id;
+        if (plugin.stateHash) {
+            if (auto error = copyContent(storage::ContentKind::pluginState, *plugin.stateHash)) return std::move(*error);
+        }
     }
 
-    const project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(plan.renderProject), "consolidation", 0 };
+    const project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(model), "generated-audio", 0 };
     const auto saved = source.save(snapshot, {});
     if (const auto* error = std::get_if<storage::StoreError>(&saved)) return *error;
 
     const auto rendered = render::exportProject(projectFolder, std::get<storage::SaveResult>(saved).documentHash,
-        {}, plan.renderPlan.settings, folder, cancelled, progress);
+        plugins, settings, folder, cancelled, progress);
     if (const auto* error = std::get_if<storage::StoreError>(&rendered)) return *error;
 
     const auto& verified = std::get<render::VerifiedRender>(rendered);
@@ -45,7 +57,7 @@ storage::StoreResult<std::string> renderConsolidation(const project::AudioConsol
         storage::filePath(verified.folder.getChildFile("mix.wav")), cancelled);
     if (const auto* error = std::get_if<storage::StoreError>(&imported)) return *error;
     if (std::get<std::string>(imported) != verified.mixHash)
-        return storage::StoreError { "consolidation_result", "통합한 WAV의 해시를 검증할 수 없습니다.", {} };
+        return storage::StoreError { "generated_audio_result", "생성한 WAV의 해시를 검증할 수 없습니다.", {} };
 
     return verified.mixHash;
 }
@@ -82,7 +94,7 @@ void DesktopController::consolidateClips(const std::set<project::Id>& selected, 
         onComplete = std::move(onComplete)]() mutable {
         const auto cancelled = [cancellation, lifetime] { return cancellation->load() || lifetime->load(); };
         auto result = [&]() -> storage::StoreResult<std::string> {
-            try { return renderConsolidation(plan, *store, cancelled, *progress); }
+            try { return renderGeneratedAudio(plan.renderProject, plan.renderPlan.settings, {}, *store, cancelled, *progress); }
             catch (const std::exception& error) { return storage::StoreError { "consolidation_io", error.what(), {} }; }
         }();
         post(target, [plan = std::move(plan), source, result = std::move(result), cancellation, onComplete = std::move(onComplete)]
@@ -107,6 +119,111 @@ void DesktopController::consolidateClips(const std::set<project::Id>& selected, 
 
             if (onComplete) onComplete(plan.resultClip);
             self.renderStatus_ = juce::String::fromUTF8("오디오 클립 통합 완료 · Undo 한 번으로 복원");
+            self.changed(self.renderStatus_);
+        });
+    });
+}
+
+void DesktopController::bounceTracks(std::vector<project::Id> tracks, bool group, std::function<void(project::Id)> onComplete)
+{
+    if (busy() || inputActive() || automationRecording() || editingLocked()) return;
+    if (!applyPluginParameterEdits()) return;
+
+    const auto source = snapshot();
+    std::vector<project::Id> targets;
+    for (const auto& id : tracks) {
+        const auto prepared = project::planPreFaderRender(*source.project, id);
+        if (const auto* issues = std::get_if<project::ValidationIssues>(&prepared)) {
+            const auto& issue = issues->front();
+            if (group && (issue.code == "bounce_empty" || issue.code == "bounce_track")) continue;
+
+            changed(juce::String::fromUTF8(issue.message.c_str()));
+            return;
+        }
+        if (source.project->tracks.at(id).kind == project::TrackKind::midi && !hasTrackInstrument(id, source)) {
+            changed(juce::String::fromUTF8("MIDI 트랙을 바운스하려면 악기를 연결해주세요."));
+            return;
+        }
+
+        targets.push_back(id);
+    }
+    if (targets.empty()) {
+        changed(juce::String::fromUTF8("바운스할 편곡 트랙이 없습니다."));
+        return;
+    }
+
+    stop();
+    auto captured = storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
+    if (const auto* error = std::get_if<storage::StoreError>(&captured)) {
+        changed(juce::String::fromUTF8(error->message.c_str()));
+        return;
+    }
+
+    rendering_ = true;
+    renderCancelled_->store(false);
+    renderProgress_->store(0.0f);
+    renderStatus_ = juce::String::fromUTF8("트랙 바운스 렌더 중…");
+    changed(renderStatus_);
+    io_.addJob([target = std::weak_ptr(completion_), targets = std::move(targets), source, store = store_,
+        captured = std::get<storage::CapturedProjectSnapshot>(std::move(captured)), registry = plugins_,
+        cancellation = renderCancelled_, lifetime = cancelled_, progress = renderProgress_,
+        onComplete = std::move(onComplete)]() mutable {
+        const auto cancelled = [cancellation, lifetime] { return cancellation->load() || lifetime->load(); };
+        using CompletedBounce = std::pair<project::ProjectSnapshot, std::vector<project::BouncedTrack>>;
+        auto result = [&]() -> storage::StoreResult<CompletedBounce> {
+            try {
+                auto snapshot = storage::materialiseProjectSnapshot(captured, source, *store);
+                if (const auto* error = std::get_if<storage::StoreError>(&snapshot)) return *error;
+
+                auto renderedSource = std::get<project::ProjectSnapshot>(std::move(snapshot));
+                std::vector<project::BouncedTrack> outputs;
+                for (const auto& id : targets) {
+                    auto job = project::planPreFaderRender(*renderedSource.project, id);
+                    if (const auto* issues = std::get_if<project::ValidationIssues>(&job))
+                        return storage::StoreError { issues->front().code, issues->front().message, {} };
+
+                    auto prepared = std::get<project::PreFaderRender>(std::move(job));
+                    std::atomic<float> itemProgress { 0.0f };
+                    auto rendered = renderGeneratedAudio(prepared.project, prepared.plan.settings, registry, *store, cancelled,
+                        targets.size() == 1 ? *progress : itemProgress);
+                    if (const auto* error = std::get_if<storage::StoreError>(&rendered)) return *error;
+
+                    const auto& plan = prepared.plan;
+                    outputs.push_back({ id, juce::Uuid().toString().toStdString(), std::get<std::string>(std::move(rendered)),
+                        { plan.settings.sampleRateHz, plan.settings.channels, { plan.frames } }, prepared.position });
+                    progress->store(static_cast<float>(outputs.size()) / static_cast<float>(targets.size()));
+                }
+
+                return CompletedBounce { std::move(renderedSource), std::move(outputs) };
+            } catch (const std::exception& error) {
+                return storage::StoreError { "bounce_render", error.what(), {} };
+            }
+        }();
+        post(target, [source, result = std::move(result), cancellation, onComplete = std::move(onComplete)](DesktopController& self) {
+            self.rendering_ = false;
+            if (cancellation->load()) {
+                self.renderStatus_ = juce::String::fromUTF8("트랙 바운스를 취소했습니다.");
+                self.changed(self.renderStatus_);
+                return;
+            }
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.renderStatus_ = juce::String::fromUTF8(error->message.c_str());
+                self.changed(self.renderStatus_);
+                return;
+            }
+
+            if (!self.applyPluginParameterEdits()) return;
+
+            const auto& [rendered, outputs] = std::get<CompletedBounce>(result);
+            auto edit = project::applyTrackBounce(*source.project, *rendered.project, outputs);
+            if (!self.applyClipCommands(std::move(edit), source)) {
+                self.renderStatus_ = self.status_;
+                return;
+            }
+
+            if (onComplete) onComplete(outputs.front().clip);
+
+            self.renderStatus_ = juce::String::fromUTF8("트랙 바운스 완료 · Undo 한 번으로 복원");
             self.changed(self.renderStatus_);
         });
     });

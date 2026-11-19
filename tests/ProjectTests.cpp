@@ -6,6 +6,7 @@
 #include "project/RoutingEdit.h"
 #include "project/PluginChainEdit.h"
 #include "project/RenderPlan.h"
+#include "project/TrackBounce.h"
 
 #include <algorithm>
 #include <iostream>
@@ -590,6 +591,36 @@ void testInstrumentOutputRouting()
         "Instrument and auxiliary stems were not isolated");
 }
 
+void testTrackBounce()
+{
+    auto source = fixture();
+    const auto plan = std::get<PreFaderRender>(planPreFaderRender(source, "vocal"));
+    const auto& renderedTrack = plan.project.tracks.at("vocal");
+    require(plan.position == source.audioClips.at("vocal-clip").position && plan.plan.frames == 48000,
+        "Bounce start and length differ from the arrangement");
+    require(renderedTrack.gainDb == 0 && renderedTrack.pan == 0 && renderedTrack.solo
+        && !plan.project.automation.contains("pan-lane") && plan.project.automation.contains("gain-lane")
+        && plan.project.routes.at("vocal-output").destinationTrackId == std::nullopt
+        && !plan.project.routes.contains("vocal-send"), "Bounce retained fader automation, output routing or sends");
+
+    auto captured = source;
+    captured.plugins.at("gain-plugin").stateHash = std::string(64, 'c');
+    captured.plugins.at("au-plugin").stateHash = std::string(64, 'd');
+    const BouncedTrack result { "vocal", "printed", std::string(64, 'e'), { 48000, 2, { plan.plan.frames } }, plan.position };
+    const auto edit = std::get<Apply>(applyTrackBounce(source, captured, { result }));
+    Editor editor(source, "bounce");
+    require(editor.execute({ "execute", "bounce", 0, edit }).accepted, "Bounce did not commit");
+    const auto after = editor.snapshot().project;
+    require(!after->audioClips.contains("vocal-clip") && after->audioClips.at("printed").position == plan.position
+        && after->tracks.at("vocal").pluginChain.empty() && after->tracks.at("vocal").gainDb == source.tracks.at("vocal").gainDb
+        && after->automation.contains("pan-lane") && !after->automation.contains("gain-lane") && after->routes == source.routes,
+        "Bounce lost mixer controls or kept plugins applied to the generated audio");
+    require(editor.execute({ "undo-bounce", "bounce", 1, Undo {} }).accepted && *editor.snapshot().project == captured,
+        "Bounce Undo lost source arrangement or opaque plugin states");
+    require(editor.execute({ "redo-bounce", "bounce", 2, Redo {} }).accepted && editor.snapshot().project == after,
+        "Bounce Redo did not restore generated clip");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -623,6 +654,7 @@ int main()
         testDeepRouting();
         testSidechainRouting();
         testInstrumentOutputRouting();
+        testTrackBounce();
         std::cout << checks << " project checks passed\n";
         return 0;
     } catch (const std::exception& error) {

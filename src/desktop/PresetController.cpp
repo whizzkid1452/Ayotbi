@@ -34,7 +34,7 @@ PresetResult preparePreset(const juce::File& file, const project::Id& id, const 
     if (auto* error = std::get_if<storage::StoreError>(&after)) return std::move(*error);
 
     return project::Apply { { std::get<project::Put<project::Plugin>>(std::move(after)) },
-        std::get<project::Put<project::Plugin>>(std::move(before)) };
+        { std::get<project::Put<project::Plugin>>(std::move(before)) } };
 }
 
 }

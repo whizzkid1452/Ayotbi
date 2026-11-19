@@ -3,6 +3,7 @@
 #include "TrackColour.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 
 namespace ayotbi::desktop {
@@ -20,7 +21,7 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     getProperties().set("detailFlexible", true);
     getProperties().set("detailMinimumHeight", 160);
     for (auto* component : std::initializer_list<juce::Component*> { &heading_, &info_, &gainLabel_, &fadeInLabel_, &fadeOutLabel_,
-             &hint_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &chooser_ })
+             &hint_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &chooser_ })
         addChildComponent(component);
 
     heading_.setFont(strongFont(labelSize));
@@ -55,6 +56,8 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     fadeIn_.setTooltip(tr("페이드 인 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
     fadeOut_.setTooltip(tr("페이드 아웃 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
 
+    sampleTiming_.onClick = [this] { editSampleAdjustment(); };
+    sampleTiming_.setTooltip(tr("원본 BPM을 지정해 곡 템포를 따라가고 반음 단위로 전조합니다."));
     split_.onClick = [this] { timeline_.splitSelected(); };
     erase_.onClick = [this] { timeline_.deleteSelected(); };
     crossfade_.onClick = [this] {
@@ -103,6 +106,7 @@ void ClipDetail::refresh()
         component->setVisible(audio);
     erase_.setVisible(audio || multiple);
     crossfade_.setVisible(multiple);
+    sampleTiming_.setVisible(audio);
     hint_.setVisible(none);
     chooser_.setVisible(none);
 
@@ -147,13 +151,18 @@ void ClipDetail::refresh()
     const auto& asset = project.assets.at(clip.assetHash);
     colour_ = trackColourOf(project, clip.trackId);
     heading_.setText(juce::String::fromUTF8(project.tracks.at(clip.trackId).name.c_str()), juce::dontSendNotification);
-    info_.setText(tr("시작 ") + juce::String(project::secondsAtTicks(project, clip.position), 3) + tr("초 · 길이 ")
-        + juce::String(static_cast<double>(clip.sourceLength.value) / asset.sampleRateHz, 3) + tr("초 · ")
-        + juce::String(asset.sampleRateHz / 1000.0, 1) + " kHz", juce::dontSendNotification);
+    const auto start = project::secondsAtTicks(project, clip.position);
+    const auto end = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+    auto info = tr("시작 ") + juce::String(start, 3) + tr("초 · 길이 ") + juce::String(end - start, 3) + tr("초 · ")
+        + juce::String(asset.sampleRateHz / 1000.0, 1) + " kHz";
+    if (clip.sourceBpm) info += tr(" · 원본 ") + juce::String(*clip.sourceBpm) + " BPM";
+    if (clip.transposeSemitones != 0) info += tr(" · 전조 ") + juce::String(clip.transposeSemitones) + tr(" 반음");
+    info_.setText(info, juce::dontSendNotification);
     gain_.setValue(clip.gainDb);
-    fadeIn_.setValue(static_cast<double>(clip.fadeIn.value) / asset.sampleRateHz * 1000.0);
-    fadeOut_.setValue(static_cast<double>(clip.fadeOut.value) / asset.sampleRateHz * 1000.0);
-    for (auto* component : std::initializer_list<juce::Component*> { &gain_, &fadeIn_, &fadeOut_, &split_, &erase_ })
+    fadeIn_.setValue((project::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start) * 1000.0);
+    const auto fadeOutAt = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value - clip.fadeOut.value);
+    fadeOut_.setValue((end - fadeOutAt) * 1000.0);
+    for (auto* component : std::initializer_list<juce::Component*> { &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_ })
         component->setEnabled(editable);
     resized();
     repaint();
@@ -180,10 +189,69 @@ void ClipDetail::applyFades()
     const auto snapshot = controller_.snapshot();
     const auto found = snapshot.project->audioClips.find(timeline_.selectedClip());
     if (found == snapshot.project->audioClips.end()) return;
-    const auto rate = snapshot.project->assets.at(found->second.assetHash).sampleRateHz;
-    controller_.editClip(project::FadeAudioClip { found->first,
-        { static_cast<std::int64_t>(std::llround(fadeIn_.value() / 1000.0 * rate)) },
-        { static_cast<std::int64_t>(std::llround(fadeOut_.value() / 1000.0 * rate)) } }, snapshot);
+    const auto& clip = found->second;
+    const auto& project = *snapshot.project;
+    const auto start = project::secondsAtTicks(project, clip.position);
+    const auto end = project::audioClipSecondsAtSample(project, clip, clip.sourceLength.value);
+    const auto fadeInSeconds = fadeIn_.value() / 1000.0;
+    const auto fadeOutSeconds = fadeOut_.value() / 1000.0;
+    if (fadeInSeconds + fadeOutSeconds > end - start) {
+        controller_.applyClipCommands(project::ValidationIssues { { "audioClips/" + found->first, "invalid_fade",
+            "페이드 인과 아웃의 합이 클립 길이를 넘습니다." } }, snapshot);
+        return;
+    }
+
+    const auto fadeIn = std::llround(project::audioClipSampleAtSeconds(project, clip, std::min(end, start + fadeInSeconds)));
+    const auto fadeOutStart = std::llround(project::audioClipSampleAtSeconds(project, clip, std::max(start, end - fadeOutSeconds)));
+    controller_.editClip(project::FadeAudioClip { found->first, { fadeIn }, { clip.sourceLength.value - fadeOutStart } }, snapshot);
+}
+
+void ClipDetail::editSampleAdjustment()
+{
+    const auto source = controller_.snapshot();
+    const auto id = timeline_.selectedClip();
+    const auto found = source.project->audioClips.find(id);
+    if (found == source.project->audioClips.end()) return;
+
+    const auto& clip = found->second;
+    auto* dialog = new juce::AlertWindow(tr("샘플 템포 추종·전조"), {}, juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("bpm", clip.sourceBpm ? juce::String(*clip.sourceBpm) : juce::String(),
+        tr("원본 BPM (20~300, 비우면 추종 끄기)"));
+    dialog->addTextEditor("transpose", juce::String(clip.transposeSemitones), tr("전조 (-48~48 반음)"));
+    dialog->getTextEditor("bpm")->setInputRestrictions(12, "0123456789.");
+    dialog->getTextEditor("transpose")->setInputRestrictions(3, "-0123456789");
+    const auto applyLabel = tr("적용");
+    dialog->addButton(applyLabel, 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(tr("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    const auto read = [dialog, id]() -> std::optional<project::AdjustAudioSample> {
+        project::AdjustAudioSample edit { id, {}, 0 };
+        const auto bpm = dialog->getTextEditorContents("bpm");
+        if (bpm.isNotEmpty()) {
+            if (bpm == "." || bpm.indexOfChar('.') != bpm.lastIndexOfChar('.')) return {};
+
+            edit.sourceBpm = bpm.getDoubleValue();
+            if (*edit.sourceBpm < project::minSampleBpm || *edit.sourceBpm > project::maxSampleBpm) return {};
+        }
+
+        const auto text = dialog->getTextEditorContents("transpose").toStdString();
+        const auto end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, edit.transposeSemitones);
+        if (parsed.ec != std::errc {} || parsed.ptr != end
+            || edit.transposeSemitones < -project::maxSampleTranspose || edit.transposeSemitones > project::maxSampleTranspose)
+            return {};
+
+        return edit;
+    };
+    const auto update = [dialog, applyLabel, read] { dialog->getButton(applyLabel)->setEnabled(read().has_value()); };
+    dialog->getTextEditor("bpm")->onTextChange = update;
+    dialog->getTextEditor("transpose")->onTextChange = update;
+    update();
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), source, read](int choice) {
+            if (!safe || choice != 1) return;
+
+            if (const auto edit = read()) safe->controller_.editClip(*edit, source);
+        }), true);
 }
 
 void ClipDetail::paint(juce::Graphics& g)
@@ -226,9 +294,9 @@ void ClipDetail::resized()
     }
     area.removeFromTop(12);
     auto actions = area.removeFromTop(controlHeight);
-    for (auto* button : { &split_, &crossfade_, &erase_ }) {
+    for (auto* button : { &split_, &crossfade_, &erase_, &sampleTiming_ }) {
         if (!button->isVisible()) continue;
-        button->setBounds(actions.removeFromLeft(button == &split_ ? 136 : 96));
+        button->setBounds(actions.removeFromLeft(button == &split_ || button == &sampleTiming_ ? 136 : 96));
         actions.removeFromLeft(6);
     }
 }

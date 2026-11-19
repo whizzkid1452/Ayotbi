@@ -60,6 +60,9 @@ struct AudioClip {
     Samples fadeIn;
     Samples fadeOut;
     double gainDb = 0.0;
+    std::optional<double> sourceBpm;
+    int transposeSemitones = 0;
+    [[nodiscard]] bool hasSampleAdjustment() const { return sourceBpm || transposeSemitones != 0; }
     bool operator==(const AudioClip&) const = default;
 };
 
@@ -181,7 +184,10 @@ struct MusicalKey {
 [[nodiscard]] bool scaleContains(const MusicalKey&, int pitch) noexcept;
 
 inline constexpr int musicalKeyProjectSchema = 5;
-inline constexpr int latestProjectSchema = musicalKeyProjectSchema;
+inline constexpr int audioSampleProjectSchema = 6;
+inline constexpr int latestProjectSchema = audioSampleProjectSchema;
+inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
+inline constexpr int maxSampleTranspose = 48;
 
 struct Project {
     int schemaVersion = 1;

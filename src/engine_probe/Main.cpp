@@ -1,6 +1,7 @@
 #include "project/Editor.h"
 #include "storage/ProjectStore.h"
 #include "engine/TracktionProjectRuntime.h"
+#include "engine/ProjectEngineBehaviour.h"
 #include <ayotbi/BuildInfo.h>
 #include <tracktion_engine/tracktion_engine.h>
 
@@ -34,7 +35,7 @@ public:
 private:
     juce::File root;
 };
-class Behaviour final : public te::EngineBehaviour {
+class Behaviour final : public ayotbi::engine::ProjectEngineBehaviour {
 public:
     bool autoInitialiseDeviceManager() override { return false; }
     bool shouldOpenAudioInputByDefault() override { return false; }

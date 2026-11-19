@@ -1,5 +1,7 @@
 #include "project/AudioClipEdit.h"
 #include "project/TimeGrid.h"
+#include "project/MusicDiff.h"
+#include "project/ProjectDiff.h"
 
 #include <cmath>
 #include <iostream>
@@ -34,6 +36,48 @@ void reject(const Project& project, const AudioClipEdit& edit)
 {
     auto result = planAudioClipEdit(project, edit);
     require(std::holds_alternative<ValidationIssues>(result), "Invalid clip edit was accepted");
+}
+
+void testSampleTiming()
+{
+    auto original = fixture();
+    original.tempoMap.push_back({ "slower", { 1920 }, 60 });
+    Editor editor(original, "sample-timing");
+    require(editor.execute({ "adjust", "sample-timing", 0, plan(original, AdjustAudioSample { "clip", 120.0, 7 }) }).accepted,
+        "Sample timing edit failed");
+    const auto source = editor.snapshot().project;
+    const auto& clip = source->audioClips.at("clip");
+    require(source->schemaVersion == audioSampleProjectSchema && clip.sourceBpm == 120 && clip.transposeSemitones == 7,
+        "Sample timing fields did not enter the document");
+    require(std::abs(audioClipSecondsAtSample(*source, clip, 22050) - 1.0) < 0.000001
+        && std::abs(audioClipSecondsAtSample(*source, clip, 44100) - 2.0) < 0.000001
+        && std::abs(audioClipSampleAtSeconds(*source, clip, 1.5) - 33075) < 0.000001,
+        "Sample time mapping did not follow the new tempo");
+    const auto split = plan(*source, SplitAudioClip { "clip", "right", { 1920 } });
+    require(editor.execute({ "split", "sample-timing", 1, split }).accepted, "Tempo-aligned sample split failed");
+    const auto pieces = editor.snapshot().project;
+    const auto& left = pieces->audioClips.at("clip");
+    const auto& right = pieces->audioClips.at("right");
+    require(left.sourceLength.value == 22050 && right.sourceOffset.value == 26460 && right.sourceLength.value == 22050
+        && right.sourceBpm == clip.sourceBpm && right.transposeSemitones == clip.transposeSemitones
+        && std::abs(audioClipSecondsAtSample(*pieces, right, right.sourceLength.value) - 2.0) < 0.000001,
+        "Split at the tempo boundary lost source continuity");
+    require(editor.execute({ "undo-split", "sample-timing", 2, Undo {} }).accepted && *editor.snapshot().project == *source
+        && editor.execute({ "undo-adjust", "sample-timing", 3, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Undo failed to restore sample timing");
+
+    const auto changes = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *source));
+    require(changes.size() == 2, "Music diff lost the source tempo or pitch change");
+    auto rename = original;
+    rename.name = "independent name change";
+    const auto merged = mergeProjects(original, *source, rename);
+    require(merged.project && merged.project->name == rename.name && merged.project->audioClips.at("clip") == clip,
+        "Project merge lost sample timing");
+    const auto text = std::get<std::string>(writeProjectJson(*source));
+    require(std::get<Project>(readProjectJson(text)) == *source, "Sample timing did not survive save/reopen");
+
+    reject(original, AdjustAudioSample { "clip", 0.0, 0 });
+    reject(original, AdjustAudioSample { "clip", {}, 49 });
 }
 
 void run()
@@ -140,6 +184,6 @@ void run()
 
 int main()
 {
-    try { run(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testSampleTiming(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

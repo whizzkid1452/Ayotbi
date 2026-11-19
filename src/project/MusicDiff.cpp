@@ -158,7 +158,7 @@ MusicUnit unit(Kind kind, const std::string& property, const std::optional<Music
     if (property.ends_with("Samples")) return Unit::samples;
     if (property.ends_with("Db")) return Unit::decibels;
     if (property == "/sampleRateHz") return Unit::hertz;
-    if (property == "/bpm") return Unit::bpm;
+    if (property == "/bpm" || property == "/sourceBpm") return Unit::bpm;
     if (property == "/pitch") return Unit::midiPitch;
     if (property == "/velocity") return Unit::midiVelocity;
     if (property == "/pan") return Unit::pan;

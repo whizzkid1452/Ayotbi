@@ -202,6 +202,12 @@ ValidationIssues validateProject(const Project& project)
                   && clip.fadeOut.value <= clip.sourceLength.value - clip.fadeIn.value,
               path, "invalid_fade", "Fades must fit inside the source range");
         finite(clip.gainDb, path + "/gainDb");
+        check(project.schemaVersion >= audioSampleProjectSchema || !clip.hasSampleAdjustment(), path,
+            "unsupported_sample_adjustment", "Sample tempo and pitch require project schema 6 or newer");
+        check(!clip.sourceBpm || (*clip.sourceBpm >= minSampleBpm && *clip.sourceBpm <= maxSampleBpm), path + "/sourceBpm",
+            "invalid_sample_bpm", "Sample BPM must be between 20 and 300");
+        check(clip.transposeSemitones >= -maxSampleTranspose && clip.transposeSemitones <= maxSampleTranspose, path + "/transposeSemitones",
+            "invalid_sample_transpose", "Sample transposition must be between -48 and 48 semitones");
     };
     for (const auto& [id, clip] : project.audioClips) {
         const auto path = "audioClips/" + id;

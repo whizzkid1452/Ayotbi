@@ -1,5 +1,6 @@
 #include "project/AudioClipEdit.h"
 #include "project/ClipSelection.h"
+#include "project/ClipConsolidation.h"
 #include "project/TimeGrid.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
@@ -79,6 +80,43 @@ void testSampleTiming()
 
     reject(original, AdjustAudioSample { "clip", 0.0, 0 });
     reject(original, AdjustAudioSample { "clip", {}, 49 });
+}
+
+void testAudioConsolidationPlan()
+{
+    auto source = fixture();
+    auto& track = source.tracks.at("audio-a");
+    track.gainDb = -12;
+    track.pan = -0.5;
+    track.pluginChain.push_back("effect");
+    source.plugins.emplace("effect", Plugin { PluginFormat::vst3, "verified-test-effect" });
+    auto second = source.audioClips.at("clip");
+    second.position = { 4800 };
+    source.audioClips.emplace("second", second);
+    auto untouched = second;
+    untouched.trackId = "audio-b";
+    source.audioClips.emplace("untouched", untouched);
+
+    const auto plan = std::get<AudioConsolidation>(planClipConsolidation(source, { "clip", "second" }, [] { return "consolidated"; }));
+    require(plan.position.value == 960 && plan.renderPlan.frames == 144000 && plan.renderPlan.settings.bitDepth == 32,
+        "Consolidation failed to retain the gap or use floating-point WAV");
+    require(plan.renderProject.tracks.at("audio-a").gainDb == 0 && plan.renderProject.tracks.at("audio-a").pan == 0
+        && plan.renderProject.plugins.empty() && plan.renderProject.audioClips.size() == 2,
+        "Consolidation would bake a track effect, mixer setting or unselected clip");
+
+    const auto addedHash = std::string(64, 'c');
+    const auto edit = std::get<Apply>(finishAudioConsolidation(source, plan, addedHash));
+    Editor editor(source, "consolidation");
+    require(editor.execute({ "commit", "consolidation", 0, edit }).accepted, "Audio consolidation edit failed");
+    const auto output = editor.snapshot().project;
+    require(output->audioClips.size() == 2 && output->audioClips.at("consolidated").assetHash == addedHash
+        && output->audioClips.at("consolidated").position.value == 960
+        && output->audioClips.at("untouched") == untouched && output->tracks.at("audio-a") == track,
+        "Audio consolidation changed unselected clips or track settings");
+    require(editor.execute({ "undo", "consolidation", 1, Undo {} }).accepted && *editor.snapshot().project == source,
+        "Audio consolidation could not undo as one transaction");
+    require(std::holds_alternative<ValidationIssues>(planClipConsolidation(source, { "clip", "untouched" }, [] { return "unused"; })),
+        "Audio consolidation accepted clips on different tracks");
 }
 
 void testAudioClipLoop()
@@ -213,6 +251,6 @@ void run()
 
 int main()
 {
-    try { run(); testSampleTiming(); testAudioClipLoop(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

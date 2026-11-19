@@ -1,9 +1,115 @@
 #include "DesktopController.h"
+#include "project/ClipConsolidation.h"
 #include "render/RenderJob.h"
+#include "storage/JuceFilePath.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 
 namespace ayotbi::desktop {
+namespace {
+
+storage::StoreResult<std::string> renderConsolidation(const project::AudioConsolidation& plan,
+    storage::ProjectStore& destination, const std::function<bool()>& cancelled, std::atomic<float>& progress)
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-consolidate-" + juce::Uuid().toString());
+    if (const auto result = folder.createDirectory(); result.failed())
+        return storage::StoreError { "consolidation_io", result.getErrorMessage().toStdString(), {} };
+
+    struct ScratchFolder {
+        juce::File folder;
+        ~ScratchFolder() { folder.deleteRecursively(); }
+    } scratch { folder };
+
+    const auto projectFolder = folder.getChildFile("source");
+    storage::ProjectStore source(storage::filePath(projectFolder));
+    for (const auto& [hash, asset] : plan.renderProject.assets) {
+        (void)asset;
+        const auto copied = source.importContent(storage::ContentKind::audio,
+            destination.contentPath(storage::ContentKind::audio, hash), cancelled);
+        if (const auto* error = std::get_if<storage::StoreError>(&copied)) return *error;
+        if (std::get<std::string>(copied) != hash)
+            return storage::StoreError { "consolidation_source", "통합할 원본 오디오의 해시가 일치하지 않습니다.", {} };
+    }
+
+    const project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(plan.renderProject), "consolidation", 0 };
+    const auto saved = source.save(snapshot, {});
+    if (const auto* error = std::get_if<storage::StoreError>(&saved)) return *error;
+
+    const auto rendered = render::exportProject(projectFolder, std::get<storage::SaveResult>(saved).documentHash,
+        {}, plan.renderPlan.settings, folder, cancelled, progress);
+    if (const auto* error = std::get_if<storage::StoreError>(&rendered)) return *error;
+
+    const auto& verified = std::get<render::VerifiedRender>(rendered);
+    const auto imported = destination.importContent(storage::ContentKind::audio,
+        storage::filePath(verified.folder.getChildFile("mix.wav")), cancelled);
+    if (const auto* error = std::get_if<storage::StoreError>(&imported)) return *error;
+    if (std::get<std::string>(imported) != verified.mixHash)
+        return storage::StoreError { "consolidation_result", "통합한 WAV의 해시를 검증할 수 없습니다.", {} };
+
+    return verified.mixHash;
+}
+
+}
+
+void DesktopController::consolidateClips(const std::set<project::Id>& selected, std::function<void(project::Id)> onComplete)
+{
+    if (busy() || inputActive() || automationRecording() || editingLocked()) return;
+
+    const auto source = snapshot();
+    auto plan = project::planClipConsolidation(*source.project, selected,
+        [] { return juce::Uuid().toString().toStdString(); });
+    if (auto* issues = std::get_if<project::ValidationIssues>(&plan)) {
+        applyClipCommands(std::move(*issues), source);
+        return;
+    }
+    if (auto* midi = std::get_if<project::MidiConsolidation>(&plan)) {
+        if (applyClipCommands(std::move(midi->edit), source)) {
+            if (onComplete) onComplete(midi->resultClip);
+            changed(juce::String::fromUTF8("MIDI 클립 통합 완료 · Undo 한 번으로 복원"));
+        }
+        return;
+    }
+
+    stop();
+    rendering_ = true;
+    renderCancelled_->store(false);
+    renderProgress_->store(0.0f);
+    renderStatus_ = juce::String::fromUTF8("오디오 클립 통합 렌더 중…");
+    changed(renderStatus_);
+    io_.addJob([target = std::weak_ptr(completion_), plan = std::get<project::AudioConsolidation>(std::move(plan)),
+        source, store = store_, cancellation = renderCancelled_, lifetime = cancelled_, progress = renderProgress_,
+        onComplete = std::move(onComplete)]() mutable {
+        const auto cancelled = [cancellation, lifetime] { return cancellation->load() || lifetime->load(); };
+        auto result = [&]() -> storage::StoreResult<std::string> {
+            try { return renderConsolidation(plan, *store, cancelled, *progress); }
+            catch (const std::exception& error) { return storage::StoreError { "consolidation_io", error.what(), {} }; }
+        }();
+        post(target, [plan = std::move(plan), source, result = std::move(result), cancellation, onComplete = std::move(onComplete)]
+            (DesktopController& self) mutable {
+            self.rendering_ = false;
+            if (cancellation->load()) {
+                self.renderStatus_ = juce::String::fromUTF8("오디오 클립 통합을 취소했습니다.");
+                self.changed(self.renderStatus_);
+                return;
+            }
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.renderStatus_ = juce::String::fromUTF8(error->message.c_str());
+                self.changed(self.renderStatus_);
+                return;
+            }
+
+            auto edit = project::finishAudioConsolidation(*source.project, plan, std::get<std::string>(result));
+            if (!self.applyClipCommands(std::move(edit), source)) {
+                self.renderStatus_ = self.status_;
+                return;
+            }
+
+            if (onComplete) onComplete(plan.resultClip);
+            self.renderStatus_ = juce::String::fromUTF8("오디오 클립 통합 완료 · Undo 한 번으로 복원");
+            self.changed(self.renderStatus_);
+        });
+    });
+}
 
 void DesktopController::stopPreview()
 {

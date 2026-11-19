@@ -96,6 +96,16 @@ void PianoRoll::setClip(project::Id id)
     selectNotes({});
     refresh();
 }
+
+void PianoRoll::setComparisonClips(std::set<project::Id> clips)
+{
+    if (comparisonClips_ == clips) return;
+
+    comparisonClips_ = std::move(clips);
+    gesture_.reset();
+    refresh();
+}
+
 void PianoRoll::refresh()
 {
     const auto source = controller_.snapshot();
@@ -109,9 +119,32 @@ void PianoRoll::refresh()
         if (!current || !current->notes.contains(*it)) it = selected.erase(it); else ++it;
     }
     selectNotes(std::move(selected));
+    const auto& project = *source.project;
+    const auto active = project.midiClips.find(clipId_);
+    long double range = current ? current->length.value : static_cast<long double>(project.ticksPerQuarter) * 16;
+    viewStart_ = 0;
+    activePatternOffset_ = 0;
+    if (current && comparisonClips_.size() > 1 && comparisonClips_.contains(clipId_)) {
+        const auto origin = static_cast<long double>(active->second.position.value) - active->second.sourceOffset.value;
+        auto viewStart = origin;
+        auto viewEnd = origin + range;
+        for (const auto& id : comparisonClips_) {
+            if (id == clipId_) continue;
+
+            if (const auto found = project.midiClips.find(id); found != project.midiClips.end()) {
+                const auto begin = static_cast<long double>(found->second.position.value);
+                viewStart = std::min(viewStart, begin);
+                viewEnd = std::max(viewEnd, begin + found->second.length.value);
+            }
+        }
+        viewStart_ = viewStart;
+        activePatternOffset_ = origin - viewStart;
+        range = viewEnd - viewStart;
+    }
+
     // An unusually large valid pattern must not overflow JUCE's pixel bounds.
-    const double quarters = current ? static_cast<double>(current->length.value) / source.project->ticksPerQuarter : 16;
-    pixelsPerQuarter_ = std::min(48.0, 4000000.0 / std::max(1.0, quarters));
+    const auto quarters = range / project.ticksPerQuarter;
+    pixelsPerQuarter_ = static_cast<double>(std::min(48.0L, 4000000.0L / std::max(1.0L, quarters)));
     setSize(keyWidth + std::max(1, static_cast<int>(std::ceil(quarters * pixelsPerQuarter_))), rulerHeight + 128 * rowHeight);
     repaint();
 }
@@ -122,10 +155,50 @@ void PianoRoll::selectNotes(std::set<project::Id> selected)
 }
 juce::Rectangle<float> PianoRoll::bounds(const project::Note& note, int resolution) const
 {
-    return { static_cast<float>(keyWidth + static_cast<double>(note.position.value) / resolution * pixelsPerQuarter_),
-        static_cast<float>(rulerHeight + (127 - note.pitch) * rowHeight + 1),
-        static_cast<float>(std::max(2.0, static_cast<double>(note.length.value) / resolution * pixelsPerQuarter_)), static_cast<float>(rowHeight - 2) };
+    return noteRectangle(activePatternOffset_ + note.position.value, note.length, note.pitch, resolution);
 }
+
+juce::Rectangle<float> PianoRoll::noteRectangle(long double ticks, project::Ticks duration, int pitch, int resolution) const
+{
+    return { static_cast<float>(keyWidth + ticks / resolution * pixelsPerQuarter_),
+        static_cast<float>(rulerHeight + (127 - pitch) * rowHeight + 1),
+        static_cast<float>(std::max(2.0, static_cast<double>(duration.value) / resolution * pixelsPerQuarter_)),
+        static_cast<float>(rowHeight - 2) };
+}
+
+void PianoRoll::paintComparison(juce::Graphics& g, const project::Project& project, juce::Rectangle<int> visible) const
+{
+    if (comparisonClips_.size() < 2 || !comparisonClips_.contains(clipId_)) return;
+
+    for (const auto& id : comparisonClips_) {
+        if (id == clipId_) continue;
+
+        const auto clip = project.midiClips.find(id);
+        if (clip == project.midiClips.end()) continue;
+
+        const auto pattern = project.patterns.find(clip->second.patternId);
+        if (pattern == project.patterns.end()) continue;
+
+        const auto& item = clip->second;
+        const auto origin = static_cast<long double>(item.position.value) - viewStart_;
+        for (const auto& entry : pattern->second.notes) {
+            const auto& note = entry.second;
+            const auto begin = std::max(note.position.value, item.sourceOffset.value);
+            const auto end = std::min(note.position.value + note.length.value, item.sourceOffset.value + item.length.value);
+            if (begin >= end) continue;
+
+            const auto area = noteRectangle(origin + (begin - item.sourceOffset.value), { end - begin },
+                note.pitch, project.ticksPerQuarter);
+            if (!area.toNearestInt().intersects(visible)) continue;
+
+            g.setColour(workspaceColours::noteFill.withAlpha(0.18f));
+            g.fillRoundedRectangle(area, 2);
+            g.setColour(workspaceColours::secondary.withAlpha(0.8f));
+            g.drawRoundedRectangle(area, 2, 1);
+        }
+    }
+}
+
 juce::Rectangle<float> PianoRoll::noteBounds(const project::Id& id) const
 {
     const auto source = controller_.snapshot(); const auto* current = pattern(source);
@@ -151,15 +224,17 @@ void PianoRoll::paint(juce::Graphics& g)
     const auto stride = static_cast<std::int64_t>(std::max(1.0, std::ceil(8.0 / std::max(0.000001, desired))));
     const double gridPixels = desired * static_cast<double>(stride);
     if (gridPixels > 0) {
-        const auto from = std::max(0, static_cast<int>((visible.getX() - keyWidth) / gridPixels));
-        const auto to = static_cast<int>((visible.getRight() - keyWidth) / gridPixels) + 1;
-        for (int index = from; index <= to; ++index) {
-            const auto pixel = keyWidth + index * gridPixels;
-            if (pixel < visible.getX() || pixel > visible.getRight()) continue;
+        const auto gridStart = keyWidth + static_cast<double>(activePatternOffset_) * tickWidth;
+        const auto from = std::floor((std::max(keyWidth, visible.getX()) - gridStart) / gridPixels);
+        const auto to = std::ceil((visible.getRight() - gridStart) / gridPixels);
+        for (auto index = from; index <= to; ++index) {
+            const auto pixel = gridStart + index * gridPixels;
+            if (pixel < std::max(keyWidth, visible.getX()) || pixel > visible.getRight()) continue;
             const int x = static_cast<int>(pixel);
             g.setColour(workspaceColours::separator); g.drawVerticalLine(x, 0, static_cast<float>(getHeight()));
         }
     }
+    paintComparison(g, *source.project, visible);
     if (current) for (const auto& [id, stored] : current->notes) {
         const auto& note = gesture_ && gesture_->preview.contains(id) ? gesture_->preview.at(id)
             : quantizePreview_ && quantizePreview_->notes.contains(id) ? quantizePreview_->notes.at(id) : stored;
@@ -177,11 +252,13 @@ void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int hor
     g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(11.0f));
     const double labelStep = std::max(1.0, std::ceil(40 / pixelsPerQuarter_));
     const double labelPixels = labelStep * pixelsPerQuarter_;
-    const auto firstLabel = std::max(0.0, std::floor((horizontalOffset - keyWidth) / labelPixels));
+    const auto rulerOrigin = keyWidth + static_cast<double>(activePatternOffset_) * pixelsPerQuarter_
+        / controller_.snapshot().project->ticksPerQuarter;
+    const auto firstLabel = std::max(0.0, std::floor((horizontalOffset - rulerOrigin) / labelPixels));
     const int count = static_cast<int>(std::ceil(area.getWidth() / labelPixels)) + 2;
     for (int index = 0; index < count; ++index) {
         const auto label = firstLabel + index;
-        const int x = keyWidth + static_cast<int>(label * labelPixels) - horizontalOffset + area.getX();
+        const int x = static_cast<int>(rulerOrigin + label * labelPixels) - horizontalOffset + area.getX();
         g.drawVerticalLine(x, static_cast<float>(area.getY()), static_cast<float>(area.getBottom()));
         g.drawText(juce::String(label * labelStep + 1, 0), x + 4, area.getY(), 60, area.getHeight(), juce::Justification::centredLeft);
     }
@@ -210,7 +287,9 @@ void PianoRoll::mouseDoubleClick(const juce::MouseEvent& event)
     const auto source = controller_.snapshot(); const auto* current = pattern(source);
     if (!current) return;
     for (const auto& [id, note] : current->notes) { (void)id; if (bounds(note, source.project->ticksPerQuarter).contains(event.position)) return; }
-    const auto raw = (event.x - keyWidth) / pixelsPerQuarter_ * source.project->ticksPerQuarter;
+    const auto raw = (event.x - keyWidth) / pixelsPerQuarter_ * source.project->ticksPerQuarter - activePatternOffset_;
+    if (raw < 0.0L || raw >= static_cast<long double>(current->length.value)) return;
+
     auto tick = roundedWithin(raw, 0, current->length.value - 1);
     const auto step = snapStep(*source.project).value;
     if (step > 0) tick -= tick % step;

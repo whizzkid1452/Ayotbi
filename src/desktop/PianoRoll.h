@@ -6,6 +6,7 @@ class PianoRoll final : public juce::Component {
 public:
     explicit PianoRoll(DesktopController&);
     void setClip(project::Id);
+    void setComparisonClips(std::set<project::Id>);
     void refresh();
     [[nodiscard]] const project::Id& clipId() const { return clipId_; }
     [[nodiscard]] const std::set<project::Id>& selectedNotes() const { return selected_; }
@@ -39,11 +40,15 @@ private:
 
     [[nodiscard]] const project::Pattern* pattern(const project::ProjectSnapshot&) const;
     [[nodiscard]] juce::Rectangle<float> bounds(const project::Note&, int ticksPerQuarter) const;
+    [[nodiscard]] juce::Rectangle<float> noteRectangle(long double ticks, project::Ticks length,
+        int pitch, int ticksPerQuarter) const;
+    void paintComparison(juce::Graphics&, const project::Project&, juce::Rectangle<int> visible) const;
     DesktopController& controller_;
     project::Id clipId_;
-    std::set<project::Id> selected_;
+    std::set<project::Id> selected_, comparisonClips_;
     std::optional<Gesture> gesture_;
     std::optional<QuantizePreview> quantizePreview_;
     double pixelsPerQuarter_ = 48;
+    long double viewStart_ = 0, activePatternOffset_ = 0;
 };
 }

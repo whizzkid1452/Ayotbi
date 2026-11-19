@@ -266,6 +266,27 @@ private:
         roll.selectAll(); roll.deleteSelected();
         require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.empty(), "MIDI selection delete failed");
         require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *two.project, "MIDI delete Undo differs");
+        require(controller_.editMidi(project::CreateMidiClip { "comparison-midi", "comparison-pattern", track, {}, { 960 } },
+            controller_.snapshot()), "Comparison MIDI clip creation failed");
+        require(controller_.editMidi(project::AddMidiNote { "comparison-midi", "comparison-note", { { 240 }, { 480 }, 65, 90 } },
+            controller_.snapshot()), "Comparison MIDI note creation failed");
+        require(controller_.editMidi(project::MoveMidiClip { "gesture-midi", track, { 960 } }, controller_.snapshot()),
+            "Moving active MIDI clip failed");
+        const auto comparison = controller_.snapshot();
+        roll.setComparisonClips({ "gesture-midi", "comparison-midi" });
+        require(roll.noteBounds(id).getX() == 124.0f, "MIDI comparison did not use arrangement positions");
+        roll.mouseDoubleClick(event(76, pitchY(65)));
+        require(controller_.snapshot().revision == comparison.revision, "Click on comparison note edited the active pattern");
+        roll.mouseDoubleClick(event(136, pitchY(65)));
+        const auto edited = controller_.snapshot();
+        require(edited.project->patterns.at("gesture-pattern").notes.size() == 3
+            && edited.project->patterns.at("comparison-pattern") == comparison.project->patterns.at("comparison-pattern"),
+            "Edit in MIDI comparison changed the wrong pattern");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *comparison.project,
+            "MIDI comparison edit Undo differs");
+        roll.setComparisonClips({});
+        for (int index = 0; index < 3; ++index) require(controller_.execute(project::Undo {}), "Comparison fixture cleanup Undo failed");
+
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
     }

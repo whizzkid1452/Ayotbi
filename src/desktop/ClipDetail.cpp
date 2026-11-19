@@ -2,6 +2,7 @@
 #include "PianoRollPanel.h"
 #include "TrackColour.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace ayotbi::desktop {
@@ -84,13 +85,15 @@ void ClipDetail::refresh()
     const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
 
     Mode mode = Mode::none;
-    if (selected.size() > 1) mode = Mode::multiple;
+    if (project.midiClips.contains(primary)
+        && std::ranges::all_of(selected, [&](const auto& id) { return project.midiClips.contains(id); })) mode = Mode::midi;
+    else if (selected.size() > 1) mode = Mode::multiple;
     else if (project.audioClips.contains(primary)) mode = Mode::audio;
-    else if (project.midiClips.contains(primary)) mode = Mode::midi;
 
     if (mode != Mode::midi && pianoRoll_) {
         pianoRoll_.reset();
         shownMidi_.clear();
+        shownMidiGroup_.clear();
     }
     mode_ = mode;
     const bool audio = mode == Mode::audio, multiple = mode == Mode::multiple, none = mode == Mode::none;
@@ -104,7 +107,7 @@ void ClipDetail::refresh()
     chooser_.setVisible(none);
 
     if (mode == Mode::midi) {
-        showMidi(primary);
+        showMidi(primary, selected);
         resized();
         return;
     }
@@ -156,11 +159,13 @@ void ClipDetail::refresh()
     repaint();
 }
 
-void ClipDetail::showMidi(const project::Id& clip)
+void ClipDetail::showMidi(const project::Id& clip, const std::set<project::Id>& comparison)
 {
-    if (pianoRoll_ && shownMidi_ == clip) return;
+    if (pianoRoll_ && shownMidi_ == clip && shownMidiGroup_ == comparison) return;
+
     shownMidi_ = clip;
-    pianoRoll_ = createPianoRollPanel(controller_, clip);
+    shownMidiGroup_ = comparison;
+    pianoRoll_ = createPianoRollPanel(controller_, clip, comparison);
     addAndMakeVisible(*pianoRoll_);
 }
 

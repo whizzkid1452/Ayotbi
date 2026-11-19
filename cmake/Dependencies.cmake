@@ -8,12 +8,14 @@ set(AYOTBI_SQLITE_SHA256 "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05a
 set(AYOTBI_TRACKTION_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-midi-device-flush.patch")
 set(AYOTBI_TRACKTION_MIDI_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-hosted-midi-offset.patch")
 set(AYOTBI_TRACKTION_WAVE_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-wave-recording-block-position.patch")
+set(AYOTBI_TRACKTION_COUNT_IN_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-count-in-meter.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${AYOTBI_TRACKTION_PATCH}" "${AYOTBI_TRACKTION_MIDI_PATCH}" "${AYOTBI_TRACKTION_WAVE_PATCH}")
+    "${AYOTBI_TRACKTION_PATCH}" "${AYOTBI_TRACKTION_MIDI_PATCH}" "${AYOTBI_TRACKTION_WAVE_PATCH}" "${AYOTBI_TRACKTION_COUNT_IN_PATCH}")
 file(SHA256 "${AYOTBI_TRACKTION_PATCH}" tracktion_flush_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_MIDI_PATCH}" tracktion_midi_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_WAVE_PATCH}" tracktion_wave_patch_hash)
-string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}:${tracktion_wave_patch_hash}")
+file(SHA256 "${AYOTBI_TRACKTION_COUNT_IN_PATCH}" tracktion_count_in_patch_hash)
+string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}:${tracktion_wave_patch_hash}:${tracktion_count_in_patch_hash}")
 
 function(ayotbi_apply_tracktion_patch source patch)
     get_filename_component(source_parent "${source}" DIRECTORY)
@@ -83,19 +85,22 @@ function(ayotbi_load_audio_dependencies)
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_PATCH}")
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_MIDI_PATCH}")
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_WAVE_PATCH}")
+    ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_COUNT_IN_PATCH}")
+    file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_TransportControl.cpp" patched_transport_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.h" patched_header_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp" patched_source_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp" patched_hosted_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp" patched_context_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h" patched_context_header_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp" patched_wave_hash)
-    if(NOT patched_header_hash STREQUAL "f3e596dabae58bc85d0cc3d65270db93b94342c8185575576b0003e2964abf89"
+    if(NOT patched_transport_hash STREQUAL "0d900cc7ddb289fe265f051ed6c4c39834e6c0d89371af20387ba9cf788976f8"
+        OR NOT patched_header_hash STREQUAL "f3e596dabae58bc85d0cc3d65270db93b94342c8185575576b0003e2964abf89"
         OR NOT patched_source_hash STREQUAL "19d2ad636551260e7e7c40f76a54219e740dcee54e5f8ad5e9dbfc8d5c89f76b"
         OR NOT patched_hosted_hash STREQUAL "6121a951e114d2ac6b282029ab050b3fe68645f002a10c40ebd631dde67de5c9"
         OR NOT patched_context_hash STREQUAL "451fa88f3ed9b3079aa24bf7584c31f264a1c4e74d434e64c9249e2da49ca53a"
         OR NOT patched_context_header_hash STREQUAL "d25a1b0c8ca6155aece560f7e867c48c15b91ae09d2ddd1a9007318a44a2966c"
         OR NOT patched_wave_hash STREQUAL "d40e4cb21fcd2c36e7190e340ccf2c2d85414e942d29e0617628f267e96a958e")
-        message(FATAL_ERROR "Tracktion device patch source verification failed")
+        message(FATAL_ERROR "Tracktion patch source verification failed")
     endif()
 endfunction()
 

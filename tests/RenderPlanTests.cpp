@@ -70,10 +70,27 @@ void run()
     require(removed.project->tempoMap.size() == 2 && timeEditor.execute({ "undo-time", removed.generation, removed.revision, Undo {} }).accepted
         && timeEditor.snapshot().project->tempoMap == mapped.tempoMap, "Removing a tempo did not round-trip through Undo");
 
+    require(applyTime(planMeterEdit(*timeEditor.snapshot().project, 7, 8, { 3840 })), "7/8 rejected in the second bar");
+    const auto irregular = timeEditor.snapshot();
+    const auto followingBar = barAt(*irregular.project, { 7200 });
+    require(followingBar && followingBar->index == 2 && followingBar->start == Ticks { 7200 }
+        && followingBar->length == Ticks { 3360 }, "7/8 bar numbering collapsed");
+    require(std::holds_alternative<ValidationIssues>(planMeterEdit(*irregular.project, 5, 4)),
+        "Changing the first meter orphaned an existing bar boundary");
+    require(std::holds_alternative<Apply>(planMeterEdit(original, 5, 4))
+        && std::holds_alternative<Apply>(planMeterEdit(original, 13, 16)), "Custom meter rejected");
+
     auto unsupported = original;
+    unsupported.timeSignatures.front().numerator = 33;
+    require(std::holds_alternative<ValidationIssues>(planRender(unsupported, settings)), "Unsupported numerator render accepted");
     unsupported.timeSignatures.front().numerator = 7;
-    unsupported.timeSignatures.front().denominator = 8;
-    require(std::holds_alternative<ValidationIssues>(planRender(unsupported, settings)), "Unsupported meter render accepted");
+    unsupported.timeSignatures.front().denominator = 32;
+    require(std::holds_alternative<ValidationIssues>(planRender(unsupported, settings)), "Unsupported denominator render accepted");
+
+    auto coarse = original;
+    coarse.ticksPerQuarter = 961;
+    require(std::holds_alternative<ValidationIssues>(planMeterEdit(coarse, 6, 8)),
+        "Meter with fractional ticks per beat was accepted");
 
     model = original; const std::string hash(64, 'a'); model.assets.emplace(hash, AudioAsset { 44100, 2, { 441000 } });
     model.audioClips.emplace("audio", AudioClip { "a", hash, { 1920 }, {}, { 441000 } });

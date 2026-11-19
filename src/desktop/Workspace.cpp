@@ -9,6 +9,7 @@
 #include "RoutingPanel.h"
 #include "MixerPanel.h"
 #include "MarkerPanel.h"
+#include "MeterMenu.h"
 #include "TakePanel.h"
 #include "RecoveryPanel.h"
 #include "RenderPanel.h"
@@ -863,17 +864,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                 controller_.punchRange().has_value());
             menu.addSeparator();
             add(tr("템포 입력"), [](Workspace& w) { w.controlBar_.beginTempoEdit(); }, available);
-            juce::PopupMenu meter;
-            for (const auto& [beats, unit] : { std::pair { 3, 4 }, std::pair { 4, 4 }, std::pair { 6, 8 } }) {
-                const auto& current = source.project->timeSignatures.front();
-                meter.addItem(juce::String(beats) + "/" + juce::String(unit), available,
-                    current.numerator == beats && current.denominator == unit, [safe, beats, unit] {
-                        if (!safe || safe->controller_.busy() || safe->controller_.inputActive() || safe->controller_.editingLocked()) return;
-
-                        safe->controller_.editMeter(beats, unit, safe->controller_.snapshot());
-                    });
-            }
-            menu.addSubMenu(tr("박자"), meter);
+            menu.addSubMenu(tr("박자"), makeMeterMenu(*this, controller_, source, {}, available), available);
             juce::PopupMenu snap;
             auto& grid = controlBar_.grid();
             for (int i = 0; i < grid.getNumItems(); ++i) {

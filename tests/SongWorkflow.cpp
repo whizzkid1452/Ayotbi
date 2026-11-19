@@ -10,7 +10,7 @@
 namespace ayotbi::desktop::testing {
 namespace {
 
-constexpr std::array meters { std::pair { 4, 4 }, std::pair { 3, 4 }, std::pair { 6, 8 } };
+constexpr std::array meters { std::pair { 4, 4 }, std::pair { 3, 4 }, std::pair { 6, 8 }, std::pair { 5, 4 }, std::pair { 7, 8 } };
 
 void require(bool valid, const std::string& message)
 {
@@ -177,8 +177,8 @@ private:
         controller_->seek(1.25);
         require(controller_->editTempo(60.0, controller_->snapshot(), { 1920 }), "Cannot set the second tempo");
         require(std::abs(controller_->positionSeconds() - 1.5) < 0.000001, "The playhead lost its musical position after tempo editing");
-        require(controller_->editMeter(6, 8, controller_->snapshot(), { 3840 }), "Cannot set the second meter");
-        require(controller_->editTempo(120.0, controller_->snapshot(), { 5280 }), "Cannot set a tempo inside 6/8");
+        require(controller_->editMeter(7, 8, controller_->snapshot(), { 3840 }), "Cannot set the second meter");
+        require(controller_->editTempo(120.0, controller_->snapshot(), { 5280 }), "Cannot set a tempo inside 7/8");
         require(controller_->execute(project::Undo {}) && controller_->snapshot().project->tempoMap.size() == 2
             && controller_->execute(project::Redo {}) && controller_->snapshot().project->tempoMap.size() == 3,
             "Time map edit did not round-trip through Undo/Redo");
@@ -249,11 +249,12 @@ private:
                 const bool changingMeter = meterIndex_ == meters.size();
                 const auto [numerator, denominator] = changingMeter ? meters.front() : meters[meterIndex_];
                 const auto& meter = saved_.project.timeSignatures.front();
-                const auto meterName = changingMeter ? std::string("4/4 to 6/8")
+                const auto meterName = changingMeter ? std::string("4/4 to 7/8")
                     : std::to_string(numerator) + "/" + std::to_string(denominator);
                 require(meter.numerator == numerator && meter.denominator == denominator, "Save lost the " + meterName + " meter");
                 if (changingMeter)
-                    require(saved_.project.timeSignatures.size() == 2 && saved_.project.tempoMap.size() == 3,
+                    require(saved_.project.timeSignatures.size() == 2 && saved_.project.timeSignatures.back().numerator == 7
+                        && saved_.project.timeSignatures.back().denominator == 8 && saved_.project.tempoMap.size() == 3,
                         "Save lost the time map changes");
                 require(saved_.project.plugins.size() == 1 && saved_.project.plugins.begin()->second.stateHash.has_value(),
                     "Save did not include the instrument state");
@@ -283,7 +284,7 @@ private:
                 require(*controller_->snapshot().project == saved_.project && !controller_->dirty() && !controller_->canUndo(),
                     "Reopen lost the arrangement or retained stale Undo");
                 stopTimer();
-                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4, 6/8 and mid-song tempo/meter changes, reopen");
+                completion_(true, "Blank song to verified WAV passed: audio/MIDI import, crossfade, clip gain, marker Undo/Redo, VST3, mix and stems at 4/4, 3/4, 6/8, 5/4, 7/8 and mid-song tempo/meter changes, reopen");
                 break;
             }
         } catch (const std::exception& error) {

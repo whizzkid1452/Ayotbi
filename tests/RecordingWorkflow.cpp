@@ -75,6 +75,11 @@ private:
         storage::ProjectStore store(folder_.getChildFile("song").getFullPathName().toStdString());
         const auto hash = stored(store.importContent(storage::ContentKind::audio, source.getFullPathName().toStdString()));
         project::Project project; project.id = "recording-test"; project.name = "Recording";
+        if (withCountIn_) {
+            project.timeSignatures.front().numerator = 5;
+            project.timeSignatures.push_back({ "new-meter", { 4800 }, 7, 8 });
+        }
+
         project::Track reference; reference.name = "Reference";
         project::Track destination; destination.name = "Recorded";
         project.tracks.emplace("reference", reference); project.tracks.emplace("recorded", destination);
@@ -160,14 +165,38 @@ private:
                 require(result_->fault == engine::RecordingFault::none && result_->takes.size() == 1, "Audio punch did not auto-stop with one take");
                 const auto take = result_->takes.front();
                 recorder_->detach();
-                stopping_.store(true);
-                if (audio_.joinable()) audio_.join();
                 verifyPunch(take);
+                if (withCountIn_) {
+                    result_.reset();
+                    phase_ = 4;
+                    runtime_->edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(4.25));
+                    require(recorder_->start(runtime_->edit(), "recorded", folder_.getChildFile("mixed-meter"), configuration_,
+                        true, false, engine::RecordingCountIn::oneBar, 4.75).wasOk(), "Mixed-meter recording did not start");
+                    return;
+                }
+
                 stopTimer();
                 completion_(true, "Hosted recording, loopback alignment, recording recovery, audio punch sample bounds and Undo passed");
                 return;
             }
             const auto& transport = runtime_->edit().getTransport();
+            if (phase_ == 4) {
+                if (transport.isRecording()) {
+                    const auto click = runtime_->edit().getClickTrackRange();
+                    require(std::abs(click.getStart().inSeconds() - 2.5) < 0.000001
+                        && std::abs(click.getEnd().inSeconds() - 4.125) < 0.000001,
+                        "The count-in did not span the preceding 7/8 bar");
+                    checkedMixedCountIn_ = true;
+                }
+                if (!result_) return;
+
+                require(checkedMixedCountIn_ && result_->fault == engine::RecordingFault::none && result_->takes.size() == 1
+                    && result_->takes.front().startSeconds >= 4.25, "The mixed-meter count-in leaked into the recorded take");
+                stopTimer();
+                completion_(true, "Hosted recording and exact count-in at the 5/4 to 7/8 transition passed");
+                return;
+            }
+
             if (transport.isPlaying() && transport.getPosition().inSeconds() < 0.0 && outputPeak_.load() > 0.01f)
                 heardCountIn_ = true;
             const int stopAfterBlocks = withCountIn_ ? 960 : 480;
@@ -176,7 +205,7 @@ private:
             if (result_->fault != engine::RecordingFault::none || result_->takes.size() != 1)
                 throw std::runtime_error("Hosted recording failed: fault=" + std::to_string(static_cast<int>(result_->fault))
                     + " takes=" + std::to_string(result_->takes.size()) + " warning=" + result_->warning.toStdString());
-            require(heardCountIn_ == withCountIn_ && runtime_->edit().getNumCountInBeats() == (withCountIn_ ? 4 : 0),
+            require(heardCountIn_ == withCountIn_ && runtime_->edit().getNumCountInBeats() == (withCountIn_ ? 5 : 0),
                 "Audio recording did not apply the selected count-in");
             const auto take = result_->takes.front();
             require(take.startSeconds >= 0.0, "Audio recording published the count-in as a clip");
@@ -288,7 +317,7 @@ private:
     std::atomic<int> blocks_ { 0 };
     std::atomic_bool monitorInput_ { false };
     std::atomic<float> outputPeak_ { 0 };
-    bool stopRequested_ = false, heardCountIn_ = false;
+    bool stopRequested_ = false, heardCountIn_ = false, checkedMixedCountIn_ = false;
     int phase_ = 0, phaseStartBlock_ = 0;
     bool faultInjected_ = false, monitorStopped_ = false;
     juce::uint32 started_ = juce::Time::getMillisecondCounter();

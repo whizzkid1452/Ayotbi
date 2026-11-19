@@ -1,0 +1,19 @@
+--- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
++++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
+@@ -1482,6 +1482,16 @@
+                 auto prerollStart = transportState->startTime.get();
+                 double numCountInBeats = edit.getNumCountInBeats();
+                 const auto& ts = edit.tempoSequence;
++
++                // Count the previous bars on the time map, including any meter
++                // changes, while keeping the start's offset within its bar.
++                if (const auto mode = edit.getCountInMode(); mode == Edit::CountIn::oneBar || mode == Edit::CountIn::twoBar)
++                {
++                    const int bars = mode == Edit::CountIn::oneBar ? 1 : 2;
++                    const auto startBar = ts.toBarsAndBeats (transportState->startTime.get()).bars;
++                    numCountInBeats = (ts.toBeats (tempo::BarsAndBeats { startBar })
++                                     - ts.toBeats (tempo::BarsAndBeats { startBar - bars })).inBeats();
++                }
+
+                 if (numCountInBeats > 0)
+                 {

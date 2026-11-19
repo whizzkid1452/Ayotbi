@@ -1,5 +1,6 @@
 #include "Timeline.h"
 #include "AyotbiLook.h"
+#include "MeterMenu.h"
 #include "TrackColour.h"
 #include "WorkspaceColours.h"
 
@@ -1077,14 +1078,7 @@ void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::Projec
     menu.addItem(juce::String::fromUTF8(tempo == model.tempoMap.end() ? "BPM 추가…" : "BPM 변경…"),
         available, false, [safe, source, tempoPosition] { if (safe) safe->showTempoEditor(tempoPosition, source); });
 
-    juce::PopupMenu signatures;
-    for (const auto& [numerator, denominator] : { std::pair { 3, 4 }, std::pair { 4, 4 }, std::pair { 6, 8 } }) {
-        const auto label = juce::String(numerator) + "/" + juce::String(denominator);
-        const bool checked = meter != model.timeSignatures.end() && meter->numerator == numerator && meter->denominator == denominator;
-        signatures.addItem(label, available, checked, [safe, source, meterPosition, numerator, denominator] {
-            if (safe) safe->controller_.editMeter(numerator, denominator, source, meterPosition);
-        });
-    }
+    const auto signatures = makeMeterMenu(*this, controller_, source, meterPosition, available);
     menu.addSubMenu(juce::String(static_cast<juce::int64>(bar->index + 1)) + juce::String::fromUTF8("마디 박자표"), signatures, available);
     if (tempoPosition.value > 0 && tempo != model.tempoMap.end()) {
         menu.addItem(juce::String::fromUTF8("BPM 제거"), available, false, [safe, source, tempoPosition] {

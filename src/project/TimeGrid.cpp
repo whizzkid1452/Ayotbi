@@ -9,8 +9,8 @@ namespace ayotbi::project {
 
 bool supportedMeter(int numerator, int denominator)
 {
-    return (denominator == 4 && (numerator == 3 || numerator == 4))
-        || (denominator == 8 && numerator == 6);
+    return numerator > 0 && numerator <= maxMeterNumerator
+        && std::ranges::find(meterDenominators, denominator) != meterDenominators.end();
 }
 
 namespace {
@@ -19,11 +19,11 @@ std::optional<Ticks> barLength(const Project& project, const TimeSignature& mete
 {
     if (project.ticksPerQuarter <= 0 || meter.numerator <= 0 || meter.denominator <= 0) return {};
     const auto ticks = static_cast<std::int64_t>(project.ticksPerQuarter) * 4;
-    if (ticks > std::numeric_limits<std::int64_t>::max() / meter.numerator) return {};
+    if (ticks % meter.denominator != 0) return {};
 
-    const auto numerator = ticks * meter.numerator;
-    if (numerator % meter.denominator != 0) return {};
-    return Ticks { numerator / meter.denominator };
+    const auto beat = ticks / meter.denominator;
+    if (beat > std::numeric_limits<std::int64_t>::max() / meter.numerator) return {};
+    return Ticks { beat * meter.numerator };
 }
 
 template <typename Point>
@@ -59,11 +59,11 @@ std::optional<ValidationIssue> validatePlaybackTimeMap(const Project& project)
     std::optional<Ticks> previousLength;
     for (const auto& meter : project.timeSignatures) {
         if (!supportedMeter(meter.numerator, meter.denominator))
-            return ValidationIssue { "timeSignatures", "unsupported_meter", "지원하는 박자표는 3/4, 4/4, 6/8입니다." };
+            return ValidationIssue { "timeSignatures", "unsupported_meter", "박자표 분자는 1~32, 분모는 1·2·4·8·16 중 하나여야 합니다." };
 
         const auto length = barLength(project, meter);
         if (!length)
-            return ValidationIssue { "timeSignatures", "invalid_meter_grid", "프로젝트 해상도에서 마디 길이를 계산할 수 없습니다." };
+            return ValidationIssue { "timeSignatures", "invalid_meter_grid", "프로젝트 해상도에서 박자표의 한 박을 온전한 tick으로 표현할 수 없습니다." };
         if (previousLength && (meter.position.value - previousPosition.value) % previousLength->value != 0)
             return ValidationIssue { "timeSignatures", "meter_off_bar", "박자표는 마디 시작에 있어야 합니다. 이후 박자표 위치도 확인해주세요." };
 

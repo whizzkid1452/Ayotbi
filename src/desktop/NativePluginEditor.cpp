@@ -35,7 +35,10 @@ public:
     void closeButtonPressed() override
     {
         juce::MessageManager::callAsync([window = juce::Component::SafePointer<NativePluginEditor>(this)] {
-            if (window) window->state_.closeWindowExplicitly();
+            if (!window) return;
+
+            for (const auto& [index, gesture] : window->gestures_) window->finishGesture(index, gesture);
+            window->state_.closeWindowExplicitly();
         });
     }
 
@@ -60,7 +63,19 @@ private:
 
     void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int index) override
     {
-        if (juce::MessageManager::existsAndIsCurrentThread()) gestures_.erase(index);
+        if (!juce::MessageManager::existsAndIsCurrentThread() || index < 0 || index >= instance_.getParameters().size()) return;
+
+        const auto gesture = gestures_.find(index);
+        if (gesture == gestures_.end()) return;
+
+        finishGesture(index, gesture->second);
+        gestures_.erase(gesture);
+    }
+
+    void finishGesture(int index, const project::Id& gesture)
+    {
+        if (const auto* parameter = instance_.getHostedParameter(index))
+            controller_.endAutomationGesture({ project::AutomationTarget::pluginParameter, pluginId_, parameter->getParameterID().toStdString() }, gesture);
     }
 
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}

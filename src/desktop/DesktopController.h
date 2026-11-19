@@ -24,6 +24,8 @@
 
 namespace ayotbi::desktop {
 
+namespace testing { struct AutomationWorkflowAccess; }
+
 enum class KeyboardSource : unsigned { screen = 1, pad = 2, computer = 4 };
 struct SampleMetadata;
 
@@ -39,6 +41,8 @@ struct PluginLatencyStatus {
 };
 
 enum class RemoteOperation { save, push, fetch, pull };
+
+enum class AutomationRecordMode { read = 1, touch, latch, write };
 
 enum class MetronomeMode { off = 1, playbackAndRecording, recordingOnly };
 
@@ -195,9 +199,13 @@ public:
     bool editRouting(const project::RoutingEdit&, const project::ProjectSnapshot& expected);
     bool editAutomation(const project::AutomationEdit&, const project::ProjectSnapshot& expected);
     bool startAutomationRecording(const project::AutomationAddress&, double initialValue);
+    bool armAutomationRecording(const project::AutomationAddress&, AutomationRecordMode, double initialValue);
+    bool recordAutomationControl(const project::AutomationAddress&, double value, const project::Id& gesture);
+    void endAutomationGesture(const project::AutomationAddress&, const project::Id& gesture);
     bool recordAutomationValue(double);
-    bool finishAutomationRecording();
+    bool finishAutomationRecording(bool continuePlaying = false);
     void cancelAutomationRecording();
+    [[nodiscard]] bool automationArmed() const { return automationArm_.has_value(); }
     [[nodiscard]] bool automationRecording() const { return automationTake_ != nullptr; }
     [[nodiscard]] bool automationWriting() const { return automationTake_ && automationTake_->write != nullptr; }
     [[nodiscard]] engine::MeterLevel readLevels(const project::Id& track);
@@ -285,6 +293,9 @@ private:
     [[nodiscard]] std::vector<OpenPluginEditor> openPluginEditors() const;
     void restorePluginEditors(const std::vector<OpenPluginEditor>&);
     void refreshPluginEditorAvailability();
+    [[nodiscard]] bool canEditAutomationPlugin(const project::Id&) const;
+    storage::StoreResult<std::optional<project::Put<project::Plugin>>> automationRegistration(
+        const project::AutomationAddress&, const project::Project&);
     void schedulePluginParameterEdits();
     bool applyPluginParameterEdits();
     storage::StoreResult<storage::CapturedPluginState> capturePresetState(const project::Id&, const project::ProjectSnapshot& expected);
@@ -309,11 +320,19 @@ private:
     std::optional<project::PunchRange> recordingPunch_;
     std::optional<CycleCapture> recordingCycle_;
 
+    friend struct testing::AutomationWorkflowAccess;
+
+    struct AutomationArm {
+        project::Id generation;
+        project::AutomationAddress address;
+        AutomationRecordMode mode;
+    };
     struct AutomationRecordingState {
         project::ProjectSnapshot source;
         project::AutomationTake take;
         std::unique_ptr<engine::AutomationWrite> write;
         double lastValue = 0;
+        project::Id gesture;
     };
     struct Completion { DesktopController* owner; };
     static void post(std::weak_ptr<Completion>, std::function<void(DesktopController&)>);
@@ -387,6 +406,7 @@ private:
     bool recoveryWriting_ = false, checkpointPending_ = false, recoveryFailed_ = false, preparingRuntime_ = false;
     std::optional<storage::SnapshotIdentity> recoveryIdentity_;
     storage::RecoveryKind recoveryKind_ = storage::RecoveryKind::modelDraft;
+    std::optional<AutomationArm> automationArm_;
     std::unique_ptr<AutomationRecordingState> automationTake_;
     juce::String status_ = juce::String::fromUTF8("준비됨 · 오디오 파일을 가져오세요");
     std::shared_ptr<Completion> completion_;

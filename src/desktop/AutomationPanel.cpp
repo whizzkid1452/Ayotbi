@@ -20,7 +20,18 @@ public:
         : controller_(controller), curve_(controller), showLane_(std::move(showLane))
     {
         setSize(1000, 680); addAndMakeVisible(curve_);
-        for (auto* combo : { &targets_, &lanes_, &points_ }) addAndMakeVisible(combo);
+        for (auto* combo : { &targets_, &lanes_, &points_, &mode_ }) addAndMakeVisible(combo);
+        mode_.setTitle(text("오토메이션 기록 모드"));
+        mode_.addItem("Read", static_cast<int>(AutomationRecordMode::read));
+        mode_.addItem("Touch", static_cast<int>(AutomationRecordMode::touch));
+        mode_.addItem("Latch", static_cast<int>(AutomationRecordMode::latch));
+        mode_.addItem("Write", static_cast<int>(AutomationRecordMode::write));
+        mode_.setSelectedId(static_cast<int>(AutomationRecordMode::read), juce::dontSendNotification);
+        mode_.onChange = [this] {
+            if (controller_.automationArmed()) controller_.cancelAutomationRecording();
+            updateAvailability();
+            repaint();
+        };
         targets_.setTitle(text("오토메이션 대상")); lanes_.setTitle(text("편집할 오토메이션 레인")); points_.setTitle(text("선택할 오토메이션 포인트"));
         targets_.onChange = [this] { selectTarget(); }; lanes_.onChange = [this] { selectLane(); };
         points_.onChange = [this] { const int index = points_.getSelectedId() - 1; if (index >= 0 && index < static_cast<int>(pointIds_.size())) curve_.selectPoint(pointIds_[static_cast<std::size_t>(index)]); };
@@ -33,7 +44,10 @@ public:
         undo_.onClick = [this] { controller_.execute(project::Undo {}); refresh(); }; redo_.onClick = [this] { controller_.execute(project::Redo {}); refresh(); };
         play_.onClick = [this] { controller_.playPause(); updateAvailability(); };
         rewind_.onClick = [this] { controller_.seek(0); updateAvailability(); };
-        start_.onClick = [this] { if (const auto address = target()) controller_.startAutomationRecording(*address, recordValue_.getValue()); updateAvailability(); };
+        start_.onClick = [this] {
+            if (const auto address = target()) controller_.armAutomationRecording(*address, mode(), recordValue_.getValue());
+            updateAvailability();
+        };
         finish_.onClick = [this] { controller_.finishAutomationRecording(); refresh(); };
         cancel_.onClick = [this] { controller_.cancelAutomationRecording(); refresh(); };
         const juce::String titles[] { text("포인트 위치 (박)"), text("포인트 값"), text("교체 시작 (박)"), text("교체 끝 (박)") };
@@ -44,7 +58,21 @@ public:
         }
         fields_[0].setText("1", false); fields_[1].setText("0", false); fields_[2].setText("1", false); fields_[3].setText("5", false);
         addAndMakeVisible(recordValue_); recordValue_.setSliderStyle(juce::Slider::LinearHorizontal); recordValue_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 90, 28);
-        recordValue_.setTitle(text("기록할 오토메이션 값")); recordValue_.onValueChange = [this] { if (controller_.automationWriting()) controller_.recordAutomationValue(recordValue_.getValue()); };
+        recordValue_.setTitle(text("기록할 오토메이션 값"));
+        recordValue_.onDragStart = [this] { sliderGesture_ = newId(); };
+        recordValue_.onDragEnd = [this] {
+            if (const auto address = target()) controller_.endAutomationGesture(*address, sliderGesture_);
+            sliderGesture_.clear();
+        };
+        recordValue_.onValueChange = [this] {
+            const auto address = target();
+            if (!address || !controller_.automationArmed()) return;
+
+            const bool single = sliderGesture_.empty();
+            const auto gesture = single ? newId() : sliderGesture_;
+            if (controller_.recordAutomationControl(*address, recordValue_.getValue(), gesture) && single)
+                controller_.endAutomationGesture(*address, gesture);
+        };
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         addAndMakeVisible(position_); position_.setTitle(text("오토메이션 재생 위치")); position_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         curve_.onSelection = [this] {
@@ -61,11 +89,19 @@ public:
         g.setFont(juce::FontOptions(12.0f)); g.setColour(workspaceColours::secondary);
         g.drawText(text("두 번 클릭: 포인트 추가 · 드래그: 위치·값 편집 · Esc: 조절 취소 · 박은 1부터 표시"), 24, 154, 952, 22, juce::Justification::centredLeft);
         g.drawText(text("범위 시작과 끝을 포함해 교체 · 고정 값은 위의 포인트 값 사용"), 24, 498, 940, 22, juce::Justification::centredLeft);
-        g.drawText(text("재생 후 기록 시작 → 아래 값을 조절 → 기록 완료 · 완료는 실행 취소 한 번"), 24, 578, 940, 22, juce::Justification::centredLeft);
+        const char* help = "Read · 기존 레인을 재생합니다.";
+        switch (mode()) {
+        case AutomationRecordMode::read: break;
+        case AutomationRecordMode::touch: help = "Touch · 조절하는 동안 기록하고 놓으면 구간을 적용합니다."; break;
+        case AutomationRecordMode::latch: help = "Latch · 첫 조절부터 정지할 때까지 마지막 값을 유지합니다."; break;
+        case AutomationRecordMode::write: help = "Write · 시작부터 정지까지 현재 값을 기록합니다."; break;
+        }
+        g.drawText(text(help), 24, 578, 940, 22, juce::Justification::centredLeft);
     }
     void resized() override
     {
         undo_.setBounds(600, 16, 112, 30); redo_.setBounds(724, 16, 112, 30); play_.setBounds(848, 16, 128, 30);
+        mode_.setBounds(310, 16, 112, 30);
         position_.setBounds(440, 18, 144, 28);
         targets_.setBounds(24, 64, 682, 30); create_.setBounds(720, 64, 256, 30);
         lanes_.setBounds(24, 110, 360, 30); points_.setBounds(398, 110, 384, 30); eraseLane_.setBounds(796, 110, 180, 30);
@@ -81,6 +117,8 @@ public:
         status_.setBounds(20, 648, 956, 26);
     }
 private:
+    AutomationRecordMode mode() const { return static_cast<AutomationRecordMode>(mode_.getSelectedId()); }
+
     std::optional<project::AutomationAddress> target() const
     {
         const int index = targets_.getSelectedId() - 1; if (index < 0 || index >= static_cast<int>(addresses_.size())) return {}; return addresses_[static_cast<std::size_t>(index)];
@@ -103,9 +141,9 @@ private:
             addTarget({ project::AutomationTarget::trackPan, id, {} }, name + text(" · 팬 L/R"));
             for (std::size_t index = 0; index < track.pluginChain.size(); ++index) {
                 const auto& pluginId = track.pluginChain[index];
-                for (const auto& [parameter, value] : observed_.project->plugins.at(pluginId).parameters) {
-                    (void)value; addTarget({ project::AutomationTarget::pluginParameter, pluginId, parameter }, name + text(" · 플러그인 ") + juce::String(static_cast<int>(index) + 1) + " · " + juce::String(parameter));
-                }
+                for (const auto& [parameter, label] : controller_.pluginParameters(pluginId))
+                    addTarget({ project::AutomationTarget::pluginParameter, pluginId, parameter },
+                        name + text(" · 플러그인 ") + juce::String(static_cast<int>(index) + 1) + " · " + label);
             }
         }
         if (previousTarget) { const auto found = std::find(addresses_.begin(), addresses_.end(), *previousTarget); if (found != addresses_.end()) targets_.setSelectedId(static_cast<int>(found - addresses_.begin()) + 1, juce::dontSendNotification); }
@@ -125,7 +163,10 @@ private:
         double value = 0;
         if (address->target == project::AutomationTarget::trackGain) { recordValue_.setRange(-60, 6, 0.01); value = observed_.project->tracks.at(address->targetId).gainDb; }
         else if (address->target == project::AutomationTarget::trackPan) { recordValue_.setRange(-1, 1, 0.001); value = observed_.project->tracks.at(address->targetId).pan; }
-        else { recordValue_.setRange(0, 1, 0.001); value = observed_.project->plugins.at(address->targetId).parameters.at(address->parameterId); }
+        else {
+            recordValue_.setRange(0, 1, 0.001);
+            value = controller_.pluginParameterValue(address->targetId, address->parameterId).value_or(0.0f);
+        }
         recordValue_.setValue(value, juce::dontSendNotification);
         if (curve_.selectedPoint().empty()) fields_[1].setText(juce::String(value, 6), false);
     }
@@ -194,8 +235,18 @@ private:
         for (auto* component : std::vector<juce::Component*> { &targets_, &lanes_, &points_, &curve_, &fields_[0], &fields_[1], &fields_[2], &fields_[3] }) component->setEnabled(available);
         add_.setEnabled(available && hasLane); apply_.setEnabled(available && hasLane && !curve_.selectedPoint().empty()); erase_.setEnabled(apply_.isEnabled());
         replace_.setEnabled(available && hasLane); clear_.setEnabled(available && hasLane); undo_.setEnabled(available && controller_.canUndo()); redo_.setEnabled(available && controller_.canRedo());
-        recordValue_.setEnabled((available && target().has_value()) || controller_.automationWriting());
-        start_.setEnabled(available && target().has_value() && controller_.playing()); finish_.setEnabled(controller_.automationRecording()); cancel_.setEnabled(controller_.automationRecording());
+        const bool armed = controller_.automationArmed();
+        const bool hasRecording = controller_.automationRecording();
+        const bool canArm = available && mode() != AutomationRecordMode::read && target().has_value();
+        targets_.setEnabled(available && !armed);
+        lanes_.setEnabled(available && !armed);
+        mode_.setEnabled(!hasRecording && !controller_.inputActive());
+        recordValue_.setEnabled(canArm || controller_.automationWriting());
+        start_.setButtonText(mode() == AutomationRecordMode::write ? text("기록 시작") : text("기록 준비"));
+        start_.setEnabled(canArm && !armed && controller_.playing());
+        finish_.setButtonText(armed && !hasRecording ? text("준비 해제") : text("기록 완료"));
+        finish_.setEnabled(armed || hasRecording);
+        cancel_.setEnabled(armed || hasRecording);
         rewind_.setEnabled(available);
         play_.setButtonText(controller_.playing() ? text("정지") : text("재생"));
         position_.setText(juce::String(controller_.positionSeconds(), 3) + text("초"), juce::dontSendNotification);
@@ -211,7 +262,8 @@ private:
     project::ProjectSnapshot observed_;
     AutomationCurveView curve_;
     std::function<void(project::Id)> showLane_;
-    juce::ComboBox targets_, lanes_, points_;
+    juce::ComboBox targets_, lanes_, points_, mode_;
+    project::Id sliderGesture_;
     std::vector<project::AutomationAddress> addresses_;
     std::vector<juce::String> targetNames_;
     std::vector<project::Id> laneIds_, pointIds_;

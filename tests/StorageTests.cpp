@@ -115,7 +115,11 @@ void testInterruptedSaves()
     for (int i = 0; i < 5; ++i) {
         TempDirectory temp; ProjectStore store(temp.path);
         const auto before = snapshot("before");
-        const auto after = snapshot("after", 1);
+        auto after = snapshot("after", 1);
+        auto keyed = *after.project;
+        keyed.schemaVersion = musicalKeyProjectSchema;
+        keyed.musicalKey = MusicalKey { 9, Scale::naturalMinor };
+        after.project = std::make_shared<const Project>(std::move(keyed));
         const auto oldHash = success(store.save(before, std::nullopt)).documentHash;
         const auto stage = static_cast<SaveStage>(i);
         const auto interrupted = store.save(after, oldHash, [&](SaveStage current) {

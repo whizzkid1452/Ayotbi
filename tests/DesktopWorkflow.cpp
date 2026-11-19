@@ -287,6 +287,28 @@ private:
         roll.setComparisonClips({});
         for (int index = 0; index < 3; ++index) require(controller_.execute(project::Undo {}), "Comparison fixture cleanup Undo failed");
 
+        const project::MusicalKey key { 0, project::Scale::major };
+        require(controller_.execute(project::Apply { { project::SetMusicalKey { key } } }), "Setting the piano-roll key failed");
+        require(controller_.editMidi(project::AddMidiNote { "gesture-midi", "chromatic-note", { {}, { 240 }, 61, 100 } },
+            controller_.snapshot()), "Chromatic MIDI note creation failed");
+        roll.setFolded(true);
+        require(!roll.noteBounds("chromatic-note").isEmpty() && roll.pitchAtY(roll.yForPitch(63)) == 62,
+            "Fold hid an existing chromatic note or kept an unused row outside the scale");
+
+        roll.mouseDoubleClick(event(76, static_cast<float>(roll.yForPitch(62) + 8)));
+        require(roll.selectedNotes().size() == 1, "Folded note entry did not select the new note");
+        const auto foldedNote = *roll.selectedNotes().begin();
+        require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.at(foldedNote).pitch == 62,
+            "Folded note entry did not use the displayed pitch");
+        area = roll.noteBounds(foldedNote);
+        roll.mouseDown(event(area.getX() + 2, area.getCentreY()));
+        roll.mouseDrag(event(area.getX() + 2, area.getCentreY() - PianoRoll::rowHeight));
+        roll.mouseUp(event(area.getX() + 2, area.getCentreY() - PianoRoll::rowHeight));
+        require(controller_.snapshot().project->patterns.at("gesture-pattern").notes.at(foldedNote).pitch == 64,
+            "Folded note move ignored the next visible pitch");
+        for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "Fold fixture cleanup Undo failed");
+        roll.setFolded(false);
+
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
     }

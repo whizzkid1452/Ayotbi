@@ -170,7 +170,18 @@ struct TakeGroup {
     bool operator==(const TakeGroup&) const = default;
 };
 
-inline constexpr int latestProjectSchema = 4;
+enum class Scale { major, naturalMinor, harmonicMinor, dorian, mixolydian, majorPentatonic, minorPentatonic };
+
+struct MusicalKey {
+    int root = 0;
+    Scale scale = Scale::major;
+    bool operator==(const MusicalKey&) const = default;
+};
+
+[[nodiscard]] bool scaleContains(const MusicalKey&, int pitch) noexcept;
+
+inline constexpr int musicalKeyProjectSchema = 5;
+inline constexpr int latestProjectSchema = musicalKeyProjectSchema;
 
 struct Project {
     int schemaVersion = 1;
@@ -192,6 +203,7 @@ struct Project {
     std::map<Id, AutomationLane> automation;
     std::map<Id, TimelineMarker> markers;
     std::map<Id, TakeGroup> takeGroups;
+    std::optional<MusicalKey> musicalKey;
     bool operator==(const Project&) const = default;
 };
 

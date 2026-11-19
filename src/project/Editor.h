@@ -31,12 +31,13 @@ struct SetTimeMap {
     std::vector<TempoPoint> tempo;
     std::vector<TimeSignature> meters;
 };
+struct SetMusicalKey { std::optional<MusicalKey> value; };
 using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,
     Put<Track>, Erase<Track>, Put<AudioAsset>, Erase<AudioAsset>,
     Put<AudioClip>, Erase<AudioClip>, Put<Pattern>, Erase<Pattern>,
     Put<MidiClip>, Erase<MidiClip>, Put<Plugin>, Erase<Plugin>,
     Put<Route>, Erase<Route>, Put<AutomationLane>, Erase<AutomationLane>,
-    Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>>;
+    Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>, SetMusicalKey>;
 struct Apply { std::vector<Command> commands; };
 struct Undo {};
 struct Redo {};

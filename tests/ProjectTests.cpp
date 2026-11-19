@@ -219,6 +219,56 @@ void testMarkers()
     expectIssue(invalid, "unsupported_markers");
 }
 
+void testMusicalKey()
+{
+    const auto original = fixture();
+    Editor editor(original, "scale-generation");
+    const MusicalKey key { 2, Scale::naturalMinor };
+    const auto apply = [&](EditAction edit) {
+        const auto revision = editor.snapshot().revision;
+        return editor.execute({ "scale-" + std::to_string(revision), "scale-generation", revision, std::move(edit) }).accepted;
+    };
+
+    require(scaleContains(key, 62) && scaleContains(key, 65) && !scaleContains(key, 66),
+        "D natural minor should include D and F with F sharp outside the scale");
+    require(!scaleContains(key, -1) && !scaleContains(key, 128), "Out-of-range MIDI pitches belong to no scale");
+    require(apply(Apply { { SetMusicalKey { key } } }), "Setting a project key failed");
+    const auto keyed = editor.snapshot().project;
+    require(keyed->schemaVersion == musicalKeyProjectSchema && keyed->musicalKey == key
+        && std::get<Project>(readProjectJson(serialise(*keyed))) == *keyed, "Musical key did not round-trip");
+    require(std::get<Project>(readProjectJson(serialise(original))) == original, "Legacy project changed in the new reader");
+
+    const auto changes = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *keyed));
+    require(changes.size() == 1 && changes.front().property == "/musicalKey", "Musical diff did not identify the project key");
+    auto rename = original;
+    rename.name = "renamed";
+    const auto merged = mergeProjects(original, *keyed, rename);
+    require(merged.project && merged.project->musicalKey == key && merged.project->name == rename.name,
+        "Merging an independent edit lost the musical key");
+
+    auto left = *keyed;
+    left.musicalKey->root = 4;
+    auto right = *keyed;
+    right.musicalKey->scale = Scale::major;
+    const auto conflict = mergeProjects(*keyed, left, right);
+    require(!conflict.project && conflict.conflicts.size() == 1 && conflict.conflicts.front().path == "/musicalKey",
+        "Concurrent musical keys must remain distinct choices");
+
+    require(apply(Apply { { SetMusicalKey {} } }) && !editor.snapshot().project->musicalKey, "Clearing the project key failed");
+    require(apply(Undo {}) && *editor.snapshot().project == *keyed && apply(Undo {}) && *editor.snapshot().project == original,
+        "Musical key edits lost Undo states");
+
+    auto invalid = *keyed;
+    invalid.musicalKey->root = 12;
+    expectIssue(invalid, "invalid_musical_root");
+    invalid = *keyed;
+    invalid.schemaVersion = musicalKeyProjectSchema - 1;
+    expectIssue(invalid, "unsupported_musical_key");
+    invalid = *keyed;
+    invalid.musicalKey->scale = static_cast<Scale>(100);
+    expectIssue(invalid, "invalid_scale");
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -245,6 +295,7 @@ int main()
         testInvalidState();
         testInvalidJson();
         testMarkers();
+        testMusicalKey();
         testDeepRouting();
         std::cout << checks << " project checks passed\n";
         return 0;

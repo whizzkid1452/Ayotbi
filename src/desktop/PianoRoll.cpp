@@ -1,6 +1,7 @@
 #include "PianoRoll.h"
 #include "WorkspaceColours.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 
@@ -106,6 +107,67 @@ void PianoRoll::setComparisonClips(std::set<project::Id> clips)
     refresh();
 }
 
+void PianoRoll::setFolded(bool folded)
+{
+    if (folded_ == folded) return;
+
+    folded_ = folded;
+    gesture_.reset();
+    refresh();
+}
+
+int PianoRoll::pitchAtY(int y) const
+{
+    return pitchRows_[static_cast<std::size_t>(std::clamp((y - rulerHeight) / rowHeight, 0, rowCount_ - 1))];
+}
+
+int PianoRoll::yForPitch(int pitch) const
+{
+    const auto first = pitchRows_.begin();
+    const auto end = first + rowCount_;
+    const auto row = std::lower_bound(first, end, pitch, std::greater<int> {});
+    return rulerHeight + std::min(static_cast<int>(row - first), rowCount_ - 1) * rowHeight;
+}
+
+void PianoRoll::refreshPitches(const project::Project& project, const project::Pattern* active)
+{
+    std::array<bool, 128> used {};
+    if (folded_) {
+        if (active)
+            for (const auto& entry : active->notes) used[static_cast<std::size_t>(entry.second.pitch)] = true;
+
+        if (comparisonClips_.contains(clipId_)) {
+            for (const auto& id : comparisonClips_) {
+                if (id == clipId_) continue;
+
+                const auto found = project.midiClips.find(id);
+                if (found == project.midiClips.end()) continue;
+
+                const auto& clip = found->second;
+                const auto& pattern = project.patterns.at(clip.patternId);
+                const auto end = clip.sourceOffset.value + clip.length.value;
+                for (const auto& entry : pattern.notes) {
+                    const auto& note = entry.second;
+                    if (note.position.value < end && clip.sourceOffset.value < note.position.value + note.length.value)
+                        used[static_cast<std::size_t>(note.pitch)] = true;
+                }
+            }
+        }
+    }
+
+    const bool hasFoldRows = project.musicalKey || std::ranges::any_of(used, [](bool pitchUsed) { return pitchUsed; });
+    rowCount_ = 0;
+    rowForPitch_.fill(-1);
+    for (int pitch = 127; pitch >= 0; --pitch) {
+        const auto index = static_cast<std::size_t>(pitch);
+        const auto inScale = project.musicalKey && project::scaleContains(*project.musicalKey, pitch);
+        if (folded_ && hasFoldRows && !used[index] && !inScale) continue;
+
+        pitchRows_[static_cast<std::size_t>(rowCount_)] = pitch;
+        rowForPitch_[index] = rowCount_++;
+    }
+}
+
 void PianoRoll::refresh()
 {
     const auto source = controller_.snapshot();
@@ -145,7 +207,8 @@ void PianoRoll::refresh()
     // An unusually large valid pattern must not overflow JUCE's pixel bounds.
     const auto quarters = range / project.ticksPerQuarter;
     pixelsPerQuarter_ = static_cast<double>(std::min(48.0L, 4000000.0L / std::max(1.0L, quarters)));
-    setSize(keyWidth + std::max(1, static_cast<int>(std::ceil(quarters * pixelsPerQuarter_))), rulerHeight + 128 * rowHeight);
+    refreshPitches(project, current);
+    setSize(keyWidth + std::max(1, static_cast<int>(std::ceil(quarters * pixelsPerQuarter_))), rulerHeight + rowCount_ * rowHeight);
     repaint();
 }
 void PianoRoll::selectNotes(std::set<project::Id> selected)
@@ -160,8 +223,11 @@ juce::Rectangle<float> PianoRoll::bounds(const project::Note& note, int resoluti
 
 juce::Rectangle<float> PianoRoll::noteRectangle(long double ticks, project::Ticks duration, int pitch, int resolution) const
 {
+    const auto row = rowForPitch_[static_cast<std::size_t>(pitch)];
+    if (row < 0) return {};
+
     return { static_cast<float>(keyWidth + ticks / resolution * pixelsPerQuarter_),
-        static_cast<float>(rulerHeight + (127 - pitch) * rowHeight + 1),
+        static_cast<float>(rulerHeight + row * rowHeight + 1),
         static_cast<float>(std::max(2.0, static_cast<double>(duration.value) / resolution * pixelsPerQuarter_)),
         static_cast<float>(rowHeight - 2) };
 }
@@ -210,13 +276,19 @@ void PianoRoll::paint(juce::Graphics& g)
     g.fillAll(workspaceColours::background); const auto visible = g.getClipBounds();
     const auto source = controller_.snapshot(); const auto* current = pattern(source);
     const int first = std::max(0, (visible.getY() - rulerHeight) / rowHeight);
-    const int last = std::min(127, (visible.getBottom() - rulerHeight) / rowHeight);
+    const int last = std::min(rowCount_ - 1, (visible.getBottom() - rulerHeight) / rowHeight);
+    const auto& key = source.project->musicalKey;
     g.setFont(juce::FontOptions(10.0f));
     for (int row = first; row <= last; ++row) {
-        const int pitch = 127 - row, y = rulerHeight + row * rowHeight;
+        const int pitch = pitchRows_[static_cast<std::size_t>(row)], y = rulerHeight + row * rowHeight;
         const bool black = juce::MidiMessage::isMidiNoteBlack(pitch);
-        g.setColour(juce::Colour(black ? 0xff1b222c : 0xff222c36)); g.fillRect(0, y, getWidth(), rowHeight - 1);
-        g.setColour(workspaceColours::secondary);
+        const bool inScale = key && project::scaleContains(*key, pitch);
+        const bool root = key && pitch % 12 == key->root;
+        auto background = juce::Colour(black ? 0xff1b222c : 0xff222c36);
+        if (inScale) background = background.interpolatedWith(workspaceColours::highlightColour, root ? 0.21f : 0.09f);
+        g.setColour(background);
+        g.fillRect(0, y, getWidth(), rowHeight - 1);
+        g.setColour(root ? workspaceColours::highlightColour : workspaceColours::secondary);
         if (pitch % 12 == 0 || rowHeight >= 16) g.drawText(juce::MidiMessage::getMidiNoteName(pitch, true, true, 4), 4, y, keyWidth - 8, rowHeight, juce::Justification::centredLeft);
     }
     const double tickWidth = pixelsPerQuarter_ / source.project->ticksPerQuarter;
@@ -295,7 +367,7 @@ void PianoRoll::mouseDoubleClick(const juce::MouseEvent& event)
     if (step > 0) tick -= tick % step;
     const auto defaultLength = step > 0 ? step : std::max(1, source.project->ticksPerQuarter / 4);
     project::Note note { { tick }, { std::min(defaultLength, current->length.value - tick) },
-        juce::jlimit(0, 127, 127 - (event.y - rulerHeight) / rowHeight), 100 };
+        pitchAtY(event.y), 100 };
     const auto id = juce::Uuid().toString().toStdString();
     gesture_.reset();
     if (controller_.editMidi(project::AddMidiNote { clipId_, id, note }, source)) { selectNotes({ id }); refresh(); }
@@ -305,16 +377,21 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& event)
     if (!gesture_) return;
     auto& gesture = *gesture_; const auto* current = pattern(gesture.source); if (!current) return;
     std::int64_t left = -current->length.value, right = current->length.value;
-    int lowPitch = -127, highPitch = 127;
-    for (const auto& [id, note] : gesture.original) {
-        (void)id; left = std::max(left, -note.position.value); right = std::min(right, current->length.value - note.position.value - note.length.value);
-        lowPitch = std::max(lowPitch, -note.pitch); highPitch = std::min(highPitch, 127 - note.pitch);
+    int firstRowDelta = 1 - rowCount_, lastRowDelta = rowCount_ - 1;
+    for (const auto& entry : gesture.original) {
+        const auto& note = entry.second;
+        left = std::max(left, -note.position.value);
+        right = std::min(right, current->length.value - note.position.value - note.length.value);
+        const auto row = rowForPitch_[static_cast<std::size_t>(note.pitch)];
+        firstRowDelta = std::max(firstRowDelta, -row);
+        lastRowDelta = std::min(lastRowDelta, rowCount_ - 1 - row);
     }
-    // Movement limits are shared by the selection, preserving relative spacing.
+
+    // Movement limits preserve timing distances and visible row spacing.
     const long double raw = (event.position.x - gesture.origin.x) / pixelsPerQuarter_ * gesture.source.project->ticksPerQuarter;
     const auto dragTicks = roundedWithin(raw, left, right);
     const auto delta = std::clamp(project::snapTicks({ dragTicks }, gesture.snapStep).value, left, right);
-    const auto pitchDelta = juce::jlimit(lowPitch, highPitch, static_cast<int>(std::round((gesture.origin.y - event.position.y) / rowHeight)));
+    const auto rowDelta = static_cast<int>(roundedWithin((event.position.y - gesture.origin.y) / rowHeight, firstRowDelta, lastRowDelta));
     gesture.preview = gesture.original;
     for (auto& [id, note] : gesture.preview) {
         (void)id;
@@ -323,7 +400,11 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& event)
             const auto available = current->length.value - note.position.value;
             const auto requested = roundedWithin(length, 1, available);
             note.length.value = std::clamp(project::snapTicks({ requested }, gesture.snapStep).value, std::int64_t { 1 }, available);
-        } else { note.position.value += delta; note.pitch += pitchDelta; }
+        } else {
+            note.position.value += delta;
+            const auto row = rowForPitch_[static_cast<std::size_t>(note.pitch)] + rowDelta;
+            note.pitch = pitchRows_[static_cast<std::size_t>(row)];
+        }
     }
     repaint();
 }

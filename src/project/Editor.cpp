@@ -56,6 +56,8 @@ Json commandJson(const Command& command)
             j["value"] = c.ids;
         } else if constexpr (std::is_same_v<T, SetTimeMap>) {
             j["value"] = { { "tempo", c.tempo }, { "meters", c.meters } };
+        } else if constexpr (std::is_same_v<T, SetMusicalKey>) {
+            j["value"] = c.value ? Json { { "root", c.value->root }, { "scale", static_cast<int>(c.value->scale) } } : Json(nullptr);
         } else {
             j["id"] = c.id;
             if constexpr (requires { c.value; }) {
@@ -115,6 +117,15 @@ std::optional<ValidationIssue> applyCommand(Project& p, const SetTimeMap& c)
     p.tempoMap = c.tempo; p.timeSignatures = c.meters;
     return std::nullopt;
 }
+
+std::optional<ValidationIssue> applyCommand(Project& p, const SetMusicalKey& command)
+{
+    p.musicalKey = command.value;
+    if (p.musicalKey) p.schemaVersion = std::max(p.schemaVersion, musicalKeyProjectSchema);
+
+    return std::nullopt;
+}
+
 template <typename T>
 std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
 {
@@ -167,6 +178,7 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
     if (before.trackOrder != after.trackOrder) changes.push_back("trackOrder");
     if (before.tempoMap != after.tempoMap) changes.push_back("tempoMap");
     if (before.timeSignatures != after.timeSignatures) changes.push_back("timeSignatures");
+    if (before.musicalKey != after.musicalKey) changes.push_back("musicalKey");
     changedObjects(changes, "tracks", before.tracks, after.tracks);
     changedObjects(changes, "assets", before.assets, after.assets);
     changedObjects(changes, "audioClips", before.audioClips, after.audioClips);

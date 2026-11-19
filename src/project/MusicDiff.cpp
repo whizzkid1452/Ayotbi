@@ -1,4 +1,5 @@
 #include "MusicDiff.h"
+#include "TrackFolderEdit.h"
 
 #include <nlohmann/json.hpp>
 #include <set>
@@ -79,6 +80,7 @@ public:
         const auto& id = object.id;
         switch (object.kind) {
         case Kind::track: result.trackIds = { id }; break;
+        case Kind::trackFolder: result.trackIds = tracksInFolder(project_, id); break;
         case Kind::audioAsset: result.assetHash = id; result.trackIds = tracks(assetTracks_, id); break;
         case Kind::audioClip: {
             const auto& clip = project_.audioClips.at(id);
@@ -176,7 +178,8 @@ constexpr Collection collections[] {
     { "tracks", Kind::track }, { "assets", Kind::audioAsset }, { "audioClips", Kind::audioClip },
     { "patterns", Kind::pattern, "notes", Kind::note }, { "midiClips", Kind::midiClip }, { "plugins", Kind::plugin },
     { "routes", Kind::route }, { "automation", Kind::automationLane, "points", Kind::automationPoint },
-    { "tempoMap", Kind::tempoPoint }, { "timeSignatures", Kind::timeSignature }, { "markers", Kind::timelineMarker }, { "takeGroups", Kind::takeGroup }
+    { "tempoMap", Kind::tempoPoint }, { "timeSignatures", Kind::timeSignature }, { "markers", Kind::timelineMarker }, { "takeGroups", Kind::takeGroup },
+    { "trackFolders", Kind::trackFolder }
 };
 
 class Compare {
@@ -278,7 +281,7 @@ MusicDiffResult diffMusicProjects(const Project& before, const Project& after)
 std::string_view musicName(MusicObjectKind value)
 {
     static constexpr std::string_view names[] { "project", "track", "audioAsset", "audioClip", "pattern", "note", "midiClip",
-        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl", "timelineMarker", "takeGroup" };
+        "plugin", "route", "automationLane", "automationPoint", "tempoPoint", "timeSignature", "midiControl", "timelineMarker", "takeGroup", "trackFolder" };
     return name(value, names);
 }
 

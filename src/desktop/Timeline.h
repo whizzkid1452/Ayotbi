@@ -7,6 +7,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <variant>
+#include "project/TrackFolderEdit.h"
 
 namespace ayotbi::desktop {
 
@@ -91,10 +92,17 @@ private:
     class TrackHeader;
     void refreshTrackHeaders(const project::ProjectSnapshot&);
     void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
+    void showFolderMenu(const project::Id&, juce::Rectangle<int> anchor);
+    void showFolderNameEditor(std::optional<project::Id> folder, std::optional<project::Id> track);
+    void toggleFolder(const project::Id&);
     void showRenameTrack(const project::Id&, const project::ProjectSnapshot&);
     std::map<project::Id, std::unique_ptr<TrackHeader>> trackHeaders_;
+    class FolderHeader;
+    std::map<project::Id, std::unique_ptr<FolderHeader>> folderHeaders_;
+    std::vector<project::TrackRow> rows_;
+    [[nodiscard]] std::optional<std::size_t> rowFor(const project::Id&) const;
     juce::AudioThumbnail& thumbnail(const std::string& hash);
-    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::Id& trackId,
+    [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Id& trackId,
         double startSeconds, double lengthSeconds) const;
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::AudioClip&) const;
     [[nodiscard]] juce::Rectangle<int> clipBounds(const project::Project&, const project::MidiClip&) const;
@@ -115,6 +123,7 @@ private:
         project::GridDivision gridDivision;
         std::set<project::Id> moving;
         std::map<project::Id, TimelineClip> moved;
+        bool keepTrack = false;
     };
     struct LoopGesture {
         project::ProjectSnapshot source;
@@ -132,7 +141,7 @@ private:
     ChangeMarks changeMarks_;
     std::vector<int> rowHeights_;
     int lastMinimumWidth_ = 0, lastMinimumHeight_ = 0;
-    [[nodiscard]] std::optional<std::size_t> trackRowAt(int y, std::size_t trackCount) const;
+    [[nodiscard]] std::optional<std::size_t> trackRowAt(int y) const;
     DesktopController& controller_;
     AutomationCurveView automationCurve_ { controller_ };
     project::Id automationLane_;

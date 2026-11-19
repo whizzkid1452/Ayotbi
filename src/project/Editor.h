@@ -37,7 +37,8 @@ using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,
     Put<AudioClip>, Erase<AudioClip>, Put<Pattern>, Erase<Pattern>,
     Put<MidiClip>, Erase<MidiClip>, Put<Plugin>, Erase<Plugin>,
     Put<Route>, Erase<Route>, Put<AutomationLane>, Erase<AutomationLane>,
-    Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>, SetMusicalKey>;
+    Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>, SetMusicalKey,
+    Put<TrackFolder>, Erase<TrackFolder>>;
 struct Apply { std::vector<Command> commands; };
 struct Undo {};
 struct Redo {};

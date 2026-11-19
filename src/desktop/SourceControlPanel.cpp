@@ -44,7 +44,7 @@ Icon kindIcon(project::MusicObjectKind kind)
 {
     using Kind = project::MusicObjectKind;
     switch (kind) {
-        case Kind::track: case Kind::route: return Icon::mixer;
+        case Kind::track: case Kind::trackFolder: case Kind::route: return Icon::mixer;
         case Kind::audioClip: case Kind::midiClip: case Kind::pattern: case Kind::audioAsset: case Kind::takeGroup: return Icon::clip;
         case Kind::plugin: return Icon::device;
         case Kind::automationLane: return Icon::automation;

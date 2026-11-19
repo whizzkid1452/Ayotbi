@@ -148,6 +148,29 @@ ValidationIssues validateProject(const Project& project)
     }
     check(orderedTracks.size() == project.tracks.size(), "trackOrder", "incomplete_track_order", "Track order must contain every track exactly once");
 
+    check(project.schemaVersion >= trackFolderProjectSchema || project.trackFolders.empty(), "trackFolders",
+          "unsupported_track_folders", "Track folders require project schema 8 or newer");
+    for (const auto& [id, folder] : project.trackFolders) {
+        const auto path = "trackFolders/" + id;
+        registerId(id, path);
+        check(!folder.name.empty() && folder.name.size() <= 240, path + "/name", "invalid_folder_name",
+              "Folder name must contain 1-240 UTF-8 bytes");
+        std::set<Id> chain { id };
+        auto parent = folder.parentId;
+        while (parent) {
+            const auto entry = project.trackFolders.find(*parent);
+            if (entry == project.trackFolders.end()) {
+                check(false, path + "/parentId", "missing_folder", "Parent folder does not exist");
+                break;
+            }
+            if (!chain.insert(*parent).second || chain.size() > maxTrackFolderDepth) {
+                check(false, path + "/parentId", "invalid_folder_nesting", "Folders must be acyclic and at most six levels deep");
+                break;
+            }
+            parent = entry->second.parentId;
+        }
+    }
+
     std::map<Id, int> pluginOwners;
     for (const auto& [id, track] : project.tracks) {
         const auto path = "tracks/" + id;
@@ -159,6 +182,8 @@ ValidationIssues validateProject(const Project& project)
               path + "/pan", "invalid_pan", "Pan must be in [-1, 1]");
         check(!track.colour || (*track.colour >= 0 && *track.colour < trackColourCount),
               path + "/colour", "invalid_track_colour", "Track colour must be a palette index in [0, 15]");
+        check(!track.folderId || project.trackFolders.contains(*track.folderId), path + "/folderId",
+              "missing_folder", "Track folder does not exist");
         for (const auto& pluginId : track.pluginChain) {
             check(project.plugins.contains(pluginId), path + "/pluginChain", "missing_plugin", "Referenced plugin does not exist");
             ++pluginOwners[pluginId];

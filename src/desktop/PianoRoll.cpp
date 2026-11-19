@@ -558,8 +558,14 @@ bool PianoRoll::keyPressed(const juce::KeyPress& key)
     if (key == juce::KeyPress::escapeKey && gesture_) { gesture_.reset(); repaint(); return true; }
     if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
     if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'A') { selectAll(); return true; }
-    if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z') {
-        gesture_.reset(); controller_.execute(key.getModifiers().isShiftDown() ? project::EditAction(project::Redo {}) : project::EditAction(project::Undo {})); refresh(); return true;
+    const auto history = controller_.onHistoryShortcut ? controller_.onHistoryShortcut(key)
+        : key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z'
+            ? std::optional(key.getModifiers().isShiftDown()) : std::nullopt;
+    if (history) {
+        gesture_.reset();
+        controller_.execute(*history ? project::EditAction(project::Redo {}) : project::EditAction(project::Undo {}));
+        refresh();
+        return true;
     }
     return false;
 }

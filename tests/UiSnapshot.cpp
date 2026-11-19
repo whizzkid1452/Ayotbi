@@ -348,6 +348,13 @@ private:
                         };
                         selectFlac(selectFlac, w);
                     } },
+                    { "user-shortcuts", [](Workspace& w) {
+                        const auto menu = w.getMenuForIndex(5, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("단축키 설정") && entry.action) entry.action();
+                        }
+                    } },
                     { "unused-media-archive", [](Workspace& w) {
                         auto& controller = w.controller();
                         const auto& model = *controller.snapshot().project;

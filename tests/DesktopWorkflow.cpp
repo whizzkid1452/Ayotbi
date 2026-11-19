@@ -7,6 +7,7 @@
 #include "desktop/SampleMetadata.h"
 #include "desktop/SamplePreview.h"
 #include "desktop/TakeLanes.h"
+#include "desktop/ShortcutSettings.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -60,6 +61,7 @@ private:
                     verifyRoutingControls();
                     verifyAutomationControls();
                     verifySampleLibrary();
+                    verifyShortcuts();
                     {
                         const auto status = controller_.pluginLatencyStatus();
                         require(std::holds_alternative<PluginLatencyStatus>(status) && std::get<PluginLatencyStatus>(status).plugins.empty()
@@ -708,6 +710,41 @@ private:
             && controller_.playbackLoop() == expected, "Undo changed workspace transport settings");
         controller_.togglePlaybackLoop();
         require(controller_.playbackLoop() == PlaybackLoop { { 1920 }, { 5760 }, false }, "Loop toggle discarded its range");
+    }
+
+    void verifyShortcuts()
+    {
+        using Action = ShortcutAction;
+        using Key = juce::KeyPress;
+        using Mod = juce::ModifierKeys;
+        const Key original('S', Mod::commandModifier, 0);
+        const Key replacement(Key::F11Key, Mod::ctrlModifier, 0);
+        ShortcutSettings settings;
+        require(settings.actionFor(original) == Action::save, "Default Save shortcut differs");
+        require(settings.assign(Action::save, Key('Z', Mod::commandModifier, 0)).isNotEmpty(), "Duplicate shortcut was accepted");
+        require(settings.assign(Action::save, Key('C', Mod::commandModifier, 0)).isNotEmpty(), "Timeline copy shortcut was overridden");
+        require(settings.assign(Action::save, Key('A')).isNotEmpty(), "Unmodified computer piano key was overridden");
+
+        require(settings.assign(Action::save, replacement).isEmpty() && !settings.actionFor(original)
+            && settings.actionFor(replacement) == Action::save, "Remapping did not replace the shortcut");
+        require(settings.assign(Action::playPause, {}).isEmpty() && !settings.actionFor(Key(Key::spaceKey)), "Cleared shortcut still fired");
+
+        juce::PropertiesFile::Options options;
+        const auto file = folder_.getChildFile("shortcuts.settings");
+        {
+            juce::PropertiesFile properties(file, options);
+            settings.save(properties);
+            require(properties.saveIfNeeded(), "Shortcut preferences failed to save");
+        }
+        juce::PropertiesFile reopened(file, options);
+        ShortcutSettings restored;
+        restored.load(reopened);
+        require(restored.actionFor(replacement) == Action::save && !restored.actionFor(Key(Key::spaceKey)), "Shortcut choices did not survive reopen");
+
+        restored.reset();
+        restored.save(reopened);
+        require(restored.actionFor(original) == Action::save && restored.actionFor(Key(Key::spaceKey)) == Action::playPause
+            && !reopened.containsKey("shortcut.save"), "Default shortcut reset did not clear overrides");
     }
 
     void verifyGestures()

@@ -383,6 +383,22 @@ private:
             require(editor.execute({ "undo", "exchange", 1, project::Undo {} }).accepted && *editor.snapshot().project == destination,
                 "SMF import did not undo in one step");
         }
+        source.schemaVersion = project::clipLoopProjectSchema;
+        source.midiClips.at("smf-track-0-clip").loop = project::ClipLoop<project::Ticks> { {}, { 1440 } };
+        const auto looped = folder_.getChildFile("looped.mid");
+        require(std::get<std::size_t>(writeMidiFile(looped, source, 1)) == 12, "SMF export lost repeated notes or controls");
+        juce::MidiFile loopFile;
+        const auto loopStream = looped.createInputStream();
+        require(loopStream && loopFile.readFrom(*loopStream) && loopFile.getNumTracks() == 3, "Looped SMF could not be reopened");
+
+        std::vector<std::int64_t> onsets;
+        const auto* track = loopFile.getTrack(1);
+        for (int index = 0; index < track->getNumEvents(); ++index) {
+            const auto& message = track->getEventPointer(index)->message;
+            if (message.isNoteOn()) onsets.push_back(std::llround(message.getTimeStamp()));
+        }
+        require(onsets == std::vector<std::int64_t> { 1920, 2640 }, "SMF loop used the wrong source window or spacing");
+
         const auto malformed = folder_.getChildFile("malformed.mid");
         require(malformed.replaceWithText("Invalid MIDI file"), "Cannot create invalid SMF fixture");
         require(std::holds_alternative<storage::StoreError>(readMidiFile(malformed, source, {})), "Invalid SMF header accepted");

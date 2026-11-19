@@ -195,7 +195,9 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
         }
 
         const auto begin = clip->second.position.value;
-        const auto length = clip->second.length.value;
+        const auto& targetClip = clip->second;
+        const auto phase = targetClip.loop ? targetClip.loop->phase.value : 0;
+        const auto length = std::min(targetClip.length.value - phase, targetClip.playbackLength().value);
         if (!playhead || playhead->value < begin || playhead->value - begin >= length
             || length > std::numeric_limits<std::int64_t>::max() - begin) {
             changed(juce::String::fromUTF8("덧녹음할 클립 안에 재생 위치를 놓아주세요."));

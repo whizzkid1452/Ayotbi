@@ -5,7 +5,11 @@
 namespace ayotbi::project {
 struct CreateMidiClip { Id clipId, patternId, trackId; Ticks position, length; };
 struct MoveMidiClip { Id clipId, trackId; Ticks position; };
-struct TrimMidiClip { Id clipId; Ticks position, sourceOffset, length; };
+struct TrimMidiClip {
+    Id clipId;
+    Ticks position, sourceOffset, length;
+    std::optional<ClipLoop<Ticks>> loop {};
+};
 struct SplitMidiClip { Id clipId, rightClipId, leftPatternId, rightPatternId; Ticks position; };
 struct DeleteMidiClip { Id clipId; };
 struct AddMidiNote { Id clipId, noteId; Note note; };

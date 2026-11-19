@@ -1,5 +1,6 @@
 #include "PianoRoll.h"
 #include "WorkspaceColours.h"
+#include "project/ClipLoop.h"
 
 #include <algorithm>
 #include <charconv>
@@ -188,7 +189,9 @@ void PianoRoll::refresh()
     viewStart_ = 0;
     activePatternOffset_ = 0;
     if (current && comparisonClips_.size() > 1 && comparisonClips_.contains(clipId_)) {
-        const auto origin = static_cast<long double>(active->second.position.value) - active->second.sourceOffset.value;
+        const auto& clip = active->second;
+        const auto phase = clip.loop ? clip.loop->phase.value : 0;
+        const auto origin = static_cast<long double>(clip.position.value) - clip.sourceOffset.value - phase;
         auto viewStart = origin;
         auto viewEnd = origin + range;
         for (const auto& id : comparisonClips_) {
@@ -197,7 +200,7 @@ void PianoRoll::refresh()
             if (const auto found = project.midiClips.find(id); found != project.midiClips.end()) {
                 const auto begin = static_cast<long double>(found->second.position.value);
                 viewStart = std::min(viewStart, begin);
-                viewEnd = std::max(viewEnd, begin + found->second.length.value);
+                viewEnd = std::max(viewEnd, begin + found->second.playbackLength().value);
             }
         }
         viewStart_ = viewStart;
@@ -248,21 +251,24 @@ void PianoRoll::paintComparison(juce::Graphics& g, const project::Project& proje
 
         const auto& item = clip->second;
         const auto origin = static_cast<long double>(item.position.value) - viewStart_;
-        for (const auto& entry : pattern->second.notes) {
-            const auto& note = entry.second;
-            const auto begin = std::max(note.position.value, item.sourceOffset.value);
-            const auto end = std::min(note.position.value + note.length.value, item.sourceOffset.value + item.length.value);
-            if (begin >= end) continue;
+        project::visitClipWindows(item.length, item.loop, [&](const project::ClipWindow<project::Ticks>& window) {
+            const auto source = item.sourceOffset.value + window.source.value;
+            for (const auto& entry : pattern->second.notes) {
+                const auto& note = entry.second;
+                const auto begin = std::max(note.position.value, source);
+                const auto end = std::min(note.position.value + note.length.value, source + window.length.value);
+                if (begin >= end) continue;
 
-            const auto area = noteRectangle(origin + (begin - item.sourceOffset.value), { end - begin },
-                note.pitch, project.ticksPerQuarter);
-            if (!area.toNearestInt().intersects(visible)) continue;
+                const auto area = noteRectangle(origin + window.playback.value + (begin - source), { end - begin },
+                    note.pitch, project.ticksPerQuarter);
+                if (!area.toNearestInt().intersects(visible)) continue;
 
-            g.setColour(workspaceColours::noteFill.withAlpha(0.18f));
-            g.fillRoundedRectangle(area, 2);
-            g.setColour(workspaceColours::secondary.withAlpha(0.8f));
-            g.drawRoundedRectangle(area, 2, 1);
-        }
+                g.setColour(workspaceColours::noteFill.withAlpha(0.18f));
+                g.fillRoundedRectangle(area, 2);
+                g.setColour(workspaceColours::secondary.withAlpha(0.8f));
+                g.drawRoundedRectangle(area, 2, 1);
+            }
+        });
     }
 }
 
@@ -351,12 +357,14 @@ void PianoRoll::insertStepNote(int pitch)
     if (!at || *at < clip.position) return;
 
     const auto offset = at->value - clip.position.value;
-    if (offset >= clip.length.value) return;
+    if (offset >= clip.playbackLength().value) return;
 
+    const auto phase = clip.loop ? project::sliceClipLoop(clip.length, *clip.loop, { offset }, { 1 }).phase.value : offset;
+    const auto available = std::min(clip.length.value - phase, clip.playbackLength().value - offset);
     const auto step = snapStep(project).value;
-    const auto length = std::min(clip.length.value - offset, step > 0 ? step : std::max(1, project.ticksPerQuarter / 4));
+    const auto length = std::min(available, step > 0 ? step : std::max(1, project.ticksPerQuarter / 4));
     const auto id = juce::Uuid().toString().toStdString();
-    const project::Note note { { clip.sourceOffset.value + offset }, { length }, pitch, 100 };
+    const project::Note note { { clip.sourceOffset.value + phase }, { length }, pitch, 100 };
     if (!controller_.editMidi(project::AddMidiNote { clipId_, id, note }, source)) return;
 
     const auto advance = std::min(length, std::numeric_limits<std::int64_t>::max() - at->value);

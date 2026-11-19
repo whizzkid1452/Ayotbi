@@ -1,4 +1,5 @@
 #include "project/MidiEdit.h"
+#include "project/ClipSelection.h"
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
 #include "project/TakeEdit.h"
@@ -29,6 +30,39 @@ void reject(const Project& project, MidiEdit operation)
 {
     require(std::holds_alternative<ValidationIssues>(planMidiEdit(project, operation)), "Invalid MIDI edit accepted");
 }
+void testMidiLoopAndAlias()
+{
+    const auto original = fixture();
+    Editor editor(original, "midi-loop");
+    const auto loop = std::get<Apply>(planClipRepetition(original, "clip", 3));
+    require(editor.execute({ "repeat", "midi-loop", 0, loop }).accepted, "Adding MIDI loops failed");
+    const auto repeated = editor.snapshot();
+    const auto expanded = arrangementClips(*repeated.project).midi;
+    require(expanded.size() == 4 && expanded.at("clip/loop/7680").position.value == 7680
+        && expanded.at("clip/loop/7680").sourceOffset.value == 0 && expanded.at("clip/loop/7680").length.value == 3840,
+        "Arrangement did not repeat the MIDI source window");
+
+    const auto selected = std::get<ClipClipboard>(copyClips(repeated, { "clip" }));
+    const auto alias = std::get<PastedClips>(planPasteClips(*repeated.project, selected, selected.end,
+        [] { return "alias"; }, MidiPasteMode::linkPattern));
+    require(editor.execute({ "alias", "midi-loop", 1, alias.edit }).accepted, "MIDI linked duplication failed");
+    const auto linked = editor.snapshot();
+    require(linked.project->patterns.size() == original.patterns.size() && linked.project->midiClips.at("alias").patternId == "pattern"
+        && linked.project->midiClips.at("alias").position.value == 11520,
+        "A linked copy duplicated the pattern or ignored its playback extent");
+    const auto edit = plan(*linked.project, AddMidiNote { "alias", "played-on-both", { { 120 }, { 120 }, 67, 95 } });
+    require(editor.execute({ "note", "midi-loop", 2, edit }).accepted && editor.snapshot().project->patterns.at("pattern").notes.contains("played-on-both"),
+        "Editing an alias did not update its shared pattern");
+    require(editor.execute({ "undo-note", "midi-loop", 3, Undo {} }).accepted && *editor.snapshot().project == *linked.project,
+        "Alias note failed to Undo");
+
+    const auto split = plan(*linked.project, SplitMidiClip { "clip", "part-two", {}, {}, { 4800 } });
+    require(editor.execute({ "split", "midi-loop", 4, split }).accepted, "MIDI loop could not be split");
+    const auto& tail = editor.snapshot().project->midiClips.at("part-two");
+    require(tail.loop->phase.value == 960 && tail.loop->length.value == 6720 && tail.patternId == "pattern",
+        "MIDI split changed the loop phase or the shared pattern");
+}
+
 void testMidiCapture()
 {
     const auto original = fixture();
@@ -252,6 +286,6 @@ void run()
 }
 int main()
 {
-    try { run(); testMidiCapture(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
+    try { run(); testMidiCapture(); testMidiLoopAndAlias(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

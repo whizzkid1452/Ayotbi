@@ -1,4 +1,5 @@
 #include "MidiEdit.h"
+#include "ClipLoop.h"
 #include "TimeGrid.h"
 #include "TakeEdit.h"
 
@@ -60,8 +61,23 @@ Pattern slicePattern(const Pattern& source, Ticks start, Ticks length, const Id&
 
 MidiEditResult splitClip(const Project& project, const MidiClip& source, const Pattern& pattern, const SplitMidiClip& split)
 {
-    if (split.position <= source.position || split.position.value - source.position.value >= source.length.value)
+    const auto length = source.playbackLength().value;
+    if (split.position <= source.position || split.position.value - source.position.value >= length)
         return failure(split.clipId, "invalid_split", "Split must be strictly inside the MIDI clip");
+
+    if (source.loop) {
+        if (!freshId(project, split.rightClipId))
+            return failure(split.clipId, "duplicate_id", "Split requires a fresh MIDI clip ID");
+
+        const Ticks leftLength { split.position.value - source.position.value };
+        auto left = source;
+        auto right = source;
+        left.loop->length = leftLength;
+        right.position = split.position;
+        right.loop = sliceClipLoop(source.length, *source.loop, leftLength, Ticks { length - leftLength.value });
+        return Apply { { Put<MidiClip> { split.clipId, std::move(left), PutMode::replace },
+            Put<MidiClip> { split.rightClipId, std::move(right) } } };
+    }
 
     const std::set<Id> newIds { split.rightClipId, split.leftPatternId, split.rightPatternId };
     if (newIds.size() != 3 || std::any_of(newIds.begin(), newIds.end(), [&](const auto& id) { return !freshId(project, id); }))
@@ -131,14 +147,18 @@ MidiEditResult planMidiCapture(const Project& project, Apply recording, const Mi
     if (options.inputGrid.value < 0)
         return failure({}, "invalid_input_grid", "MIDI input quantization grid must be nonnegative");
 
-    const MidiClip* target = nullptr;
+    std::optional<MidiClip> target;
     Pattern overdub;
     if (options.overdubClip) {
         const auto found = project.midiClips.find(*options.overdubClip);
         if (found == project.midiClips.end() || found->second.length.value > std::numeric_limits<std::int64_t>::max() - found->second.position.value)
             return failure(*options.overdubClip, "invalid_overdub_target", "Choose an existing MIDI clip with a valid edit range");
 
-        target = &found->second;
+        target = found->second;
+        if (target->loop) {
+            target->sourceOffset.value += target->loop->phase.value;
+            target->length.value = std::min(target->length.value - target->loop->phase.value, target->loop->length.value);
+        }
         overdub = project.patterns.at(target->patternId);
     }
 
@@ -223,7 +243,7 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
             auto clip = found->second;
             const auto track = project.tracks.find(operation.trackId);
             if (track == project.tracks.end() || track->second.kind != TrackKind::midi || operation.position.value < 0
-                || clip.length.value > std::numeric_limits<std::int64_t>::max() - operation.position.value)
+                || clip.playbackLength().value > std::numeric_limits<std::int64_t>::max() - operation.position.value)
                 return failure(operation.clipId, "invalid_destination", "MIDI clips require a MIDI track and a valid position");
 
             clip.trackId = operation.trackId;
@@ -238,13 +258,17 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
                 if (operation.position.value < 0 || operation.sourceOffset.value < 0 || operation.length.value <= 0
                     || operation.sourceOffset > found->second.length
                     || operation.length.value > found->second.length.value - operation.sourceOffset.value
-                    || operation.length.value > std::numeric_limits<std::int64_t>::max() - operation.position.value)
+                    || (operation.loop ? operation.loop->length.value : operation.length.value)
+                        > std::numeric_limits<std::int64_t>::max() - operation.position.value)
                     return failure(operation.clipId, "invalid_trim", "Trim must fit within the source MIDI pattern");
+                if (operation.loop && !validClipLoop(operation.length, *operation.loop))
+                    return failure(operation.clipId, "invalid_clip_loop", "MIDI 반복 범위가 유효하지 않습니다.");
 
                 auto updated = clip->second;
                 updated.position = operation.position;
                 updated.sourceOffset = operation.sourceOffset;
                 updated.length = operation.length;
+                updated.loop = operation.loop;
                 return Apply { { Put<MidiClip> { operation.clipId, std::move(updated), PutMode::replace } } };
             } else if constexpr (std::is_same_v<Operation, SplitMidiClip>) {
                 return splitClip(project, clip->second, found->second, operation);

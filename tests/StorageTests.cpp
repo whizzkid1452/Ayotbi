@@ -153,20 +153,21 @@ void testSampleTimingRecovery()
     write(audio, wav());
 
     auto timed = *before.project;
-    timed.schemaVersion = audioSampleProjectSchema;
+    timed.schemaVersion = clipLoopProjectSchema;
     const auto hash = success(store.importContent(ContentKind::audio, audio));
     timed.assets.emplace(hash, AudioAsset { 48000, 1, { 2 } });
     timed.trackOrder = { "audio" };
     timed.tracks.emplace("audio", Track { "Sample" });
     timed.routes.emplace("sample-route", Route { "audio" });
-    timed.audioClips.emplace("sample-clip", AudioClip { "audio", hash, {}, {}, { 2 }, {}, {}, 0.0, 90.0, 7 });
+    timed.audioClips.emplace("sample-clip", AudioClip { "audio", hash, {}, {}, { 2 }, {}, {}, 0.0, 90.0, 7,
+        ClipLoop<Samples> { { 1 }, { 5 } } });
     const ProjectSnapshot adjusted { std::make_shared<const Project>(timed), before.generation, before.revision + 1 };
     expectError(store.save(adjusted, original.documentHash, [](SaveStage stage) {
         if (stage == SaveStage::documentPublished) throw std::runtime_error("Interrupted sample adjustment save");
     }), "storage_io");
     const auto reopened = success(ProjectStore(temp.path / "song").load());
     require(reopened.recovered && reopened.project == timed && read(store.contentPath(ContentKind::audio, hash)) == wav(),
-        "Save recovery lost sample settings or changed the original asset");
+        "Save recovery lost the loop phase, sample settings or original asset");
 }
 
 void testRecoveryValidationAndLock()

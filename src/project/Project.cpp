@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "ClipLoop.h"
 #include "TakeEdit.h"
 
 #include <algorithm>
@@ -198,9 +199,16 @@ ValidationIssues validateProject(const Project& project)
         if (asset != project.assets.end())
             check(rangeFits(clip.sourceOffset.value, clip.sourceLength.value, asset->second.length.value),
                   path, "invalid_range", "Audio source range exceeds the asset");
-        check(clip.fadeIn.value >= 0 && clip.fadeOut.value >= 0 && clip.fadeIn.value <= clip.sourceLength.value
-                  && clip.fadeOut.value <= clip.sourceLength.value - clip.fadeIn.value,
+        const auto length = clip.playbackLength().value;
+        check(clip.fadeIn.value >= 0 && clip.fadeOut.value >= 0 && clip.fadeIn.value <= length
+                  && clip.fadeOut.value <= length - clip.fadeIn.value,
               path, "invalid_fade", "Fades must fit inside the source range");
+        if (clip.loop) {
+            check(project.schemaVersion >= clipLoopProjectSchema, path + "/loop", "unsupported_clip_loop",
+                "Clip loops require project schema 7 or newer");
+            check(validClipLoop(clip.sourceLength, *clip.loop), path + "/loop", "invalid_clip_loop",
+                "Audio loop must have a valid phase and length");
+        }
         finite(clip.gainDb, path + "/gainDb");
         check(project.schemaVersion >= audioSampleProjectSchema || !clip.hasSampleAdjustment(), path,
             "unsupported_sample_adjustment", "Sample tempo and pitch require project schema 6 or newer");
@@ -241,6 +249,13 @@ ValidationIssues validateProject(const Project& project)
             check(track->second.kind == TrackKind::midi, path, "invalid_clip_track", "MIDI clips require a MIDI track");
         check(clip.position.value >= 0, path + "/positionTicks", "invalid_position", "Position must not be negative");
         check(clip.sourceOffset.value >= 0 && clip.length.value > 0, path, "invalid_range", "MIDI source range is invalid");
+        if (clip.loop) {
+            check(project.schemaVersion >= clipLoopProjectSchema, path + "/loop", "unsupported_clip_loop",
+                "Clip loops require project schema 7 or newer");
+            check(validClipLoop(clip.length, *clip.loop) && clip.position.value >= 0
+                  && clip.loop->length.value <= std::numeric_limits<std::int64_t>::max() - clip.position.value,
+                path + "/loop", "invalid_clip_loop", "MIDI loop must have a valid phase and length");
+        }
         const auto pattern = project.patterns.find(clip.patternId);
         check(pattern != project.patterns.end(), path, "missing_pattern", "MIDI pattern does not exist");
         if (pattern != project.patterns.end())

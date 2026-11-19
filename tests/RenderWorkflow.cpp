@@ -142,6 +142,30 @@ private:
         for (int frame = 120001; frame < 132000; ++frame)
             if (output.getSample(0, frame - 1) <= 0 && output.getSample(0, frame) > 0) ++positiveCrossings;
         require(positiveCrossings >= 103 && positiveCrossings <= 117, "Octave transposition did not render near 440 Hz");
+
+        model.schemaVersion = project::clipLoopProjectSchema;
+        auto& repeated = model.audioClips.at("sample");
+        repeated.sourceLength = { 24000 };
+        repeated.loop = project::ClipLoop<project::Samples> { { 12000 }, { 84000 } };
+        auto previousDocumentHash = saved.documentHash;
+        for (const bool followsTempo : { true, false }) {
+            if (!followsTempo) {
+                repeated.sourceBpm.reset();
+                repeated.transposeSemitones = 0;
+            }
+            const auto repeatedSave = stored(store.save(
+                { std::make_shared<const project::Project>(model), "sample-timing", followsTempo ? 1u : 2u }, previousDocumentHash));
+            previousDocumentHash = repeatedSave.documentHash;
+            require(stored(store.load()).project == model, "Audio loop phase or length did not survive reopen");
+
+            const auto loopOutput = stored(render::exportProject(folder, repeatedSave.documentHash, {}, settings, root_, [] { return false; }, progress_));
+            std::unique_ptr<juce::AudioFormatReader> loopReader(wav.createReaderFor(
+                loopOutput.folder.getChildFile("mix.wav").createInputStream().release(), true));
+            require(loopReader && loopReader->read(&output, 0, 240000, 0, true, true), "Cannot decode repeated audio render");
+            require(rms(1.8) < 0.002 && rms(2.1) > 0.12 && rms(3.2) > 0.12
+                && rms(followsTempo ? 3.9 : 3.55) > 0.12 && rms(followsTempo ? 4.3 : 3.85) < 0.002,
+                followsTempo ? "Beat-based audio loop did not repeat its source window" : "Time-based audio loop did not repeat its source window");
+        }
     }
 
     void exports()

@@ -174,7 +174,7 @@ public:
         exportMidi1_.setTooltip(juce::String::fromUTF8("전체 MIDI 트랙을 분리해 내보냅니다."));
         track_.onClick = [this] { controller_.addMidiTrack(); refreshLists(true); };
         newClip_.onClick = [this] { createClip(); };
-        all_.onClick = [this] { roll_.selectAll(); }; quantize_.onClick = [this] { roll_.quantizeSelected(); };
+        all_.onClick = [this] { roll_.selectAll(); }; quantize_.onClick = [this] { roll_.showQuantizeOptions(); };
         erase_.onClick = [this] { roll_.deleteSelected(); };
         add_.onClick = [this] { submitNote(true); }; apply_.onClick = [this] { submitNote(false); };
         undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); };
@@ -194,7 +194,7 @@ public:
         // Undo, redo, playback and status live in the control bar, menu and status bar.
         for (auto* duplicate : std::initializer_list<juce::Component*> { &undo_, &redo_, &play_, &status_ }) duplicate->setVisible(false);
         all_.setTooltip(juce::String::fromUTF8("클립의 모든 노트를 선택합니다."));
-        quantize_.setTooltip(juce::String::fromUTF8("선택한 노트를 스냅 격자에 맞춥니다."));
+        quantize_.setTooltip(juce::String::fromUTF8("선택 노트의 퀀타이즈, 스윙, 그루브를 설정합니다."));
         newClip_.setTooltip(juce::String::fromUTF8("재생 위치에 4마디 MIDI 클립을 만듭니다."));
         roll_.onSelection = [this] { refreshInspector(); };
         refreshLists(false); timerCallback(); startTimerHz(10);
@@ -368,7 +368,7 @@ private:
     GridSelector grid_ { controller_ };
     juce::TextEditor fields_[4]; juce::Label labels_[4], shared_, status_;
     juce::TextButton track_ { juce::String::fromUTF8("트랙 추가") }, newClip_ { juce::String::fromUTF8("현재 위치에 4마디") },
-        all_ { juce::String::fromUTF8("전체 선택") }, quantize_ { juce::String::fromUTF8("선택 퀀타이즈") }, erase_ { juce::String::fromUTF8("선택 삭제") },
+        all_ { juce::String::fromUTF8("전체 선택") }, quantize_ { juce::String::fromUTF8("퀀타이즈…") }, erase_ { juce::String::fromUTF8("선택 삭제") },
         add_ { juce::String::fromUTF8("노트 추가") }, apply_ { juce::String::fromUTF8("선택 노트 적용") },
         undo_ { juce::String::fromUTF8("실행 취소") }, redo_ { juce::String::fromUTF8("다시 실행") }, play_ { juce::String::fromUTF8("재생") };
     juce::TextButton importMidi_ { juce::String::fromUTF8("MIDI 가져오기") },

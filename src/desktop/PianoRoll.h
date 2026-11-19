@@ -12,7 +12,7 @@ public:
     void selectNotes(std::set<project::Id>);
     [[nodiscard]] juce::Rectangle<float> noteBounds(const project::Id&) const;
     [[nodiscard]] project::Ticks snapStep(const project::Project&) const;
-    void quantizeSelected();
+    void showQuantizeOptions();
     void deleteSelected();
     void selectAll();
     void paint(juce::Graphics&) override;
@@ -32,12 +32,18 @@ private:
         bool resize = false;
         project::Ticks snapStep;
     };
+    struct QuantizePreview {
+        project::ProjectSnapshot source;
+        std::map<project::Id, project::Note> notes;
+    };
+
     [[nodiscard]] const project::Pattern* pattern(const project::ProjectSnapshot&) const;
     [[nodiscard]] juce::Rectangle<float> bounds(const project::Note&, int ticksPerQuarter) const;
     DesktopController& controller_;
     project::Id clipId_;
     std::set<project::Id> selected_;
     std::optional<Gesture> gesture_;
+    std::optional<QuantizePreview> quantizePreview_;
     double pixelsPerQuarter_ = 48;
 };
 }

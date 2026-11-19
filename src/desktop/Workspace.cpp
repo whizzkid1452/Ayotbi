@@ -154,6 +154,11 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     closeTool_.onClick = [this] { detailDismissed_ = true; closeTool(); timeline_.grabKeyboardFocus(); };
     addAndMakeVisible(controlBar_);
     controlBar_.onRecord = [this] { toggleRecord(); };
+    controlBar_.onComputerKeysChanged = [this](bool enabled) {
+        if (enabled) timeline_.grabKeyboardFocus();
+        else releaseComputerKeys();
+    };
+    timeline_.onPerformanceKey = [this](const juce::KeyPress& key) { return playComputerKey(key); };
     controlBar_.onStatus = [this](const juce::String& message) { showStatus(message); };
     import_.onClick = [this] { browser_->chooseAudio(); };
     save_.onClick = [this] { controller_.save(); };
@@ -196,6 +201,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 Workspace::~Workspace()
 {
     stopTimer();
+    releaseComputerKeys();
     controller_.onChange = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
@@ -406,6 +412,19 @@ void Workspace::refresh()
 void Workspace::timerCallback()
 {
     controlBar_.tick();
+    const auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    const auto* peer = getPeer();
+    if (!controlBar_.computerKeysEnabled() || !peer || !peer->isFocused() || !focused || (focused != this && !isParentOf(focused))
+        || dynamic_cast<const juce::TextEditor*>(focused) != nullptr) {
+        releaseComputerKeys();
+    } else {
+        for (auto it = computerNotes_.begin(); it != computerNotes_.end();) {
+            if (juce::KeyPress::isKeyCurrentlyDown(it->first)) { ++it; continue; }
+
+            controller_.sendKeyboardNote(it->second, 0.0f, false, KeyboardSource::computer);
+            it = computerNotes_.erase(it);
+        }
+    }
     timeline_.repaint();
     recovery_.setTooltip(controller_.recoveryStatus());
 
@@ -1012,6 +1031,33 @@ void Workspace::chooseOpenProject()
         });
 }
 
+bool Workspace::playComputerKey(const juce::KeyPress& key)
+{
+    if (!controlBar_.computerKeysEnabled() || !controller_.performanceKeyboardAvailable() || key.getModifiers().isAnyModifierKeyDown())
+        return false;
+
+    constexpr std::string_view keys = "AWSEDFTGYHUJK";
+    const auto code = juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
+    if (code > 127) return false;
+
+    const auto found = keys.find(static_cast<char>(code));
+    if (found == std::string_view::npos) return false;
+
+    const auto pitch = 60 + static_cast<int>(found);
+    if (computerNotes_.emplace(static_cast<int>(code), pitch).second)
+        controller_.sendKeyboardNote(pitch, 0.8f, true, KeyboardSource::computer);
+
+    return true;
+}
+
+void Workspace::releaseComputerKeys()
+{
+    if (computerNotes_.empty()) return;
+
+    controller_.releaseKeyboardNotes(KeyboardSource::computer);
+    computerNotes_.clear();
+}
+
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
     const auto modifiers = key.getModifiers();
@@ -1036,6 +1082,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
     if (const auto* focused = juce::Component::getCurrentlyFocusedComponent();
         dynamic_cast<const juce::TextEditor*>(focused) != nullptr) return false;
 
+    if (playComputerKey(key)) return true;
     if (key == juce::KeyPress::escapeKey && tool_) { detailDismissed_ = true; closeTool(); return true; }
     if (key.getKeyCode() == juce::KeyPress::tabKey && key.getModifiers().isShiftDown() && !key.getModifiers().isCommandDown()) {
         showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_);

@@ -4,6 +4,7 @@
 #include "WorkspaceColours.h"
 
 #include <algorithm>
+#include <array>
 
 namespace ayotbi::desktop {
 namespace {
@@ -17,12 +18,18 @@ constexpr std::pair<project::GridDivision, const char*> inputDivisions[] {
     { project::GridDivision::sixteenthTriplet, "1/16T" }
 };
 
+constexpr std::array drumPads {
+    "Kick", "Stick", "Snare", "Clap", "E-Snare", "Low Tom", "Closed Hat", "Floor Tom",
+    "Pedal Hat", "Low Tom", "Open Hat", "Mid Tom", "Hi-Mid Tom", "Crash", "High Tom", "Ride"
+};
+constexpr int firstPadPitch = 36;
+
 class MidiInputPanel final : public InputPanel, private juce::Timer, private juce::MidiKeyboardState::Listener {
 public:
     explicit MidiInputPanel(DesktopController& controller, TrackSelection selection = {})
         : controller_(controller), selection_(std::move(selection)), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
-        setSize(720, 564);
+        setSize(720, 665);
         controller_.prepareKeyboard(); keys_.addListener(this);
         for (auto* combo : { &input_, &target_, &instrument_, &inputGrid_, &overdub_ }) addAndMakeVisible(combo);
         inputGrid_.setTitle(juce::String::fromUTF8("입력 퀀타이즈"));
@@ -63,6 +70,16 @@ public:
         };
         addAndMakeVisible(keyboard_); keyboard_.setAvailableRange(48, 84); keyboard_.setLowestVisibleKey(48);
         keyboard_.setKeyWidth(24); keyboard_.setOctaveForMiddleC(4);
+        for (std::size_t index = 0; index < pads_.size(); ++index) {
+            auto& pad = pads_[index];
+            const auto pitch = firstPadPitch + static_cast<int>(index);
+            pad.setButtonText(drumPads[index]);
+            pad.setTooltip("MIDI " + juce::String(pitch) + " · " + drumPads[index]);
+            pad.onStateChange = [this, index, pitch] {
+                controller_.sendKeyboardNote(pitch, 0.8f, pads_[index].isDown(), KeyboardSource::pad);
+            };
+            addAndMakeVisible(pad);
+        }
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
         target_.onChange = [this] {
@@ -83,7 +100,8 @@ public:
         g.setColour(workspaceColours::secondary);
         g.drawText(juce::String::fromUTF8("입력 퀀타이즈"), 24, 244, 110, 30, juce::Justification::centredLeft);
         g.drawText(juce::String::fromUTF8("녹음 대상"), 292, 244, 92, 30, juce::Justification::centredLeft);
-        g.drawFittedText(juce::String::fromUTF8("화면 건반은 Ayotbi Keyboard를 선택하세요. 덧녹음은 클립 안에서 시작합니다."), 24, 286, 672, 32, juce::Justification::centredLeft, 2);
+        g.drawFittedText(juce::String::fromUTF8("화면 건반과 패드는 Ayotbi Keyboard를 선택하세요. 덧녹음은 클립 안에서 시작합니다."), 24, 286, 672, 32, juce::Justification::centredLeft, 2);
+        g.drawText(juce::String::fromUTF8("드럼 패드 · MIDI 36~51"), 24, 490, 250, 22, juce::Justification::centredLeft);
     }
     void resized() override
     {
@@ -93,7 +111,9 @@ public:
         inputGrid_.setBounds(144, 244, 128, 30); overdub_.setBounds(388, 244, 308, 30);
         record_.setBounds(24, 330, 214, 36); listen_.setBounds(252, 330, 214, 36); stop_.setBounds(480, 330, 216, 36);
         keyboard_.setBounds(24, 384, 672, 96);
-        export_.setBounds(24, 500, 174, 32); status_.setBounds(212, 488, 484, 64);
+        for (std::size_t index = 0; index < pads_.size(); ++index)
+            pads_[index].setBounds(24 + static_cast<int>(index % 8) * 84, 518 + static_cast<int>(index / 8) * 40, 78, 34);
+        export_.setBounds(24, 604, 174, 32); status_.setBounds(212, 592, 484, 64);
     }
     bool canStartInput() const override
     {
@@ -168,11 +188,19 @@ private:
         if (!inputGrid_.isItemEnabled(inputGrid_.getSelectedId()))
             inputGrid_.setSelectedId(static_cast<int>(project::GridDivision::off), juce::dontSendNotification);
     }
-    void handleNoteOn(juce::MidiKeyboardState*, int, int pitch, float velocity) override { controller_.sendKeyboardNote(pitch, velocity, true); }
-    void handleNoteOff(juce::MidiKeyboardState*, int, int pitch, float) override { controller_.sendKeyboardNote(pitch, 0, false); }
+    void handleNoteOn(juce::MidiKeyboardState*, int, int pitch, float velocity) override
+    {
+        controller_.sendKeyboardNote(pitch, velocity, true, KeyboardSource::screen);
+    }
+
+    void handleNoteOff(juce::MidiKeyboardState*, int, int pitch, float) override
+    {
+        controller_.sendKeyboardNote(pitch, 0.0f, false, KeyboardSource::screen);
+    }
     void releaseKeys()
     {
-        for (int pitch = 0; pitch < 128; ++pitch) if (keys_.isNoteOn(1, pitch)) controller_.sendKeyboardNote(pitch, 0, false);
+        controller_.releaseKeyboardNotes(KeyboardSource::screen);
+        controller_.releaseKeyboardNotes(KeyboardSource::pad);
         keys_.reset();
     }
     void updateTracks(bool last)
@@ -227,8 +255,10 @@ private:
         overdub_.setEnabled(available && !overdubIds_.empty());
         stop_.setEnabled(controller_.inputActive()); export_.setEnabled(available && controller_.hasPendingMidiBackup());
         piano_.setEnabled(available);
-        keyboard_.setEnabled(controller_.midiInputActive());
-        if (!controller_.midiInputActive()) releaseKeys();
+        const bool canPlay = controller_.performanceKeyboardAvailable();
+        keyboard_.setEnabled(canPlay);
+        for (auto& pad : pads_) pad.setEnabled(canPlay);
+        if (!canPlay) releaseKeys();
         status_.setText(controller_.status(), juce::dontSendNotification);
     }
     DesktopController& controller_;
@@ -238,6 +268,7 @@ private:
     juce::ComboBox input_, target_, instrument_, inputGrid_, overdub_;
     juce::MidiKeyboardState keys_;
     juce::MidiKeyboardComponent keyboard_;
+    std::array<juce::TextButton, drumPads.size()> pads_;
     juce::TextButton newTrack_ { juce::String::fromUTF8("트랙 추가") }, connect_ { juce::String::fromUTF8("악기 연결") },
         scan_ { juce::String::fromUTF8("VST3 검사") }, sine_ { juce::String::fromUTF8("기본 사인파 악기 연결") },
         record_ { juce::String::fromUTF8("MIDI 녹음 시작") }, listen_ { juce::String::fromUTF8("MIDI 입력 듣기") }, stop_ { juce::String::fromUTF8("입력·녹음 정지") },

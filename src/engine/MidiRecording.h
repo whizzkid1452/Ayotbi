@@ -27,6 +27,10 @@ public:
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }
     [[nodiscard]] bool recording() const { return record_; }
+    [[nodiscard]] bool usesInput(const juce::String& device) const
+    {
+        return active() && input_ && input_->getDeviceID() == device;
+    }
     [[nodiscard]] storage::StoreResult<std::optional<MidiBackup>> recoveryBackup();
     [[nodiscard]] const project::Id& recoveryTrack() const { return target_; }
     [[nodiscard]] project::Ticks recoveryPosition() const;

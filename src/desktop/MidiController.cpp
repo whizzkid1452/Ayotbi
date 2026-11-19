@@ -138,15 +138,37 @@ void DesktopController::prepareKeyboard()
     changed(juce::String::fromUTF8("화면 건반 장치를 만들지 못했습니다."));
 }
 
-void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on)
+bool DesktopController::performanceKeyboardAvailable() const
 {
-    if (editingLocked()) return;
-    if (!midiRecorder_->active() || pitch < 0 || pitch > 127 || !std::isfinite(velocity)) return;
+    return !editingLocked() && keyboardId_.isNotEmpty() && midiRecorder_->usesInput(keyboardId_);
+}
+
+void DesktopController::sendKeyboardNote(int pitch, float velocity, bool on, KeyboardSource source)
+{
+    if (!performanceKeyboardAvailable() || pitch < 0 || pitch > 127 || !std::isfinite(velocity) || (on && velocity <= 0.0f))
+        return;
+
+    const auto origin = static_cast<unsigned>(source);
+    auto& held = keyboardNotes_[static_cast<std::size_t>(pitch)];
+    const auto next = on ? held | origin : held & ~origin;
+    const bool send = (held == 0) != (next == 0);
+    held = next;
+    if (!send) return;
+
     const auto input = engine_->getDeviceManager().findMidiInputDeviceForID(keyboardId_);
     if (!input || !input->isEnabled()) return;
+
     auto message = on ? juce::MidiMessage::noteOn(1, pitch, juce::jlimit(0.0f, 1.0f, velocity)) : juce::MidiMessage::noteOff(1, pitch);
     message.setTimeStamp(juce::Time::getMillisecondCounterHiRes() * 0.001);
     input->handleIncomingMidiMessage(nullptr, message);
+}
+
+void DesktopController::releaseKeyboardNotes(KeyboardSource source)
+{
+    const auto origin = static_cast<unsigned>(source);
+    for (std::size_t pitch = 0; pitch < keyboardNotes_.size(); ++pitch)
+        if ((keyboardNotes_[pitch] & origin) != 0)
+            sendKeyboardNote(static_cast<int>(pitch), 0.0f, false, source);
 }
 
 void DesktopController::startMidiInput(const juce::String& input, const project::Id& target, bool record,
@@ -205,6 +227,7 @@ void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 {
     monitoringTrack_.reset();
     midiRecorder_->detach();
+    keyboardNotes_.fill(0);
     const auto source = std::exchange(recordingSource_, {});
     const auto punch = std::exchange(recordingPunch_, {});
     const auto capture = std::exchange(midiCaptureOptions_, {});

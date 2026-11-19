@@ -1394,6 +1394,8 @@ void Timeline::deleteSelected()
 
 bool Timeline::keyPressed(const juce::KeyPress& key)
 {
+    if (onPerformanceKey && onPerformanceKey(key)) return true;
+
     if (key == juce::KeyPress::escapeKey) {
         gesture_.reset();
         loopGesture_.reset();

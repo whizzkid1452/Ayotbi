@@ -35,6 +35,7 @@ public:
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;
     std::function<void(project::Id)> onMidiEdit;
+    std::function<bool(const juce::KeyPress&)> onPerformanceKey;
     std::function<void(const project::Id&, bool monitor)> onTrackInput;
     [[nodiscard]] double zoom() const { return controller_.timelineZoom(); }
     [[nodiscard]] int trackTop(std::size_t index) const { return rowTop(index); }

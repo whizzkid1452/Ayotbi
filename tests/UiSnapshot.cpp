@@ -348,6 +348,35 @@ private:
                         };
                         selectFlac(selectFlac, w);
                     } },
+                    { "unused-media-archive", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto& model = *controller.snapshot().project;
+                        if (model.assets.empty()) return;
+
+                        const auto original = controller.audioFile(model.assets.begin()->first);
+                        juce::MemoryBlock bytes;
+                        if (!original.loadFileAsData(bytes) || bytes.getSize() <= 44) return;
+
+                        auto* data = static_cast<char*>(bytes.getData());
+                        data[bytes.getSize() - 1] ^= 1;
+                        juce::TemporaryFile orphan(".wav");
+                        if (!orphan.getFile().replaceWithData(data, bytes.getSize())) return;
+
+                        storage::ProjectStore store(storage::filePath(controller.folder()));
+                        auto imported = store.importContent(storage::ContentKind::audio, storage::filePath(orphan.getFile()));
+                        if (!std::holds_alternative<std::string>(imported)) return;
+
+                        const auto target = juce::Component::SafePointer<Workspace>(&w);
+                        controller.updateUnusedMedia(UnusedMediaAction::quarantine, {}, [target](auto items) {
+                            if (!target || !std::holds_alternative<std::vector<storage::ArchivedAudio>>(items)) return;
+
+                            const auto menu = target->getMenuForIndex(0, {});
+                            for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                                const auto& entry = item.getItem();
+                                if (entry.text == tr("미사용 미디어 보관함") && entry.action) entry.action();
+                            }
+                        });
+                    } },
                     { "missing-media", [portable = folder_.getChildFile("portable-snapshot")](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         w.controller().packProject(portable);

@@ -1,5 +1,6 @@
 #include "ProjectStore.h"
 #include "FileIO.h"
+#include "RecoveryStore.h"
 
 #include <nlohmann/json.hpp>
 #include <picosha2.h>
@@ -381,6 +382,136 @@ StoreResult<fs::path> ProjectStore::pack(const fs::path& requested, const std::s
 
         staged.publish(destination);
         return destination;
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<std::vector<ArchivedAudio>> ProjectStore::archivedAudio()
+{
+    try {
+        prepare();
+        const auto local = root_ / ".local";
+        FileLock lock(local / "write.lock");
+        const auto archive = local / "unused-media";
+        ensureDirectory(archive);
+
+        std::vector<ArchivedAudio> result;
+        for (const auto& entry : fs::directory_iterator(archive)) {
+            const auto& path = entry.path();
+            const auto hash = path.stem().string();
+            if (path.extension() != ".wav" || !validHash(hash)) continue;
+
+            requireRegularFile(path);
+            result.push_back({ hash, entry.file_size() });
+        }
+
+        std::ranges::sort(result, {}, &ArchivedAudio::hash);
+        return result;
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<CacheCollection> ProjectStore::quarantineUnusedAudio(std::set<std::string> protectedHashes,
+    const std::function<StoreResult<std::set<std::string>>()>& trackedAudio)
+{
+    try {
+        prepare();
+        const auto local = root_ / ".local";
+        FileLock lock(local / "write.lock");
+        const auto journal = local / "save-journal.json";
+        rejectSymlink(journal);
+        if (fs::exists(journal))
+            return StoreError { "pending_recovery", "중단된 저장을 먼저 복구한 뒤 미디어를 정리해주세요.", {} };
+
+        const auto protectAssets = [&](const project::Project& project) {
+            for (const auto& [hash, asset] : project.assets) {
+                (void)asset;
+                protectedHashes.insert(hash);
+            }
+        };
+        const auto protectDocument = [&](const fs::path& path, bool snapshot) -> std::optional<StoreError> {
+            const auto text = readText(path);
+            if (snapshot && hashText(text) != path.stem().string())
+                return StoreError { "snapshot_hash_mismatch", "저장 스냅샷의 해시가 일치하지 않습니다.", {} };
+
+            auto parsed = parseDocument(text);
+            if (const auto* error = std::get_if<StoreError>(&parsed)) return *error;
+
+            protectAssets(std::get<project::Project>(parsed));
+            return std::nullopt;
+        };
+
+        const auto document = root_ / "project.json";
+        rejectSymlink(document);
+        if (fs::exists(document))
+            if (auto error = protectDocument(document, false)) return *error;
+
+        for (const auto& entry : fs::directory_iterator(local / "snapshots")) {
+            const auto& path = entry.path();
+            if (path.extension() != ".json" || !validHash(path.stem().string())) continue;
+            if (auto error = protectDocument(path, true)) return *error;
+        }
+
+        auto recovery = RecoveryStore(root_).listUnderWriterLock(false);
+        if (const auto* error = std::get_if<StoreError>(&recovery)) return *error;
+
+        const auto& listing = std::get<RecoveryListing>(recovery);
+        for (const auto& error : listing.rejected)
+            if (error.code == "invalid_recovery") return error;
+        for (const auto& record : listing.records) protectAssets(*record.source.project);
+
+        auto tracked = trackedAudio();
+        if (const auto* error = std::get_if<StoreError>(&tracked)) return *error;
+
+        protectedHashes.merge(std::get<std::set<std::string>>(tracked));
+        const auto archive = local / "unused-media";
+        ensureDirectory(archive);
+
+        struct Move { fs::path source, destination; std::uintmax_t bytes; };
+        std::vector<Move> moves;
+        for (const auto& entry : fs::directory_iterator(root_ / "assets")) {
+            const auto& path = entry.path();
+            const auto hash = path.stem().string();
+            if (path.extension() != ".wav" || !validHash(hash) || protectedHashes.contains(hash)) continue;
+
+            const auto destination = archive / path.filename();
+            rejectSymlink(destination);
+            if (fs::exists(destination)) continue;
+            if (hashFile(path) != hash)
+                return StoreError { "content_hash_mismatch", "해시가 일치하지 않는 미디어를 발견했습니다.", {} };
+
+            moves.push_back({ path, destination, entry.file_size() });
+        }
+
+        CacheCollection result;
+        for (const auto& move : moves) {
+            publishNewFile(move.source, move.destination);
+            ++result.files;
+            result.bytes += move.bytes;
+        }
+
+        return result;
+    } catch (const std::exception& error) { return ioError(error); }
+}
+
+StoreResult<std::monostate> ProjectStore::restoreArchivedAudio(const std::string& hash)
+{
+    try {
+        const auto destination = contentPath(ContentKind::audio, hash);
+        prepare();
+        const auto local = root_ / ".local";
+        FileLock lock(local / "write.lock");
+        const auto archive = local / "unused-media";
+        ensureDirectory(archive);
+        const auto source = archive / destination.filename();
+
+        if (hashFile(source) != hash)
+            return StoreError { "content_hash_mismatch", "보관한 WAV의 해시가 일치하지 않습니다.", {} };
+
+        rejectSymlink(destination);
+        if (fs::exists(destination))
+            return StoreError { "media_already_present", "같은 이름의 WAV가 assets 폴더에 있습니다. 두 파일을 보존했습니다.", {} };
+
+        publishNewFile(source, destination);
+        return std::monostate {};
     } catch (const std::exception& error) { return ioError(error); }
 }
 

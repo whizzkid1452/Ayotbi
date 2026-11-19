@@ -629,6 +629,43 @@ void DesktopController::packProject(const juce::File& destination)
     });
 }
 
+void DesktopController::updateUnusedMedia(UnusedMediaAction action, std::string hash,
+    std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion)
+{
+    if (busy() || inputActive() || editingLocked()) {
+        completion(storage::StoreError { "busy", "진행 중인 작업을 완료한 뒤 미디어 패널을 다시 열어주세요.", {} });
+        return;
+    }
+
+    auto protectedHashes = action == UnusedMediaAction::quarantine
+        ? session_->editor().referencedContent() : std::set<std::string> {};
+    busy_ = true;
+    mediaMoving_ = action != UnusedMediaAction::list;
+    changed(juce::String::fromUTF8("미디어 보관함 확인 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), store = store_, root = storage::filePath(folder_),
+        action, hash = std::move(hash), protectedHashes = std::move(protectedHashes), completion = std::move(completion)]() mutable {
+        juce::String message;
+        if (action == UnusedMediaAction::quarantine) {
+            auto moved = store->quarantineUnusedAudio(std::move(protectedHashes),
+                [&] { return version::GitRepository(root).trackedAudio(); });
+            if (const auto* error = std::get_if<storage::StoreError>(&moved)) message = juce::String::fromUTF8(error->message.c_str());
+            else message = juce::String(std::get<storage::CacheCollection>(moved).files) + juce::String::fromUTF8("개 WAV를 보관했습니다.");
+        } else if (action == UnusedMediaAction::restore) {
+            auto restored = store->restoreArchivedAudio(hash);
+            if (const auto* error = std::get_if<storage::StoreError>(&restored)) message = juce::String::fromUTF8(error->message.c_str());
+            else message = juce::String::fromUTF8("WAV를 assets 폴더로 복원했습니다.");
+        }
+
+        auto listing = store->archivedAudio();
+        post(owner, [completion = std::move(completion), listing = std::move(listing), message](DesktopController& self) mutable {
+            self.busy_ = false;
+            self.mediaMoving_ = false;
+            self.changed(message.isNotEmpty() ? message : juce::String::fromUTF8("미디어 보관함을 열었습니다."));
+            completion(std::move(listing));
+        });
+    });
+}
+
 void DesktopController::playPause()
 {
     stopPreview();

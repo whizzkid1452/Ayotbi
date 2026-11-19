@@ -119,11 +119,92 @@ private:
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 
+class UnusedMediaPanel final : public juce::Component {
+public:
+    explicit UnusedMediaPanel(DesktopController& controller) : controller_(controller)
+    {
+        setSize(700, 220);
+        for (auto* item : std::initializer_list<juce::Component*> { &hint_, &files_, &collect_, &restore_, &status_ })
+            addAndMakeVisible(*item);
+
+        hint_.setText(tr("프로젝트와 복구 기록에서 사용하지 않는 WAV를 보관함에 옮깁니다."), juce::dontSendNotification);
+        files_.setTitle(tr("보관한 WAV"));
+        files_.setTextWhenNothingSelected(tr("보관한 WAV 없음"));
+        files_.onChange = [this] { restore_.setEnabled(!updating_ && files_.getSelectedId() != 0); };
+        collect_.onClick = [this] { update(UnusedMediaAction::quarantine); };
+        restore_.onClick = [this] {
+            const auto index = files_.getSelectedItemIndex();
+            if (index >= 0 && static_cast<std::size_t>(index) < archived_.size())
+                update(UnusedMediaAction::restore, archived_[static_cast<std::size_t>(index)].hash);
+        };
+        update(UnusedMediaAction::list);
+    }
+
+    void resized() override
+    {
+        auto bounds = getLocalBounds().reduced(20, 12);
+        hint_.setBounds(bounds.removeFromTop(34));
+        bounds.removeFromTop(7);
+        files_.setBounds(bounds.removeFromTop(32));
+        bounds.removeFromTop(12);
+        auto actions = bounds.removeFromTop(32);
+        collect_.setBounds(actions.removeFromLeft(188));
+        actions.removeFromLeft(8);
+        restore_.setBounds(actions.removeFromLeft(190));
+        bounds.removeFromTop(8);
+        status_.setBounds(bounds.removeFromTop(36));
+    }
+
+private:
+    void update(UnusedMediaAction action, std::string hash = {})
+    {
+        if (updating_) return;
+
+        updating_ = true;
+        collect_.setEnabled(false);
+        restore_.setEnabled(false);
+        controller_.updateUnusedMedia(action, std::move(hash), [safe = juce::Component::SafePointer(this)](auto listing) {
+            if (!safe) return;
+
+            safe->updating_ = false;
+            safe->collect_.setEnabled(true);
+            if (const auto* error = std::get_if<storage::StoreError>(&listing)) {
+                safe->status_.setText(juce::String::fromUTF8(error->message.c_str()), juce::dontSendNotification);
+                safe->restore_.setEnabled(safe->files_.getSelectedId() != 0);
+                return;
+            }
+
+            safe->archived_ = std::get<std::vector<storage::ArchivedAudio>>(std::move(listing));
+            safe->files_.clear(juce::dontSendNotification);
+            for (std::size_t i = 0; i < safe->archived_.size(); ++i) {
+                const auto& file = safe->archived_[i];
+                safe->files_.addItem(juce::String(file.hash) + ".wav · "
+                    + juce::File::descriptionOfSizeInBytes(static_cast<juce::int64>(file.bytes)), static_cast<int>(i + 1));
+            }
+            safe->files_.setSelectedId(safe->archived_.empty() ? 0 : 1, juce::dontSendNotification);
+            safe->restore_.setEnabled(!safe->archived_.empty());
+            safe->status_.setText(safe->controller_.status(), juce::dontSendNotification);
+        });
+    }
+
+    DesktopController& controller_;
+    juce::Label hint_, status_;
+    juce::ComboBox files_;
+    juce::TextButton collect_ { tr("미사용 WAV 보관") }, restore_ { tr("선택한 WAV 복원") };
+    std::vector<storage::ArchivedAudio> archived_;
+    bool updating_ = false;
+};
+
 }
 
 std::unique_ptr<juce::Component> createMediaRepairPanel(DesktopController& controller)
 {
     return std::make_unique<MediaRepairPanel>(controller);
+}
+
+std::unique_ptr<juce::Component> createUnusedMediaPanel(DesktopController& controller)
+{
+    return std::make_unique<UnusedMediaPanel>(controller);
 }
 
 }

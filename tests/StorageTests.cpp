@@ -1,5 +1,6 @@
 #include "storage/PluginPreset.h"
 #include "storage/ProjectStore.h"
+#include "storage/RecoveryStore.h"
 
 #include <fstream>
 #include <iostream>
@@ -134,6 +135,64 @@ void testContentAndSave()
     write(document, future);
     expectError(store.load(), "unsupported_schema");
     require(read(document) == future, "Unsupported schema is preserved for a compatible reader");
+}
+
+void testUnusedMediaArchive()
+{
+    TempDirectory temp;
+    const auto root = temp.path / "project";
+    ProjectStore store(root);
+    const auto makeAudio = [&](char variant) {
+        const auto source = temp.path / "input.wav";
+        auto bytes = wav();
+        bytes.back() = variant;
+        write(source, bytes);
+        return success(store.importContent(ContentKind::audio, source));
+    };
+
+    const auto savedHash = makeAudio('s');
+    const auto recoveryHash = makeAudio('r');
+    const auto editingHash = makeAudio('e');
+    const auto indexHash = makeAudio('i');
+    const auto orphanHash = makeAudio('o');
+
+    auto withAsset = [&](const std::string& hash, Revision revision) {
+        auto project = *snapshot("Media archive").project;
+        project.assets.emplace(hash, AudioAsset { 48000, 1, { 2 } });
+        return ProjectSnapshot { std::make_shared<const Project>(std::move(project)), "generation", revision };
+    };
+
+    const auto past = success(store.save(withAsset(savedHash, 1), std::nullopt));
+    const auto current = success(store.save(snapshot("Current"), past.documentHash));
+    RecoveryRecord record;
+    record.source = withAsset(recoveryHash, 2);
+    record.baseDocumentHash = current.documentHash;
+    success(RecoveryStore(root).save(record));
+    const auto tracked = [&]() -> StoreResult<std::set<std::string>> { return std::set { indexHash }; };
+
+    const auto archive = success(store.quarantineUnusedAudio({ editingHash }, tracked));
+    require(archive.files == 1 && archive.bytes == wav().size(), "Quarantine did not choose only the orphan");
+    for (const auto& hash : { savedHash, recoveryHash, editingHash, indexHash })
+        require(fs::is_regular_file(store.contentPath(ContentKind::audio, hash)), "A protected asset was moved");
+
+    const auto active = store.contentPath(ContentKind::audio, orphanHash);
+    const auto retained = root / ".local/unused-media" / active.filename();
+    const auto items = success(store.archivedAudio());
+    require(items.size() == 1 && items.front().hash == orphanHash && !fs::exists(active), "Media archive entry is missing");
+    write(active, "another file");
+    expectError(store.restoreArchivedAudio(orphanHash), "media_already_present");
+    require(read(active) == "another file" && fs::exists(retained), "Conflicting restore altered either copy");
+    fs::remove(active);
+
+    success(store.restoreArchivedAudio(orphanHash));
+    auto expected = wav();
+    expected.back() = 'o';
+    require(read(active) == expected && success(store.archivedAudio()).empty(), "Restore changed the original bytes");
+    require(success(store.load()).documentHash == current.documentHash, "Media archive changed project.json");
+
+    write(root / ".local/snapshots" / (past.documentHash + ".json"), "{}");
+    expectError(store.quarantineUnusedAudio({}, tracked), "snapshot_hash_mismatch");
+    require(read(active) == expected, "An invalid snapshot allowed quarantine");
 }
 
 void testInterruptedSaves()
@@ -316,7 +375,7 @@ void testCancelledContent()
 int main()
 {
     try {
-        testContentAndSave(); testInterruptedSaves(); testSampleTimingRecovery(); testRecoveryValidationAndLock(); testCancelledContent(); testPortablePreset();
+        testContentAndSave(); testUnusedMediaArchive(); testInterruptedSaves(); testSampleTimingRecovery(); testRecoveryValidationAndLock(); testCancelledContent(); testPortablePreset();
 #ifndef _WIN32
         testWriteFailure(); testProcessTermination();
 #endif

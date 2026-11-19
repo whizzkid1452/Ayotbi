@@ -35,6 +35,11 @@ struct MissingAudioReport {
     std::vector<MissingAudio> assets;
 };
 
+struct ArchivedAudio {
+    std::string hash;
+    std::uintmax_t bytes = 0;
+};
+
 struct CacheCollection { std::size_t files = 0; std::uintmax_t bytes = 0; };
 
 // Blocking filesystem work for a worker/control thread. Each operation obtains
@@ -51,6 +56,10 @@ public:
         const std::string& expectedDocumentHash, const std::function<bool()>& cancelled = {});
     [[nodiscard]] StoreResult<std::filesystem::path> pack(const std::filesystem::path& destination,
         const std::string& expectedDocumentHash, const std::function<bool()>& cancelled = {});
+    [[nodiscard]] StoreResult<std::vector<ArchivedAudio>> archivedAudio();
+    [[nodiscard]] StoreResult<CacheCollection> quarantineUnusedAudio(std::set<std::string> protectedHashes,
+        const std::function<StoreResult<std::set<std::string>>()>& trackedAudio);
+    [[nodiscard]] StoreResult<std::monostate> restoreArchivedAudio(const std::string& hash);
     [[nodiscard]] StoreResult<std::monostate> validateContent(const project::Project&, bool verifyHashes = true) const;
     [[nodiscard]] StoreResult<CacheCollection> collectLocalCache(const std::set<std::string>& protectedSnapshots,
         const std::vector<std::shared_ptr<const project::Project>>& protectedProjects = {});

@@ -161,6 +161,28 @@ process::CommandResult GitRepository::command(const std::vector<std::string>& ar
     request.arguments.insert(request.arguments.end(), arguments.begin(), arguments.end()); return process::run(request);
 }
 
+storage::StoreResult<std::set<std::string>> GitRepository::trackedAudio() const
+{
+    try {
+        const auto repository = root_ / ".git";
+        storage::detail::rejectSymlink(repository);
+        if (!fs::exists(repository)) return std::set<std::string> {};
+
+        (void)requireManaged();
+        std::set<std::string> hashes;
+        const auto paths = checked(command({ "ls-files", "-z", "--", "assets/" }, root_, repository));
+        for (const auto& path : split(paths, '\0')) {
+            if (!path.starts_with("assets/") || !path.ends_with(".wav") || path.size() != 75) continue;
+
+            auto hash = path.substr(7, 64);
+            if (hash.find_first_not_of("0123456789abcdef") == std::string::npos)
+                hashes.insert(std::move(hash));
+        }
+
+        return hashes;
+    } catch (const std::exception& value) { return error(value); }
+}
+
 project::Id GitRepository::requireManaged() const
 {
     const auto info = readLayout();

@@ -114,6 +114,7 @@ public:
     GitRepository(std::filesystem::path root, GitTools tools = discoverTools());
     [[nodiscard]] storage::StoreResult<RepositoryStatus> status() const;
     [[nodiscard]] storage::StoreResult<RepositoryStatus> initialise();
+    [[nodiscard]] storage::StoreResult<std::set<std::string>> trackedAudio() const;
     [[nodiscard]] storage::StoreResult<CommitResult> commitSaved(const CommitRequest&, const std::function<bool()>& cancelled = {},
         const std::function<void(CommitStage)>& observer = {});
     [[nodiscard]] storage::StoreResult<std::vector<HistoryEntry>> history(int limit = 25) const;

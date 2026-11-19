@@ -189,11 +189,23 @@ StoreResult<RecoveryListing> RecoveryStore::list()
 {
     try {
         if (!std::filesystem::exists(root_ / ".local" / "recovery.sqlite3")) return RecoveryListing {};
-        detail::FileLock lock(root_ / ".local" / "write.lock"); Database db(root_); initialise(db); ProjectStore store(root_);
+        detail::FileLock lock(root_ / ".local" / "write.lock");
+        return listUnderWriterLock();
+    } catch (const std::exception& error) { return failure(error); }
+}
+
+StoreResult<RecoveryListing> RecoveryStore::listUnderWriterLock(bool checkContent)
+{
+    try {
+        if (!std::filesystem::exists(root_ / ".local" / "recovery.sqlite3")) return RecoveryListing {};
+
+        Database db(root_);
+        initialise(db);
+        ProjectStore store(root_);
         Statement rows(db, "SELECT id,created_ms,kind,payload,sha256 FROM recovery ORDER BY id DESC LIMIT 17"); RecoveryListing result;
         while (rows.next()) {
             try {
-                auto record = decode(rows, store, false);
+                auto record = decode(rows, store, false, checkContent);
                 if (record.contentIssue) result.rejected.push_back(*record.contentIssue);
                 result.records.push_back(std::move(record));
             }

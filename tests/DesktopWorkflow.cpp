@@ -4,6 +4,7 @@
 #include "desktop/Timeline.h"
 #include "desktop/PianoRoll.h"
 #include "desktop/AutomationCurveView.h"
+#include "desktop/SampleMetadata.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -54,6 +55,7 @@ private:
                     verifyMixerControls();
                     verifyRoutingControls();
                     verifyAutomationControls();
+                    verifySampleLibrary();
                     {
                         const auto status = controller_.pluginLatencyStatus();
                         require(std::holds_alternative<PluginLatencyStatus>(status) && std::get<PluginLatencyStatus>(status).plugins.empty()
@@ -327,6 +329,40 @@ private:
 
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
+    }
+
+    void verifySampleLibrary()
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName = "AyotbiSampleLibraryTest";
+        options.millisecondsBeforeSaving = -1;
+        const auto file = folder_.getChildFile("sample-library.settings");
+        const auto kick = folder_.getChildFile("Kick.wav"), pad = folder_.getChildFile("Pad.wav");
+        const auto tagged = sampleTags(juce::String::fromUTF8("드럼, Kick, kick, , loop"));
+        require(tagged.size() == 3 && tagged.contains("KICK", true), "Sample tags were not trimmed or deduplicated");
+        require(sampleBpm("126.5") == 126.5 && !sampleBpm("126.5.0") && !sampleBpm("301"), "Sample BPM syntax/range mismatch");
+        const auto minor = sampleKeyAt(22);
+        require(minor == project::MusicalKey { 9, project::Scale::naturalMinor } && sampleKeyIndex(minor) == 22,
+            "Sample key picker lost root or minor mode");
+
+        const SampleLibrary library {
+            { kick.getFullPathName(), { tagged, 126.5, minor } },
+            { pad.getFullPathName(), { { "ambient" }, 98.0, sampleKeyAt(1) } }
+        };
+        {
+            juce::PropertiesFile preferences(file, options);
+            require(readSampleLibrary(preferences).empty() && writeSampleLibrary(preferences, library),
+                "Empty sample library did not persist new entries");
+        }
+        juce::PropertiesFile reopened(file, options);
+        const auto loaded = readSampleLibrary(reopened);
+        require(loaded == library, "Sample metadata did not survive reopening preferences");
+        const SampleFilter filter { { "kick", "LOOP" }, 120.0, 130.0, minor };
+        require(filter.matches(loaded.at(kick.getFullPathName())) && !filter.matches(loaded.at(pad.getFullPathName()))
+            && !filter.matches({}), "Sample filters did not combine tag, tempo and key conditions");
+        const SampleFilter boundary { {}, 126.5, 126.5, {} };
+        require(boundary.matches(loaded.at(kick.getFullPathName())), "Inclusive BPM boundaries excluded a matching sample");
+        require(writeSampleLibrary(reopened, {}) && readSampleLibrary(reopened).empty(), "Clearing metadata retained stale entries");
     }
 
     void verifyMidiFileExchange()

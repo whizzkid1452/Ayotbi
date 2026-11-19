@@ -123,9 +123,38 @@ private:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
                     { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
+                    { "song-form", [](Workspace& w) {
+                        auto& projectController = w.controller();
+                        projectController.execute(project::Apply { {
+                            project::Put<project::TimelineMarker> { "snapshot-intro", { tr("인트로").toStdString(), {} } },
+                            project::Put<project::TimelineMarker> { "snapshot-verse", { tr("벌스").toStdString(), { 3840 } } },
+                            project::Put<project::TimelineMarker> { "snapshot-chorus", { tr("코러스").toStdString(), { 7680 } } }
+                        } });
+                        const auto source = projectController.snapshot();
+                        projectController.applyClipCommands(project::planSongFormEdit(*source.project,
+                            { project::SongFormAction::duplicate, { { 3840 }, { 7680 } }, {} },
+                            [] { return juce::Uuid().toString().toStdString(); }), source);
+
+                        auto& timeline = w.timeline();
+                        const auto event = [&](double seconds) {
+                            const juce::Point<float> point { 220.0f + static_cast<float>(seconds * timeline.zoom()), 16.0f };
+                            const auto now = juce::Time::getCurrentTime();
+                            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point,
+                                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier),
+                                0, 0, 0, 0, 0, &timeline, &timeline, now, point, now, 1, false);
+                        };
+                        timeline.mouseDown(event(4.0));
+                        timeline.mouseDrag(event(6.0));
+                        timeline.mouseUp(event(6.0));
+                    } },
                     { "track-folders-expanded", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         auto& controller = w.controller();
+                        if (controller.snapshot().project->markers.contains("snapshot-intro")) {
+                            controller.execute(project::Undo {});
+                            controller.execute(project::Undo {});
+                            w.timeline().keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+                        }
                         const auto source = controller.snapshot();
                         const auto& order = source.project->trackOrder;
                         if (order.size() < 2) return;

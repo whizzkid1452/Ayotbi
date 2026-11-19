@@ -4,6 +4,7 @@
 #include "TrackColour.h"
 #include "WorkspaceColours.h"
 #include "project/ClipLoop.h"
+#include "project/RenderPlan.h"
 
 #include <algorithm>
 #include <cmath>
@@ -316,6 +317,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         valid.clear();
         selectedTrack_.clear();
         automationLane_.clear();
+        songRange_.reset();
         if (clipboard_ && (clipboard_->source->id != project.id || clipboardFolder_ != controller_.folder()))
             clipboard_.reset();
         for (auto& [hash, thumbnail] : thumbnails_) { (void)hash; thumbnail->removeChangeListener(this); }
@@ -991,7 +993,7 @@ juce::AudioThumbnail& Timeline::thumbnail(const std::string& hash)
 void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& project) const
 {
     auto loop = controller_.playbackLoop();
-    if (loopGesture_) {
+    if (loopGesture_ && !loopGesture_->songForm) {
         const auto begin = std::min(loopGesture_->origin, loopGesture_->current);
         const auto end = std::max(loopGesture_->origin, loopGesture_->current);
         loop = PlaybackLoop { begin, end, true };
@@ -1011,6 +1013,24 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     g.fillRect(left, rulerHeight - 5, right - left, 3);
     g.fillRect(left, rulerHeight - 10, 2, 8);
     g.fillRect(right - 2, rulerHeight - 10, 2, 8);
+}
+
+void Timeline::paintSongRange(juce::Graphics& g, const project::Project& project) const
+{
+    auto range = songRange_;
+    if (loopGesture_ && loopGesture_->songForm)
+        range = project::TakeRange { std::min(loopGesture_->origin, loopGesture_->current),
+            std::max(loopGesture_->origin, loopGesture_->current) };
+    if (!range) return;
+
+    const auto left = headerWidth + static_cast<int>(project::secondsAtTicks(project, range->begin) * zoom());
+    const auto right = headerWidth + static_cast<int>(project::secondsAtTicks(project, range->end) * zoom());
+    if (right <= left) return;
+
+    g.setColour(markerColour.withAlpha(0.14f));
+    g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
+    g.setColour(markerColour);
+    g.fillRect(left, rulerHeight - 3, right - left, 3);
 }
 
 std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& project, float x, project::GridDivision division) const
@@ -1101,6 +1121,7 @@ void Timeline::paint(juce::Graphics& g)
     g.fillRect(0, 0, headerWidth, getHeight());
     g.fillRect(0, 0, getWidth(), rulerHeight);
     paintPlaybackLoop(g, project);
+    paintSongRange(g, project);
     g.setFont(juce::FontOptions(12.0f));
     g.setColour(secondary);
     g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, timeLabelTop, juce::Justification::centredLeft);
@@ -1360,6 +1381,107 @@ void Timeline::showTempoEditor(project::Ticks position, const project::ProjectSn
         }));
 }
 
+void Timeline::nameSongSection(project::Ticks position, const project::ProjectSnapshot& source)
+{
+    const auto found = std::ranges::find_if(source.project->markers, [&](const auto& entry) {
+        return entry.second.position == position;
+    });
+    const bool existing = found != source.project->markers.end();
+    const auto id = existing ? found->first : juce::Uuid().toString().toStdString();
+    const auto name = existing ? juce::String::fromUTF8(found->second.name.c_str()) : juce::String {};
+    auto* dialog = new juce::AlertWindow(juce::String::fromUTF8("곡 구간 이름"), {}, juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("section-name", name, juce::String::fromUTF8("인트로, 벌스, 코러스 등"));
+    dialog->addButton(juce::String::fromUTF8("적용"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(juce::String::fromUTF8("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), dialog, source, id, position, existing](int choice) {
+            if (!safe || choice != 1) return;
+
+            const auto label = dialog->getTextEditorContents("section-name").trim().toStdString();
+            safe->controller_.applyClipCommands(project::Apply { { project::Put<project::TimelineMarker> {
+                id, { label, position }, existing ? project::PutMode::replace : project::PutMode::create
+            } } }, source);
+        }), true);
+}
+
+void Timeline::editSongForm(project::SongFormEdit edit, const project::ProjectSnapshot& source)
+{
+    const auto newId = [] { return juce::Uuid().toString().toStdString(); };
+    if (!controller_.applyClipCommands(project::planSongFormEdit(*source.project, edit, newId), source)) return;
+
+    const auto length = edit.range.end.value - edit.range.begin.value;
+    switch (edit.action) {
+    case project::SongFormAction::insert:
+        break;
+    case project::SongFormAction::remove:
+        songRange_.reset();
+        break;
+    case project::SongFormAction::duplicate:
+        songRange_ = project::TakeRange { edit.range.end, { edit.range.end.value + length } };
+        break;
+    case project::SongFormAction::move: {
+        const auto begin = edit.destination < edit.range.begin ? edit.destination.value : edit.destination.value - length;
+        songRange_ = project::TakeRange { { begin }, { begin + length } };
+        break;
+    }
+    }
+    repaint();
+}
+
+juce::PopupMenu Timeline::songFormMenu(project::Ticks atBar, const project::ProjectSnapshot& source)
+{
+    const auto& project = *source.project;
+    const auto safe = juce::Component::SafePointer(this);
+    juce::PopupMenu menu;
+    menu.addItem(juce::String::fromUTF8("이 마디에 구간 이름…"), [safe, atBar, source] {
+        if (safe) safe->nameSongSection(atBar, source);
+    });
+    const auto isSection = std::ranges::any_of(project.markers, [&](const auto& entry) {
+        return entry.second.position == atBar;
+    });
+    if (isSection) {
+        const auto nextMarker = std::ranges::min_element(project.markers, {}, [&](const auto& entry) {
+            return entry.second.position > atBar ? entry.second.position.value : std::numeric_limits<std::int64_t>::max();
+        });
+        const bool hasNext = nextMarker != project.markers.end() && nextMarker->second.position > atBar;
+        const auto end = hasNext ? nextMarker->second.position : project::ticksAtSeconds(project, project::projectEndSeconds(project)).value_or(atBar);
+        const auto bar = project::barAt(project, std::max(atBar, end));
+        if (bar) {
+            const auto boundary = end > atBar && end == bar->start ? end : project::Ticks { bar->start.value + bar->length.value };
+            menu.addItem(juce::String::fromUTF8("이름 붙인 구간 선택"), [safe, atBar, boundary, source] {
+                if (!safe) return;
+                const auto current = safe->controller_.snapshot();
+                if (current.project != source.project || current.generation != source.generation) return;
+
+                safe->songRange_ = project::TakeRange { atBar, boundary };
+                safe->repaint();
+            });
+        }
+    }
+    menu.addSeparator();
+    if (!songRange_) {
+        menu.addItem(juce::String::fromUTF8("Option/Alt를 누른 채 시간 눈금 드래그"), false, false, [] {});
+        return menu;
+    }
+
+    const auto range = *songRange_;
+    const auto edit = [safe, source, range, atBar](project::SongFormAction action) {
+        if (safe) safe->editSongForm({ action, range, atBar }, source);
+    };
+    menu.addItem(juce::String::fromUTF8("선택 범위에 빈 마디 삽입"), [edit] { edit(project::SongFormAction::insert); });
+    menu.addItem(juce::String::fromUTF8("선택 구간 바로 뒤에 복제"), [edit] { edit(project::SongFormAction::duplicate); });
+    menu.addItem(juce::String::fromUTF8("선택 구간 삭제 후 당기기"), [edit] { edit(project::SongFormAction::remove); });
+    menu.addItem(juce::String::fromUTF8("선택 구간을 이 마디 경계로 이동"), atBar < range.begin || atBar > range.end, false,
+        [edit] { edit(project::SongFormAction::move); });
+    menu.addItem(juce::String::fromUTF8("구간 선택 해제"), [safe] {
+        if (!safe) return;
+
+        safe->songRange_.reset();
+        safe->repaint();
+    });
+    return menu;
+}
+
 void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::ProjectSnapshot& source)
 {
     const auto& model = *source.project;
@@ -1396,6 +1518,7 @@ void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::Projec
     }
 
     menu.addSeparator();
+    menu.addSubMenu(juce::String::fromUTF8("곡 구간·전체 트랙 시간"), songFormMenu(meterPosition, source), available);
     menu.addItem(juce::String::fromUTF8("여기에 마커 추가"), available, false, [safe, tempoPosition] {
         if (!safe) return;
         const auto current = safe->controller_.snapshot();
@@ -1449,10 +1572,11 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         if (event.x < headerWidth) return;
         if (popup) {
             showTimeMenu(event, source);
-        } else if (event.mods.isShiftDown()) {
-            const auto division = controller_.gridDivision();
+        } else if (event.mods.isShiftDown() || event.mods.isAltDown()) {
+            const bool songForm = event.mods.isAltDown();
+            const auto division = songForm ? project::GridDivision::bar : controller_.gridDivision();
             if (const auto position = tickAtRuler(project, event.position.x, division))
-                loopGesture_ = LoopGesture { source, *position, *position, division };
+                loopGesture_ = LoopGesture { source, *position, *position, division, songForm };
         }
         return;
     }
@@ -1664,8 +1788,12 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
         const auto source = controller_.snapshot();
         const auto end = tickAtRuler(*source.project, event.position.x, pending->gridDivision);
         if (end && *end != pending->origin && source.generation == pending->source.generation
-            && source.revision == pending->source.revision)
-            controller_.setPlaybackLoop(std::min(pending->origin, *end), std::max(pending->origin, *end));
+            && source.revision == pending->source.revision) {
+            const auto begin = std::min(pending->origin, *end);
+            const auto stop = std::max(pending->origin, *end);
+            if (pending->songForm) songRange_ = project::TakeRange { begin, stop };
+            else controller_.setPlaybackLoop(begin, stop);
+        }
         repaint();
         return;
     }
@@ -1732,6 +1860,7 @@ bool Timeline::keyPressed(const juce::KeyPress& key)
     if (onPerformanceKey && onPerformanceKey(key)) return true;
 
     if (key == juce::KeyPress::escapeKey) {
+        if (!gesture_ && !loopGesture_) songRange_.reset();
         gesture_.reset();
         loopGesture_.reset();
         repaint();

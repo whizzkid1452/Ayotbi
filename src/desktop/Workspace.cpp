@@ -805,7 +805,13 @@ void Workspace::showDetail(juce::TextButton& tab)
 void Workspace::openDetail(DetailTab tab)
 {
     detailDismissed_ = false;
-    showDetail(tab == DetailTab::clip ? clipTab_ : tab == DetailTab::device ? plugins_ : tab == DetailTab::mixer ? mixer_ : automation_);
+    switch (tab) {
+    case DetailTab::clip: showDetail(clipTab_); break;
+    case DetailTab::device: showDetail(plugins_); break;
+    case DetailTab::mixer: showDetail(mixer_); break;
+    case DetailTab::automation: showDetail(automation_); break;
+    case DetailTab::takes: showDetail(takes_); break;
+    }
 }
 
 void Workspace::toggleDetail()

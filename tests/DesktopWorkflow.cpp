@@ -6,6 +6,7 @@
 #include "desktop/AutomationCurveView.h"
 #include "desktop/SampleMetadata.h"
 #include "desktop/SamplePreview.h"
+#include "desktop/TakeLanes.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <cmath>
@@ -53,6 +54,7 @@ private:
                     verifyMidiFileExchange();
                     verifyClipSelection();
                     verifyLinkedTrackEditing();
+                    verifyTakeLaneSwipe();
                     verifyPlaybackLoop();
                     verifyMixerControls();
                     verifyRoutingControls();
@@ -544,6 +546,52 @@ private:
         require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *grouped.project
             && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project,
             "Undo lost the linked clips or folder fixture");
+    }
+
+    void verifyTakeLaneSwipe()
+    {
+        const auto original = controller_.snapshot();
+        const auto& reference = original.project->audioClips.begin()->second;
+        const auto samples = original.project->assets.at(reference.assetHash).sampleRateHz;
+        const project::AudioClip first { reference.trackId, reference.assetHash, {}, {}, { samples } };
+        const project::AudioClip second { reference.trackId, reference.assetHash, {}, { samples }, { samples } };
+        project::TakeGroup group;
+        group.trackId = reference.trackId;
+        group.audioTakes = { { "test-take-1", first }, { "test-take-2", second } };
+        const auto firstRange = project::clipTickRange(*original.project, first);
+        require(firstRange.has_value(), "Test take has no range");
+        group.sections = { { "test-take-1", firstRange->begin, firstRange->end, true } };
+        require(controller_.execute(project::Apply { { project::Put<project::TakeGroup> { "test-swipe", group } } }),
+            "Cannot install the take lane fixture");
+        const auto baseline = controller_.snapshot();
+
+        TakeLanes lanes(controller_);
+        lanes.setGroup(baseline, "test-swipe", { "test-take-1", "test-take-2" });
+        lanes.setSize(637, lanes.contentHeight());
+        project::Id selected;
+        lanes.onSelect = [&](const auto& take) { selected = take; };
+        lanes.onSwipe = [&](project::TakeSection section) {
+            require(controller_.applyClipCommands(project::planTakeEdit(*baseline.project,
+                project::ReplaceCompRange { "test-swipe", std::move(section) }), baseline), "Swipe could not apply");
+        };
+        const auto event = [&](float x) {
+            const juce::Point<float> point { x, 80.0f };
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &lanes, &lanes, now, point, now, 1, false);
+        };
+        lanes.mouseDown(event(240.0f));
+        lanes.mouseDrag(event(505.0f));
+        require(selected == "test-take-2" && controller_.snapshot().revision == baseline.revision,
+            "Swipe preview changed the project or selected the wrong take");
+        lanes.mouseUp(event(505.0f));
+        const auto after = controller_.snapshot();
+        const auto& sections = after.project->takeGroups.at("test-swipe").sections;
+        require(sections.size() == 3 && sections[1].takeId == "test-take-2" && after.revision == baseline.revision + 1,
+            "Swipe did not select the range with one edit");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *baseline.project
+            && controller_.execute(project::Undo {}) && *controller_.snapshot().project == *original.project,
+            "Swipe and test fixture did not restore correctly");
     }
 
     void verifyClipSelection()

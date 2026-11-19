@@ -210,7 +210,35 @@ private:
                         w.controller().setPlaybackLoop({}, { 3840 });
                         w.controller().togglePunchRecording();
                     } },
+                    { "linked-comping", [](Workspace& w) {
+                        auto& projectController = w.controller();
+                        const auto source = projectController.snapshot();
+                        project::Apply edit;
+                        for (const auto& [id, clip] : source.project->audioClips) {
+                            const auto rate = source.project->assets.at(clip.assetHash).sampleRateHz;
+                            project::TakeGroup group;
+                            group.trackId = clip.trackId;
+                            group.captureGroup = "snapshot-linked-capture";
+                            group.takeOrder = { id + "-first", id + "-next", id + "-last" };
+                            for (std::size_t index = 0; index < group.takeOrder.size(); ++index) {
+                                const auto offset = static_cast<std::int64_t>(index) * rate;
+                                const auto length = index == 2 ? rate / 2 : rate;
+                                group.audioTakes.emplace(group.takeOrder[index], project::AudioClip {
+                                    clip.trackId, clip.assetHash, {}, { offset }, { length } });
+                            }
+                            group.sections = {
+                                { group.takeOrder[0], {}, { 480 } },
+                                { group.takeOrder[1], { 480 }, { 1440 } },
+                                { group.takeOrder[0], { 1440 }, { 1920 } }
+                            };
+                            edit.commands.emplace_back(project::Put<project::TakeGroup> { "snapshot-comp-" + id, std::move(group) });
+                        }
+                        projectController.execute(std::move(edit));
+                        w.openDetail(Workspace::DetailTab::takes);
+                    } },
                     { "branch-picker", [](Workspace& w) {
+                        const auto fixture = w.controller().snapshot();
+                        if (!fixture.project->takeGroups.empty()) w.controller().execute(project::Undo {});
                         auto transport = w.controller().transportSettings();
                         transport.loop.reset();
                         transport.punch = false;

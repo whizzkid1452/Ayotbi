@@ -434,6 +434,60 @@ void testSongForm()
         "Unsafe bar boundaries or a destination inside the selected section were accepted");
 }
 
+void testLinkedComp()
+{
+    auto original = fixture();
+    original.schemaVersion = cycleTakeProjectSchema;
+    original.tracks.emplace("backing", Track { "Backing" });
+    original.routes.emplace("backing-output", Route { "backing" });
+    original.trackOrder.push_back("backing");
+    for (const auto& track : { Id("vocal"), Id("backing") }) {
+        auto first = original.audioClips.at("vocal-clip");
+        first.trackId = track;
+        first.position = {};
+        first.fadeIn = first.fadeOut = {};
+        auto second = first;
+        if (track == "backing") second.sourceLength = { 24000 };
+
+        TakeGroup group;
+        group.trackId = track;
+        group.captureGroup = "linked-capture";
+        group.takeOrder = { track + "-pass-1", track + "-pass-2" };
+        group.audioTakes.emplace(group.takeOrder[0], first);
+        group.audioTakes.emplace(group.takeOrder[1], second);
+        group.sections = { { group.takeOrder[0], {}, { 1920 }, true } };
+        original.takeGroups.emplace(track + "-group", std::move(group));
+    }
+
+    Editor editor(original, "linked-comp");
+    const auto apply = [&](TakeEdit edit) {
+        const auto revision = editor.snapshot().revision;
+        auto plan = planLinkedCompEdit(*editor.snapshot().project, edit);
+        if (const auto* issues = std::get_if<ValidationIssues>(&plan)) throw std::runtime_error(issues->front().message);
+
+        return editor.execute({ "comp-" + std::to_string(revision), "linked-comp", revision, std::get<Apply>(std::move(plan)) }).accepted;
+    };
+    const ReplaceCompRange swipe { "vocal-group", { "vocal-pass-2", { 240 }, { 720 } } };
+    require(apply(swipe), "A supported linked swipe did not commit");
+    for (const auto& [id, group] : editor.snapshot().project->takeGroups) {
+        (void)id;
+        require(group.sections.size() == 3 && group.sections[1] == TakeSection { group.takeOrder[1], { 240 }, { 720 } },
+            "Linked comp did not select the same pass and interval on each track");
+    }
+    require(editor.execute({ "undo-comp", "linked-comp", 1, Undo {} }).accepted && *editor.snapshot().project == original,
+        "One Undo did not restore both tracks");
+    require(std::holds_alternative<ValidationIssues>(planLinkedCompEdit(original,
+        ReplaceCompRange { "vocal-group", { "vocal-pass-2", { 480 }, { 1200 } } })),
+        "Linked swipe accepted a range missing from a shorter take");
+
+    require(apply(UseWholeTake { "vocal-group", "vocal-pass-2" }), "Linked whole take selection failed");
+    for (const auto& [id, group] : editor.snapshot().project->takeGroups) {
+        (void)id;
+        require(group.sections.size() == 1 && group.sections.front().takeId == group.takeOrder[1]
+            && group.sections.front().end == Ticks { 960 }, "Linked whole take did not use a shared end");
+    }
+}
+
 void testDeepRouting()
 {
     Project p;
@@ -463,6 +517,7 @@ int main()
         testMusicalKey();
         testTrackFolders();
         testSongForm();
+        testLinkedComp();
         testDeepRouting();
         std::cout << checks << " project checks passed\n";
         return 0;

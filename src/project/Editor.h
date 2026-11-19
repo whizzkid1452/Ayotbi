@@ -39,7 +39,12 @@ using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,
     Put<Route>, Erase<Route>, Put<AutomationLane>, Erase<AutomationLane>,
     Put<TimelineMarker>, Erase<TimelineMarker>, Put<TakeGroup>, Erase<TakeGroup>, SetMusicalKey,
     Put<TrackFolder>, Erase<TrackFolder>>;
-struct Apply { std::vector<Command> commands; };
+struct Apply {
+    std::vector<Command> commands;
+    // For a preset replacement, Undo must restore the full live state
+    // captured before the file was applied.
+    std::optional<Put<Plugin>> pluginUndoState {};
+};
 struct Undo {};
 struct Redo {};
 using EditAction = std::variant<Apply, Undo, Redo>;
@@ -72,6 +77,7 @@ struct EditPreview {
     ProjectSnapshot source;
     std::shared_ptr<const Project> candidate;
     std::vector<std::string> changedPaths;
+    std::shared_ptr<const Project> undoProject;
 };
 
 using EditPreviewResult = std::variant<EditPreview, ValidationIssues>;

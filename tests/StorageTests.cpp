@@ -1,3 +1,4 @@
+#include "storage/PluginPreset.h"
 #include "storage/ProjectStore.h"
 
 #include <fstream>
@@ -249,6 +250,30 @@ void testProcessTermination()
 }
 #endif
 }
+void testPortablePreset()
+{
+    TempDirectory folder;
+    const auto path = folder.path / "보컬.ayotbi-preset";
+    CapturedPluginState preset;
+    preset.identifier = "VST3-snapshot";
+    preset.bytes = { '\0', '\n', 'a', static_cast<char>(0xff) };
+    preset.parameters = { { "gain", 0.75 }, { "mix", 0.5 } };
+    require(std::holds_alternative<std::monostate>(writePluginPreset(path, preset)), "Portable preset could not be saved");
+    const auto reopened = std::get<CapturedPluginState>(readPluginPreset(path));
+    require(reopened.format == preset.format && reopened.identifier == preset.identifier && reopened.bytes == preset.bytes
+        && reopened.parameters == preset.parameters, "Portable preset lost opaque bytes or parameter IDs");
+
+    auto invalid = preset;
+    invalid.parameters["gain"] = 4.0;
+    require(std::holds_alternative<StoreError>(writePluginPreset(path, invalid))
+        && std::get<CapturedPluginState>(readPluginPreset(path)).bytes == preset.bytes, "Invalid preset overwrote the existing file");
+    std::fstream damaged(path, std::ios::binary | std::ios::in | std::ios::out);
+    damaged.seekp(-1, std::ios::end);
+    damaged.put('z');
+    damaged.close();
+    require(std::holds_alternative<StoreError>(readPluginPreset(path)), "Preset reader accepted altered state bytes");
+}
+
 void testCancelledContent()
 {
     TempDirectory temp;
@@ -266,7 +291,7 @@ void testCancelledContent()
 int main()
 {
     try {
-        testContentAndSave(); testInterruptedSaves(); testSampleTimingRecovery(); testRecoveryValidationAndLock(); testCancelledContent();
+        testContentAndSave(); testInterruptedSaves(); testSampleTimingRecovery(); testRecoveryValidationAndLock(); testCancelledContent(); testPortablePreset();
 #ifndef _WIN32
         testWriteFailure(); testProcessTermination();
 #endif

@@ -251,6 +251,15 @@ private:
                         w.showBranchPicker();
                     } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
+                    { "vst3-presets", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        auto& projectController = w.controller();
+                        projectController.addMidiTrack();
+                        const auto track = projectController.snapshot().project->trackOrder.back();
+                        w.timeline().selectTrack(track);
+                        w.openDetail(Workspace::DetailTab::device);
+                        projectController.scanInstrument(plugins::bundledSine(), track);
+                    } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
 
                 };
@@ -265,6 +274,7 @@ private:
     void capture()
     {
         static constexpr std::array sizes { std::pair { 1100, 620 }, std::pair { 1460, 760 }, std::pair { 2560, 1440 } };
+        if (workspace_->controller().busy()) return;
         if (waitTicks_ > 0) { --waitTicks_; return; }
 
         if (shot_ >= shots_.size()) {

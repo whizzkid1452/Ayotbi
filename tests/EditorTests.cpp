@@ -32,6 +32,45 @@ Apply createTrack()
     return { { Put<Track> { "audio", Track { "보컬" } }, SetTrackOrder { { "audio" } },
                Put<Route> { "output", Route { "audio" } } } };
 }
+void testPresetUndoState()
+{
+    auto source = emptyProject();
+    source.trackOrder = { "audio" };
+    Track track { "Preset track" };
+    track.pluginChain = { "native" };
+    source.tracks.emplace("audio", std::move(track));
+    source.routes.emplace("output", Route { "audio" });
+    Plugin preset;
+    preset.identifier = "VST3:hosted";
+    preset.stateHash = std::string(64, 'a');
+    preset.parameters.emplace("gain", 0.5);
+    source.plugins.emplace("native", preset);
+
+    auto live = preset;
+    live.stateHash = std::string(64, 'b');
+    const Apply replace { { Put<Plugin> { "native", preset, PutMode::replace } },
+        Put<Plugin> { "native", live, PutMode::replace } };
+    Editor editor(source, "activation-a");
+    const auto operation = request("preset", 0, replace);
+    const auto rejected = editor.execute(request("preset-failed", 0, replace), [](const ProjectSnapshot&) {
+        return ValidationIssues { { "engine", "refused", "could not load" } };
+    });
+    expectError(rejected, "refused");
+    require(*editor.snapshot().project == source && !editor.canUndo(), "Rejected preset modified history");
+
+    const auto result = editor.execute(operation);
+    require(result.accepted && result.revision == 1 && result.changedPaths == std::vector<std::string> { "plugins/native" },
+        "An opaque live change must be replaced even when the preset matches the stored document");
+    require(editor.execute(operation) == result, "Repeating a preset request applied it twice");
+    auto altered = replace;
+    altered.pluginUndoState->value.stateHash = std::string(64, 'c');
+    expectError(editor.execute(request("preset", 0, altered)), "request_id_conflict");
+    require(editor.execute(request("undo-preset", 1, Undo {})).accepted && editor.snapshot().project->plugins.at("native") == live
+        && !editor.canUndo(), "One Undo did not restore the selected plugin's opaque live state");
+    require(editor.execute(request("redo-preset", 2, Redo {})).accepted && *editor.snapshot().project == source,
+        "Redo could not restore the replacement");
+}
+
 void testPluginChainEdit()
 {
     auto source = emptyProject();
@@ -288,7 +327,7 @@ void testLimitsAndGenerations()
 int main()
 {
     try {
-        testPluginChainEdit(); testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations(); testUndoGroups();
+        testPresetUndoState(); testPluginChainEdit(); testAtomicHistory(); testAllObjectCommandsAndPins(); testInvalidRequests(); testLimitsAndGenerations(); testUndoGroups();
         std::cout << checks << " editor checks passed\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "Editor test failed after " << checks << " checks: " << e.what() << '\n'; return 1;

@@ -3,6 +3,8 @@
 #include "desktop/DesktopController.h"
 #include "project/TimeGrid.h"
 #include "render/RenderJob.h"
+#include "storage/JuceFilePath.h"
+#include "storage/PluginPreset.h"
 
 #include <array>
 #include <cmath>
@@ -103,7 +105,10 @@ public:
     }
 
 private:
-    enum class Phase { audio, midi, instrument, saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered };
+    enum class Phase {
+        audio, midi, instrument, presetSaved, presetEdited, presetApplied, wrongPresetRejected,
+        saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered
+    };
 
     void arrangeAudio()
     {
@@ -141,6 +146,23 @@ private:
         midiTrack_ = source.project->midiClips.begin()->second.trackId;
         controller_->scanInstrument(plugins::bundledSine(), midiTrack_);
         phase_ = Phase::instrument;
+    }
+
+    void exportPreset()
+    {
+        const auto source = controller_->snapshot();
+        require(source.project->plugins.size() == 1 && controller_->hasTrackInstrument(midiTrack_, source),
+            "The VST3 is not ready for preset capture");
+        presetPlugin_ = source.project->plugins.begin()->first;
+        const auto controls = controller_->pluginParameters(presetPlugin_);
+        const auto gain = std::ranges::find_if(controls, [](const auto& entry) { return entry.second == "Gain"; });
+        require(gain != controls.end(), "The preset fixture needs the VST3 gain control");
+        presetParameter_ = gain->first;
+        const auto value = controller_->pluginParameterValue(presetPlugin_, presetParameter_);
+        require(value.has_value(), "The runtime gain value is missing");
+        originalGain_ = *value;
+        controller_->exportPluginPreset(presetPlugin_, presetFile_, source);
+        phase_ = Phase::presetSaved;
     }
 
     void saveSong()
@@ -284,6 +306,45 @@ private:
                 loadInstrument();
                 break;
             case Phase::instrument:
+                exportPreset();
+                break;
+            case Phase::presetSaved: {
+                const auto preset = stored(storage::readPluginPreset(storage::filePath(presetFile_)));
+                require(!preset.bytes.empty() && std::abs(preset.parameters.at(presetParameter_) - originalGain_) < 0.001,
+                    "VST3 preset did not capture the original state bytes and gain");
+                auto wrong = preset;
+                wrong.identifier = "another-vst3";
+                (void)stored(storage::writePluginPreset(storage::filePath(wrongPreset_), wrong));
+                controller_->setPluginParameter(presetPlugin_, presetParameter_, editedGain_, controller_->snapshot());
+                phase_ = Phase::presetEdited;
+                break;
+            }
+            case Phase::presetEdited: {
+                const auto source = controller_->snapshot();
+                const auto& controls = source.project->plugins.at(presetPlugin_).parameterSettings();
+                const auto edited = controls.find(presetParameter_);
+                if (edited == controls.end() || std::abs(edited->second - editedGain_) >= 0.001) return;
+
+                controller_->applyPluginPreset(presetPlugin_, presetFile_, source);
+                phase_ = Phase::presetApplied;
+                break;
+            }
+            case Phase::presetApplied: {
+                const auto check = [&](double gain) {
+                    const auto actual = controller_->pluginParameterValue(presetPlugin_, presetParameter_);
+                    return actual && std::abs(*actual - gain) < 0.001;
+                };
+                require(check(originalGain_) && controller_->snapshot().project->plugins.at(presetPlugin_).stateHash,
+                    "Applying the preset did not replace the runtime state");
+                require(controller_->execute(project::Undo {}) && check(editedGain_), "Preset Undo did not restore the live gain");
+                require(controller_->execute(project::Redo {}) && check(originalGain_), "Preset Redo did not restore the applied gain");
+                presetApplied_ = controller_->snapshot().project;
+                controller_->applyPluginPreset(presetPlugin_, wrongPreset_, controller_->snapshot());
+                phase_ = Phase::wrongPresetRejected;
+                break;
+            }
+            case Phase::wrongPresetRejected:
+                require(controller_->snapshot().project == presetApplied_, "A preset from a different VST3 changed the project");
                 saveSong();
                 break;
             case Phase::saveAndRender: {
@@ -365,7 +426,11 @@ private:
     const juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-song-" + juce::Uuid().toString());
     const juce::File song_ = root_.getChildFile("song"), output_ = root_.getChildFile("exports");
     std::unique_ptr<DesktopController> controller_;
-    project::Id audioTrack_, midiTrack_;
+    project::Id audioTrack_, midiTrack_, presetPlugin_, presetParameter_;
+    const juce::File presetFile_ = root_.getChildFile("original.ayotbi-preset"), wrongPreset_ = root_.getChildFile("wrong.ayotbi-preset");
+    std::shared_ptr<const project::Project> presetApplied_;
+    double originalGain_ = 0.0;
+    static constexpr float editedGain_ = 0.7f;
     storage::StoredProject saved_;
     project::RenderSettings settings_;
     juce::File lastVerifiedFolder_;

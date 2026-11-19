@@ -210,6 +210,8 @@ public:
     bool removePlugin(const project::Id& track, const project::Id& plugin, const project::ProjectSnapshot&);
     bool replacePlugin(const project::Id& track, const project::Id& plugin, const std::string& identity, const project::ProjectSnapshot&);
     bool openPluginEditor(const project::Id&, const project::ProjectSnapshot& expected);
+    void exportPluginPreset(const project::Id&, const juce::File&, const project::ProjectSnapshot& expected);
+    void applyPluginPreset(const project::Id&, const juce::File&, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::vector<std::pair<std::string, juce::String>> pluginParameters(const project::Id&) const;
     void setPluginParameter(const project::Id&, const std::string&, float, const project::ProjectSnapshot& expected);
     [[nodiscard]] std::optional<float> pluginParameterValue(const project::Id&, const std::string&) const;
@@ -285,6 +287,7 @@ private:
     void refreshPluginEditorAvailability();
     void schedulePluginParameterEdits();
     bool applyPluginParameterEdits();
+    storage::StoreResult<storage::CapturedPluginState> capturePresetState(const project::Id&, const project::ProjectSnapshot& expected);
     std::deque<PluginParameterEdit> pluginParameterEdits_;
     bool flushingPluginParameters_ = false;
     bool pluginParameterUpdateScheduled_ = false;

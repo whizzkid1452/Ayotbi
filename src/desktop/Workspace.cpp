@@ -873,19 +873,20 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
     const auto source = controller_.snapshot();
     switch (index) {
         case 0: {
+            const auto canOpen = controller_.projectOpeningAvailable();
             add(tr("새 프로젝트"), [](Workspace& w) { w.createDefaultProject(); }, available);
             add(tr("빈 프로젝트 만들기"), [](Workspace& w) { w.controller_.createProject(); }, available);
             add(tr("프로젝트 템플릿…"), [](Workspace& w) { w.showProjectTemplates(); }, available);
-            add(tr("프로젝트 열기…"), [](Workspace& w) { w.chooseOpenProject(); }, available);
+            add(tr("프로젝트 열기…"), [](Workspace& w) { w.chooseOpenProject(); }, canOpen);
             juce::PopupMenu recent;
             for (const auto& path : recentProjects_) {
                 if (!juce::File::isAbsolutePath(path)) continue;
 
                 const auto folder = juce::File(path);
-                recent.addItem(folder.getFileName(), available && folder.getChildFile("project.json").existsAsFile(),
+                recent.addItem(folder.getFileName(), canOpen && folder.getChildFile("project.json").existsAsFile(),
                     false, [safe, folder] { if (safe) safe->openProject(folder); });
             }
-            menu.addSubMenu(tr("최근 프로젝트"), recent, recent.getNumItems() > 0);
+            menu.addSubMenu(tr("최근 프로젝트"), recent, canOpen && recent.getNumItems() > 0);
             menu.addSeparator();
             addButton(save_, false, ShortcutAction::save);
             add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);

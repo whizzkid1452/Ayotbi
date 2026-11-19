@@ -1,6 +1,7 @@
 #include "RenderWorkflow.h"
 #include "desktop/DesktopController.h"
 #include "desktop/SamplePreview.h"
+#include "desktop/Workspace.h"
 #include "engine/ProjectEngineBehaviour.h"
 #include "engine/DeviceUpdates.h"
 #include "project/SongForm.h"
@@ -42,7 +43,7 @@ private:
 class Workflow final : public juce::Timer {
 public:
     Workflow(juce::File plugin, std::function<void(bool, juce::String)> completion) : plugin_(plugin), completion_(std::move(completion)) { startTimerHz(50); }
-    ~Workflow() override { stopTimer(); controller_.reset(); session_.reset(); engine_.reset(); root_.deleteRecursively(); }
+    ~Workflow() override { stopTimer(); workspace_.reset(); session_.reset(); engine_.reset(); root_.deleteRecursively(); }
 private:
     void prepare()
     {
@@ -628,7 +629,11 @@ private:
         project::Project plain; plain.id = "plain";
         storage::ProjectStore plainStore(root_.getChildFile("plain").getFullPathName().toStdString());
         stored(plainStore.save({ std::make_shared<const project::Project>(plain), "plain-generation", 0 }, {}));
-        controller_ = std::make_unique<DesktopController>(root_.getChildFile("empty")); controller_->openRenderedProject(full_.folder);
+
+        juce::ScopedValueSetter settingsFolder(Workspace::settingsFolder, juce::String("Ayotbi Render Workflow"));
+        workspace_ = std::make_unique<Workspace>(root_.getChildFile("empty"));
+        controller_ = &workspace_->controller();
+        controller_->openRenderedProject(full_.folder);
     }
     void timerCallback() override
     {
@@ -638,6 +643,16 @@ private:
             if (controller_->busy()) return;
             if (stage_ == 1) {
                 require(controller_->renderListening() && *controller_->snapshot().project == source_ && !controller_->dirty(), "Render listening changed original model or failed activation: " + controller_->status().toStdString());
+                const auto projectMenu = workspace_->getMenuForIndex(0, {});
+                bool openEnabled = false;
+                bool saveDisabled = false;
+                for (juce::PopupMenu::MenuItemIterator item(projectMenu); item.next();) {
+                    if (item.getItem().text == juce::String::fromUTF8("프로젝트 열기…")) openEnabled = item.getItem().isEnabled;
+                    if (item.getItem().text.upToFirstOccurrenceOf("\t", false, false) == juce::String::fromUTF8("저장"))
+                        saveDisabled = !item.getItem().isEnabled;
+                }
+                require(openEnabled && saveDisabled, "Render listening must allow opening a project while keeping save disabled");
+
                 const auto before = controller_->snapshot(); require(!controller_->execute(project::Apply { { project::SetSettings { "changed", 960, 48000, 0 } } }), "Render listening accepted edit");
                 controller_->save(); controller_->saveRecovery(); require(!controller_->recoveryWriting() && controller_->snapshot().project == before.project, "Render listening saved/captured missing plugins");
                 controller_->startMidiInput("unavailable", "a", true); require(!controller_->inputActive(), "Render listening opened MIDI input");
@@ -882,7 +897,8 @@ private:
     juce::File song_ = root_.getChildFile("song");
     engine::PluginRegistry registry_; std::unique_ptr<te::Engine> engine_; std::unique_ptr<session::ProjectSession> session_;
     project::Project source_; std::string documentHash_; std::atomic<float> progress_ { 0 }; render::VerifiedRender full_;
-    juce::MemoryBlock bytes_; std::unique_ptr<DesktopController> controller_; int stage_ = 0; double deadline_ = 0;
+    juce::MemoryBlock bytes_; std::unique_ptr<Workspace> workspace_; DesktopController* controller_ = nullptr;
+    int stage_ = 0; double deadline_ = 0;
 };
 }
 std::unique_ptr<juce::Timer> startRenderWorkflow(juce::File plugin, std::function<void(bool, juce::String)> completion)

@@ -71,6 +71,7 @@ public:
     [[nodiscard]] const juce::File& folder() const { return folder_; }
     [[nodiscard]] bool busy() const { return busy_ || preparingRuntime_ || rendering_ || versionWriting_ || checkpointPending_ || playbackRequest_.has_value() || automationRecording(); }
     [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_ || mediaMoving_; }
+    [[nodiscard]] bool projectOpeningAvailable() const { return !busy() && !inputActive() && !mediaMoving_; }
     [[nodiscard]] bool renderListening() const { return renderListening_; }
     [[nodiscard]] bool rendering() const { return rendering_; }
     [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }

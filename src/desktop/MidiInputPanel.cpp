@@ -3,16 +3,33 @@
 #include "PianoRollPanel.h"
 #include "WorkspaceColours.h"
 
+#include <algorithm>
+
 namespace ayotbi::desktop {
 namespace {
+
+constexpr std::pair<project::GridDivision, const char*> inputDivisions[] {
+    { project::GridDivision::off, "끄기" },
+    { project::GridDivision::eighth, "1/8" },
+    { project::GridDivision::sixteenth, "1/16" },
+    { project::GridDivision::thirtySecond, "1/32" },
+    { project::GridDivision::eighthTriplet, "1/8T" },
+    { project::GridDivision::sixteenthTriplet, "1/16T" }
+};
+
 class MidiInputPanel final : public InputPanel, private juce::Timer, private juce::MidiKeyboardState::Listener {
 public:
     explicit MidiInputPanel(DesktopController& controller, TrackSelection selection = {})
         : controller_(controller), selection_(std::move(selection)), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
-        setSize(720, 530);
+        setSize(720, 564);
         controller_.prepareKeyboard(); keys_.addListener(this);
-        for (auto* combo : { &input_, &target_, &instrument_ }) addAndMakeVisible(combo);
+        for (auto* combo : { &input_, &target_, &instrument_, &inputGrid_, &overdub_ }) addAndMakeVisible(combo);
+        inputGrid_.setTitle(juce::String::fromUTF8("입력 퀀타이즈"));
+        overdub_.setTitle(juce::String::fromUTF8("새 클립 녹음 또는 선택 클립 덧녹음"));
+        for (const auto& [division, label] : inputDivisions)
+            inputGrid_.addItem(juce::String::fromUTF8(label), static_cast<int>(division));
+        inputGrid_.setSelectedId(static_cast<int>(project::GridDivision::off), juce::dontSendNotification);
         input_.setTitle(juce::String::fromUTF8("MIDI 입력 장치")); target_.setTitle(juce::String::fromUTF8("MIDI 녹음 트랙"));
         instrument_.setTitle(juce::String::fromUTF8("연결할 악기"));
         for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &export_, &piano_ }) addAndMakeVisible(button);
@@ -48,7 +65,11 @@ public:
         keyboard_.setKeyWidth(24); keyboard_.setOctaveForMiddleC(4);
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
-        target_.onChange = [this] { if (selection_.select && !targetId().empty()) selection_.select(targetId()); };
+        target_.onChange = [this] {
+            const auto id = targetId();
+            updateOverdub(*controller_.snapshot().project, id);
+            if (selection_.select && !id.empty()) selection_.select(id);
+        };
         updateTracks(false); timerCallback(); startTimerHz(5);
     }
     ~MidiInputPanel() override { stopTimer(); releaseKeys(); keys_.removeListener(this); }
@@ -60,16 +81,19 @@ public:
         const juce::String labels[] { juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("MIDI 트랙"), juce::String::fromUTF8("검사된 악기") };
         for (int index = 0; index < 3; ++index) g.drawText(labels[index], 24, 68 + index * 44, 110, 30, juce::Justification::centredLeft);
         g.setColour(workspaceColours::secondary);
-        g.drawFittedText(juce::String::fromUTF8("화면 건반은 Ayotbi Keyboard를 선택하세요. 마이크 권한은 필요하지 않습니다.\n노트 위치·길이·벨로시티 저장 · CC·페달·피치벤드는 원본 MIDI 파일로만 보존"), 24, 244, 672, 42, juce::Justification::centredLeft, 2);
+        g.drawText(juce::String::fromUTF8("입력 퀀타이즈"), 24, 244, 110, 30, juce::Justification::centredLeft);
+        g.drawText(juce::String::fromUTF8("녹음 대상"), 292, 244, 92, 30, juce::Justification::centredLeft);
+        g.drawFittedText(juce::String::fromUTF8("화면 건반은 Ayotbi Keyboard를 선택하세요. 덧녹음은 클립 안에서 시작합니다."), 24, 286, 672, 32, juce::Justification::centredLeft, 2);
     }
     void resized() override
     {
         input_.setBounds(144, 68, 552, 30); target_.setBounds(144, 112, 432, 30); newTrack_.setBounds(588, 112, 108, 30);
         instrument_.setBounds(144, 156, 432, 30); connect_.setBounds(588, 156, 108, 30);
         sine_.setBounds(144, 200, 216, 30); scan_.setBounds(372, 200, 204, 30); piano_.setBounds(588, 200, 108, 30);
-        record_.setBounds(24, 300, 214, 36); listen_.setBounds(252, 300, 214, 36); stop_.setBounds(480, 300, 216, 36);
-        keyboard_.setBounds(24, 354, 672, 96);
-        export_.setBounds(24, 470, 174, 32); status_.setBounds(212, 458, 484, 64);
+        inputGrid_.setBounds(144, 244, 128, 30); overdub_.setBounds(388, 244, 308, 30);
+        record_.setBounds(24, 330, 214, 36); listen_.setBounds(252, 330, 214, 36); stop_.setBounds(480, 330, 216, 36);
+        keyboard_.setBounds(24, 384, 672, 96);
+        export_.setBounds(24, 500, 174, 32); status_.setBounds(212, 488, 484, 64);
     }
     bool canStartInput() const override
     {
@@ -83,6 +107,7 @@ public:
         if (found == targets_.end()) return false;
 
         target_.setSelectedId(static_cast<int>(found - targets_.begin()) + 1, juce::dontSendNotification);
+        updateOverdub(*controller_.snapshot().project, id);
         return true;
     }
 
@@ -100,7 +125,48 @@ private:
     void start(bool record)
     {
         const auto index = input_.getSelectedItemIndex();
-        if (index >= 0 && index < static_cast<int>(devices_.size())) controller_.startMidiInput(devices_[static_cast<std::size_t>(index)].id, targetId(), record);
+        if (index < 0 || index >= static_cast<int>(devices_.size())) return;
+
+        project::MidiCaptureOptions options;
+        if (record) {
+            const auto source = controller_.snapshot();
+            options.inputGrid = project::gridStep(*source.project,
+                static_cast<project::GridDivision>(inputGrid_.getSelectedId())).value_or(project::Ticks {});
+            const auto clip = overdub_.getSelectedItemIndex() - 1;
+            if (clip >= 0 && clip < static_cast<int>(overdubIds_.size())) options.overdubClip = overdubIds_[static_cast<std::size_t>(clip)];
+        }
+        controller_.startMidiInput(devices_[static_cast<std::size_t>(index)].id, targetId(), record, std::move(options));
+    }
+
+    void updateOverdub(const project::Project& project, const project::Id& track)
+    {
+        const auto index = overdub_.getSelectedItemIndex() - 1;
+        const auto current = index >= 0 && index < static_cast<int>(overdubIds_.size())
+            ? overdubIds_[static_cast<std::size_t>(index)] : project::Id {};
+        overdub_.clear(juce::dontSendNotification);
+        overdubIds_.clear();
+        overdub_.addItem(juce::String::fromUTF8("새 MIDI 클립"), 1);
+        overdub_.setSelectedId(1, juce::dontSendNotification);
+
+        std::vector<std::pair<project::Ticks, project::Id>> clips;
+        for (const auto& [id, clip] : project.midiClips)
+            if (clip.trackId == track) clips.emplace_back(clip.position, id);
+        std::ranges::sort(clips);
+
+        for (const auto& [position, id] : clips) {
+            overdubIds_.push_back(id);
+            const auto item = static_cast<int>(overdubIds_.size()) + 1;
+            const auto& pattern = project.patterns.at(project.midiClips.at(id).patternId);
+            overdub_.addItem(juce::String::fromUTF8("덧녹음 · ") + juce::String::fromUTF8("시작 박 ")
+                + juce::String(1.0 + static_cast<double>(position.value) / project.ticksPerQuarter, 2)
+                + juce::String::fromUTF8(" · 노트 ") + juce::String(static_cast<juce::int64>(pattern.notes.size())), item);
+            if (current == id) overdub_.setSelectedId(item, juce::dontSendNotification);
+        }
+
+        for (const auto& item : inputDivisions)
+            inputGrid_.setItemEnabled(static_cast<int>(item.first), project::gridStep(project, item.first).has_value());
+        if (!inputGrid_.isItemEnabled(inputGrid_.getSelectedId()))
+            inputGrid_.setSelectedId(static_cast<int>(project::GridDivision::off), juce::dontSendNotification);
     }
     void handleNoteOn(juce::MidiKeyboardState*, int, int pitch, float velocity) override { controller_.sendKeyboardNote(pitch, velocity, true); }
     void handleNoteOff(juce::MidiKeyboardState*, int, int pitch, float) override { controller_.sendKeyboardNote(pitch, 0, false); }
@@ -126,6 +192,7 @@ private:
         }
         if (last || target_.getSelectedId() == 0) target_.setSelectedId(targets_.empty() ? 0 : (last ? static_cast<int>(targets_.size()) : 1), juce::dontSendNotification);
         if (last && !targets_.empty() && selection_.select) selection_.select(targets_.back());
+        updateOverdub(*source.project, targetId());
         generation_ = source.generation; revision_ = source.revision;
     }
     void timerCallback() override
@@ -156,7 +223,8 @@ private:
         }
         const bool available = !controller_.busy() && !controller_.inputActive();
         for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_ }) button->setEnabled(available);
-        for (auto* combo : { &input_, &target_, &instrument_ }) combo->setEnabled(available);
+        for (auto* combo : { &input_, &target_, &instrument_, &inputGrid_ }) combo->setEnabled(available);
+        overdub_.setEnabled(available && !overdubIds_.empty());
         stop_.setEnabled(controller_.inputActive()); export_.setEnabled(available && controller_.hasPendingMidiBackup());
         piano_.setEnabled(available);
         keyboard_.setEnabled(controller_.midiInputActive());
@@ -167,7 +235,7 @@ private:
     TrackSelection selection_;
     project::Id lastTrackSelection_;
 
-    juce::ComboBox input_, target_, instrument_;
+    juce::ComboBox input_, target_, instrument_, inputGrid_, overdub_;
     juce::MidiKeyboardState keys_;
     juce::MidiKeyboardComponent keyboard_;
     juce::TextButton newTrack_ { juce::String::fromUTF8("트랙 추가") }, connect_ { juce::String::fromUTF8("악기 연결") },
@@ -176,7 +244,7 @@ private:
         export_ { juce::String::fromUTF8("보존 원본 내보내기") }, piano_ { juce::String::fromUTF8("피아노롤") };
     juce::Label status_;
     std::vector<MidiDeviceChoice> devices_;
-    std::vector<project::Id> targets_;
+    std::vector<project::Id> targets_, overdubIds_;
     std::vector<std::string> instruments_;
     project::Id generation_;
     project::Revision revision_ = std::numeric_limits<project::Revision>::max();

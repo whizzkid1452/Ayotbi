@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 
 namespace ayotbi::desktop {
 namespace {
@@ -335,9 +336,44 @@ void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int hor
         g.drawText(juce::String(label * labelStep + 1, 0), x + 4, area.getY(), 60, area.getHeight(), juce::Justification::centredLeft);
     }
 }
+void PianoRoll::insertStepNote(int pitch)
+{
+    if (controller_.playing() || controller_.busy() || controller_.automationRecording() || controller_.editingLocked())
+        return;
+
+    const auto source = controller_.snapshot();
+    const auto& project = *source.project;
+    const auto found = project.midiClips.find(clipId_);
+    if (found == project.midiClips.end()) return;
+
+    const auto at = project::ticksAtSeconds(project, controller_.positionSeconds());
+    const auto& clip = found->second;
+    if (!at || *at < clip.position) return;
+
+    const auto offset = at->value - clip.position.value;
+    if (offset >= clip.length.value) return;
+
+    const auto step = snapStep(project).value;
+    const auto length = std::min(clip.length.value - offset, step > 0 ? step : std::max(1, project.ticksPerQuarter / 4));
+    const auto id = juce::Uuid().toString().toStdString();
+    const project::Note note { { clip.sourceOffset.value + offset }, { length }, pitch, 100 };
+    if (!controller_.editMidi(project::AddMidiNote { clipId_, id, note }, source)) return;
+
+    const auto advance = std::min(length, std::numeric_limits<std::int64_t>::max() - at->value);
+    controller_.seek(project::secondsAtTicks(project, { at->value + advance }));
+    selectNotes({ id });
+    refresh();
+}
+
 void PianoRoll::mouseDown(const juce::MouseEvent& event)
 {
-    if (controller_.inputActive() || event.y < rulerHeight || event.x < keyWidth) return;
+    if (controller_.inputActive() || event.y < rulerHeight) return;
+    if (event.x < keyWidth) {
+        if (stepInput_ && event.mods.isLeftButtonDown())
+            insertStepNote(pitchAtY(event.y));
+        return;
+    }
+
     grabKeyboardFocus(); const auto source = controller_.snapshot(); const auto* current = pattern(source);
     if (!current) return;
     project::Id hit;

@@ -29,6 +29,46 @@ void reject(const Project& project, MidiEdit operation)
 {
     require(std::holds_alternative<ValidationIssues>(planMidiEdit(project, operation)), "Invalid MIDI edit accepted");
 }
+void testMidiCapture()
+{
+    const auto original = fixture();
+    const Pattern recorded { { 2200 },
+        { { "recorded-first", { { 100 }, { 240 }, 67, 82 } }, { "recorded-tail", { { 1950 }, { 120 }, 69, 90 } } },
+        { { "recorded-pedal", { { 60 }, 64, 127, 0 } } } };
+    const Apply capture { { Put<Pattern> { "recorded-pattern", recorded },
+        Put<MidiClip> { "recorded-clip", { "midi", "recorded-pattern", { 3800 }, {}, recorded.length } } } };
+
+    const auto quantized = std::get<Apply>(planMidiCapture(original, capture, { { 240 }, {} }));
+    const auto& snapped = std::get<Put<Pattern>>(quantized.commands.front()).value;
+    require(snapped.notes.at("recorded-first") == Note { { 40 }, { 240 }, 67, 82 }
+        && snapped.controls == recorded.controls, "Capture quantization ignored the absolute grid or changed expression");
+    require(std::get<Put<Pattern>>(capture.commands.front()).value == recorded, "Capture preparation changed the raw input");
+
+    const auto trimmed = std::get<Apply>(planMidiCapture(original, capture, { {}, Id("linked") }));
+    const auto& overdub = std::get<Put<Pattern>>(trimmed.commands.front());
+    require(trimmed.commands.size() == 1 && overdub.id == "pattern" && overdub.mode == PutMode::replace
+        && overdub.value.notes.at("recorded-first").position.value == 1020
+        && overdub.value.notes.at("recorded-tail").length.value == 10
+        && overdub.value.controls.at("recorded-pedal").position.value == 980,
+        "Overdub failed to map a trimmed clip's source range or preserve expression");
+
+    Editor editor(original, "recording");
+    require(editor.execute({ "add", "recording", 0, trimmed }).accepted
+        && editor.snapshot().project->patterns.at("pattern").notes.size() == 4
+        && editor.snapshot().project->midiClips == original.midiClips
+        && editor.snapshot().project->patterns.at("pattern").notes.at("a") == original.patterns.at("pattern").notes.at("a"),
+        "Overdub changed existing notes or created an extra clip");
+    require(editor.execute({ "undo", "recording", 1, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Overdub should undo in a single edit");
+
+    const auto both = std::get<Apply>(planMidiCapture(original, capture, { { 240 }, Id("linked") }));
+    require(std::get<Put<Pattern>>(both.commands.front()).value.notes.at("recorded-first").position.value == 960
+        && !std::get<Put<Pattern>>(both.commands.front()).value.notes.contains("recorded-tail"),
+        "Quantized overdub should discard notes beyond its clip boundary");
+    require(std::holds_alternative<ValidationIssues>(planMidiCapture(original, capture, { {}, Id("missing") })),
+        "A missing overdub clip should be rejected");
+}
+
 void run()
 {
     const auto original = fixture(); Editor editor(original, "generation"); int request = 0;
@@ -212,6 +252,6 @@ void run()
 }
 int main()
 {
-    try { run(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
+    try { run(); testMidiCapture(); std::cout << checks << " MIDI edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

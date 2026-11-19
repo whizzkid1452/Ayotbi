@@ -309,6 +309,22 @@ private:
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "Fold fixture cleanup Undo failed");
         roll.setFolded(false);
 
+        const auto beforeStep = controller_.snapshot();
+        const double previousPlayhead = controller_.positionSeconds();
+        controller_.seek(project::secondsAtTicks(*beforeStep.project, { 480 }));
+        roll.setStepInput(true);
+        roll.mouseDown(event(12, pitchY(68)));
+        require(roll.selectedNotes().size() == 1, "Step insert did not select the new note");
+        const auto stepped = controller_.snapshot();
+        const auto& stepNote = stepped.project->patterns.at("gesture-pattern").notes.at(*roll.selectedNotes().begin());
+        require(stepped.revision == beforeStep.revision + 1 && stepNote == project::Note { { 480 }, { 240 }, 68, 100 }
+            && project::ticksAtSeconds(*stepped.project, controller_.positionSeconds()) == project::Ticks { 720 },
+            "Step input did not enter at the playhead and advance one grid step");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeStep.project,
+            "Step insert Undo did not restore the previous pattern");
+        controller_.seek(previousPlayhead);
+        roll.setStepInput(false);
+
         for (int index = 0; index < 4; ++index) require(controller_.execute(project::Undo {}), "MIDI fixture cleanup Undo failed");
         require(*controller_.snapshot().project == *baseline.project, "MIDI UI fixture changed the original audio project");
     }

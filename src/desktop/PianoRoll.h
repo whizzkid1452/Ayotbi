@@ -10,6 +10,7 @@ public:
     void setClip(project::Id);
     void setComparisonClips(std::set<project::Id>);
     void setFolded(bool);
+    void setStepInput(bool enabled) { stepInput_ = enabled; }
     [[nodiscard]] int pitchAtY(int y) const;
     [[nodiscard]] int yForPitch(int pitch) const;
     void refresh();
@@ -48,6 +49,7 @@ private:
     [[nodiscard]] juce::Rectangle<float> noteRectangle(long double ticks, project::Ticks length,
         int pitch, int ticksPerQuarter) const;
     void refreshPitches(const project::Project&, const project::Pattern*);
+    void insertStepNote(int pitch);
     void paintComparison(juce::Graphics&, const project::Project&, juce::Rectangle<int> visible) const;
     DesktopController& controller_;
     project::Id clipId_;
@@ -57,7 +59,7 @@ private:
     std::array<int, 128> pitchRows_ {};
     std::array<int, 128> rowForPitch_ {};
     int rowCount_ = 128;
-    bool folded_ = false;
+    bool folded_ = false, stepInput_ = false;
     double pixelsPerQuarter_ = 48;
     long double viewStart_ = 0, activePatternOffset_ = 0;
 };

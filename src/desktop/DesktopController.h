@@ -242,7 +242,7 @@ public:
     void prepareKeyboard();
     [[nodiscard]] bool midiInputActive() const { return midiRecorder_->active(); }
     void sendKeyboardNote(int pitch, float velocity, bool on);
-    void startMidiInput(const juce::String& input, const project::Id& target, bool record);
+    void startMidiInput(const juce::String& input, const project::Id& target, bool record, project::MidiCaptureOptions = {});
     void importMidiFile(const juce::File&);
     void exportMidiFile(const juce::File&, int format);
     void exportMidiBackups(const juce::File& folder);
@@ -357,6 +357,7 @@ private:
     juce::File catalogueFile_;
     juce::String keyboardId_;
     std::vector<engine::MidiBackup> midiBackups_;
+    project::MidiCaptureOptions midiCaptureOptions_;
     bool busy_ = false;
     bool pristine_ = true;
     project::GridDivision gridDivision_ = project::GridDivision::sixteenth;

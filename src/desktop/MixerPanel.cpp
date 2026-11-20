@@ -81,8 +81,10 @@ public:
         g.setColour(overloaded_ ? workspaceColours::recordColour : workspaceColours::secondary); g.setFont(workspaceColours::captionFont());
         g.drawText(overloaded_ ? juce::String::fromUTF8("0 dBFS 도달") : "L / R", 108, 70, 58, 24, juce::Justification::centred);
         g.setColour(workspaceColours::secondary);
+        g.setFont(workspaceColours::numericFont(workspaceColours::captionSize));
         const float peak = std::max(display_[0], display_[1]);
         g.drawText(peak <= -99 ? juce::String::fromUTF8("무음") : juce::String(peak, 1) + " dBFS", 104, 364, 66, 24, juce::Justification::centred);
+        g.setFont(workspaceColours::captionFont());
         if (!track_.empty()) g.drawText(juce::String::fromUTF8("팬  L / R"), 12, 402, 150, 20, juce::Justification::centred);
     }
     void resized() override

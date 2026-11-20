@@ -22,7 +22,7 @@ public:
         addChildComponent(editor_);
         editor_.addListener(this);
         editor_.setJustification(juce::Justification::centred);
-        editor_.setFont(juce::Font(workspaceColours::strongFont(workspaceColours::labelSize)));
+        editor_.setFont(juce::Font(workspaceColours::numericFont(workspaceColours::labelSize, juce::Font::bold)));
     }
 
     std::function<juce::String(double)> format;
@@ -68,7 +68,7 @@ public:
         }
         if (editor_.isVisible()) return;
         g.setColour(!isEnabled() ? disabled : dragging_ ? accent : workspaceColours::text);
-        g.setFont(strongFont(labelSize));
+        g.setFont(numericFont(labelSize, juce::Font::bold));
         g.drawText(format(value_), getLocalBounds().reduced(4, 0), juce::Justification::centred, false);
     }
 

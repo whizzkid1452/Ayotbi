@@ -7,6 +7,10 @@ using namespace workspaceColours;
 
 AyotbiLook::AyotbiLook()
 {
+    static const bool hasDesignTypeface = juce::Font::findAllTypefaceNames().contains("Noto Sans KR");
+    if (hasDesignTypeface)
+        setDefaultSansSerifTypefaceName("Noto Sans KR");
+
     setColourScheme({ surface, background, surface, separator, text, raised, accentText, accent, text });
 
     setColour(juce::ResizableWindow::backgroundColourId, background);

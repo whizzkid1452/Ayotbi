@@ -397,7 +397,22 @@ private:
                         };
                         selectFlac(selectFlac, w);
                     } },
-                    { "workspace-layouts", [](Workspace& w) {
+                    { "render-listening", [this](Workspace& w) {
+                        originalSong_ = w.controller().folder();
+                        project::RenderSettings settings;
+                        settings.format = project::RenderFormat::flac;
+                        settings.endSeconds = 1.0;
+                        w.controller().saveAndExportAudio(settings, folder_);
+                    }, [](Workspace& w) {
+                        auto& controller = w.controller();
+                        if (!controller.lastRenderFolder().getChildFile("render.json").existsAsFile()) return false;
+                        controller.openRenderedProject(controller.lastRenderFolder());
+                        return controller.busy();
+                    } },
+                    { "workspace-layouts", [this](Workspace& w) {
+                        w.controller().open(originalSong_);
+                    }, [this](Workspace& w) {
+                        if (w.controller().renderListening() || w.controller().folder() != originalSong_) return false;
                         w.showSidebar(SidebarView::browser);
                         w.openDetail(Workspace::DetailTab::mixer);
                         const auto menu = w.getMenuForIndex(3, {});
@@ -405,6 +420,7 @@ private:
                             const auto& entry = item.getItem();
                             if (entry.text == tr("작업 화면 세트…") && entry.action) entry.action();
                         }
+                        return true;
                     } },
                     { "project-templates", [](Workspace& w) {
                         const auto menu = w.getMenuForIndex(0, {});
@@ -545,7 +561,7 @@ private:
 
     juce::File output_;
     std::function<void(bool, juce::String)> completion_;
-    juce::File folder_;
+    juce::File folder_, originalSong_;
     std::unique_ptr<Workspace> workspace_;
     Phase phase_ = Phase::startup;
     std::vector<Shot> shots_;

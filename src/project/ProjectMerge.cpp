@@ -197,7 +197,7 @@ std::optional<std::string> objectPolicy(const std::string& path, const Sides& va
     if (directObject(path, "/audioClips/")) {
         constexpr std::array source { "assetHash" };
         constexpr std::array window { "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples",
-            "sourceBpm", "transposeSemitones", "loop" };
+            "sourceBpm", "transposeSemitones", "loop", "warp" };
         if (changes(source) && ((!fieldsEqual(base, left, source) && !fieldsEqual(base, right, window))
             || (!fieldsEqual(base, right, source) && !fieldsEqual(base, left, window)))) return "audio_source_context";
     }

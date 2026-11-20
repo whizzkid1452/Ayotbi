@@ -1215,6 +1215,7 @@ void Timeline::paint(juce::Graphics& g)
             auto label = comp ? juce::String::fromUTF8("컴프") : juce::String(track.name);
             if (clip.loop) label += juce::String::fromUTF8(" · 반복");
             if (clip.sourceBpm) label += juce::String::fromUTF8(" · ") + juce::String(*clip.sourceBpm) + " BPM";
+            if (!clip.warp.empty()) label += juce::String::fromUTF8(" · Warp");
             if (clip.transposeSemitones != 0) {
                 label += juce::String::fromUTF8(" · ");
                 if (clip.transposeSemitones > 0) label += "+";
@@ -1246,22 +1247,36 @@ void Timeline::paint(juce::Graphics& g)
                         thumbnail(clip.assetHash).drawChannels(g, drawn.withX(left).withWidth(right - left),
                             sourceTime(left), sourceTime(right), 1.0f);
                     };
-                    if (clip.sourceBpm) {
+                    std::vector<int> boundaries, warpPixels;
+                    if (clip.sourceBpm || !clip.warp.empty()) {
                         for (const auto& tempo : project.tempoMap) {
-                            if (tempo.position <= clip.position) continue;
-
                             const auto boundary = project::secondsAtTicks(project, tempo.position);
                             if (boundary >= spanEnd) break;
-                            if (boundary <= spanStart) continue;
-
-                            const auto pixel = pixelFor(boundary);
-                            if (pixel <= first || pixel >= last) continue;
-
-                            draw(first, pixel);
-                            first = pixel;
+                            if (boundary > spanStart) boundaries.push_back(pixelFor(boundary));
                         }
                     }
+                    const auto windowStart = clip.sourceOffset.value + window.source.value;
+                    for (const auto& anchor : clip.warp) {
+                        const auto relative = anchor.source.value - windowStart;
+                        if (relative <= 0 || relative >= window.length.value) continue;
+                        const auto time = project::audioClipSecondsAtSample(project, clip, window.playback.value + relative);
+                        const auto pixel = pixelFor(time);
+                        boundaries.push_back(pixel);
+                        if (pixel >= first && pixel < last) warpPixels.push_back(pixel);
+                    }
+                    std::ranges::sort(boundaries);
+                    for (const auto pixel : boundaries) {
+                        if (pixel <= first || pixel >= last) continue;
+                        draw(first, pixel);
+                        first = pixel;
+                    }
                     draw(first, last);
+                    constexpr float warpDashes[] { 3.0f, 2.0f };
+                    for (const auto pixel : warpPixels) {
+                        g.drawDashedLine({ static_cast<float>(pixel), static_cast<float>(wave.getY()),
+                            static_cast<float>(pixel), static_cast<float>(wave.getBottom()) }, warpDashes, 2);
+                        g.fillRect(pixel - 2, wave.getY(), 5, 3);
+                    }
                     if (window.playback.value > 0 && spanX >= drawn.getX())
                         g.drawVerticalLine(spanX, static_cast<float>(wave.getY()), static_cast<float>(wave.getBottom()));
                 });

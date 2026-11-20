@@ -188,6 +188,8 @@ void to_json(Json& j, const AudioClip& v)
     j = { { "trackId", v.trackId }, { "assetHash", v.assetHash }, { "positionTicks", v.position.value },
           { "sourceOffsetSamples", v.sourceOffset.value }, { "sourceLengthSamples", v.sourceLength.value },
           { "fadeInSamples", v.fadeIn.value }, { "fadeOutSamples", v.fadeOut.value }, { "gainDb", v.gainDb } };
+    for (const auto& anchor : v.warp)
+        j["warp"].push_back({ { "sourceSample", anchor.source.value }, { "beatTicks", anchor.beat.value } });
     if (v.sourceBpm) j["sourceBpm"] = *v.sourceBpm;
     if (v.transposeSemitones != 0) j["transposeSemitones"] = v.transposeSemitones;
     if (v.loop) j["loop"] = { { "phaseSamples", v.loop->phase.value }, { "lengthSamples", v.loop->length.value } };
@@ -196,11 +198,21 @@ void to_json(Json& j, const AudioClip& v)
 void from_json(const Json& j, AudioClip& v)
 {
     fields(j, { "trackId", "assetHash", "positionTicks", "sourceOffsetSamples", "sourceLengthSamples", "fadeInSamples", "fadeOutSamples", "gainDb" },
-        { "sourceBpm", "transposeSemitones", "loop" });
+        { "sourceBpm", "transposeSemitones", "loop", "warp" });
     v.trackId = text(j, "trackId"); v.assetHash = text(j, "assetHash");
     v.position = { integer(j, "positionTicks") }; v.sourceOffset = { integer(j, "sourceOffsetSamples") };
     v.sourceLength = { integer(j, "sourceLengthSamples") }; v.fadeIn = { integer(j, "fadeInSamples") };
     v.fadeOut = { integer(j, "fadeOutSamples") }; v.gainDb = number(j, "gainDb");
+    v.warp.clear();
+    if (j.contains("warp")) {
+        const auto& anchors = j.at("warp");
+        if (!anchors.is_array()) throw std::invalid_argument("Expected a warp marker list");
+
+        for (const auto& anchor : anchors) {
+            fields(anchor, { "sourceSample", "beatTicks" });
+            v.warp.push_back({ { integer(anchor, "sourceSample") }, { integer(anchor, "beatTicks") } });
+        }
+    }
     v.sourceBpm = j.contains("sourceBpm") ? std::optional(number(j, "sourceBpm")) : std::nullopt;
     v.transposeSemitones = j.contains("transposeSemitones") ? smallInteger(j, "transposeSemitones") : 0;
     v.loop.reset();

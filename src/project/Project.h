@@ -78,6 +78,12 @@ struct ClipLoop {
 
 inline constexpr int maxClipRepetitions = 128;
 
+struct WarpAnchor {
+    Samples source;
+    Ticks beat;
+    auto operator<=>(const WarpAnchor&) const = default;
+};
+
 struct AudioClip {
     Id trackId;
     std::string assetHash;
@@ -90,6 +96,8 @@ struct AudioClip {
     std::optional<double> sourceBpm;
     int transposeSemitones = 0;
     std::optional<ClipLoop<Samples>> loop {};
+    // Full-source coordinates allow trimmed and split clips to share the same timing map.
+    std::vector<WarpAnchor> warp {};
     [[nodiscard]] Samples playbackLength() const { return loop ? loop->length : sourceLength; }
     [[nodiscard]] bool hasSampleAdjustment() const { return sourceBpm || transposeSemitones != 0; }
     bool operator==(const AudioClip&) const = default;
@@ -234,7 +242,8 @@ inline constexpr int cycleTakeProjectSchema = 9;
 inline constexpr int sidechainProjectSchema = 10;
 inline constexpr int instrumentOutputProjectSchema = 11;
 inline constexpr int frozenTrackProjectSchema = 12;
-inline constexpr int latestProjectSchema = frozenTrackProjectSchema;
+inline constexpr int manualWarpProjectSchema = 14;
+inline constexpr int latestProjectSchema = manualWarpProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 

@@ -162,14 +162,18 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
         p.schemaVersion = std::max(p.schemaVersion, trackFolderProjectSchema);
     if constexpr (std::is_same_v<T, TimelineMarker>)
         p.schemaVersion = std::max(p.schemaVersion, 3);
-    if constexpr (std::is_same_v<T, AudioClip>)
+    if constexpr (std::is_same_v<T, AudioClip>) {
         if (c.value.hasSampleAdjustment()) p.schemaVersion = std::max(p.schemaVersion, audioSampleProjectSchema);
+        if (!c.value.warp.empty()) p.schemaVersion = std::max(p.schemaVersion, manualWarpProjectSchema);
+    }
     if constexpr (std::is_same_v<T, AudioClip> || std::is_same_v<T, MidiClip>)
         if (c.value.loop) p.schemaVersion = std::max(p.schemaVersion, clipLoopProjectSchema);
     if constexpr (std::is_same_v<T, TakeGroup>) {
         p.schemaVersion = std::max(p.schemaVersion, c.value.captureGroup || !c.value.takeOrder.empty() ? cycleTakeProjectSchema : 4);
         if (std::ranges::any_of(c.value.audioTakes, [](const auto& source) { return source.second.hasSampleAdjustment(); }))
             p.schemaVersion = std::max(p.schemaVersion, audioSampleProjectSchema);
+        if (std::ranges::any_of(c.value.audioTakes, [](const auto& source) { return !source.second.warp.empty(); }))
+            p.schemaVersion = std::max(p.schemaVersion, manualWarpProjectSchema);
         const auto hasLoop = [](const auto& source) { return source.second.loop.has_value(); };
         if (std::ranges::any_of(c.value.audioTakes, hasLoop) || std::ranges::any_of(c.value.midiTakes, hasLoop))
             p.schemaVersion = std::max(p.schemaVersion, clipLoopProjectSchema);

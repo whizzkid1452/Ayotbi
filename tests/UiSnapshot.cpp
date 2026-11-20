@@ -134,7 +134,17 @@ private:
             case Phase::edited:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
-                    { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
+                    { "sample-drop-target", [this](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        auto& timeline = w.timeline();
+                        const auto file = folder_.getChildFile("samples/Night Kick.wav");
+                        const juce::Point<int> point { Timeline::headerWidth + juce::roundToInt(timeline.zoom()), timeline.trackTop(1) + 8 };
+                        timeline.itemDragEnter({ BrowserPanel::dragPrefix + file.getFullPathName(), nullptr, point });
+                    } },
+                    { "arrangement", [](Workspace& w) {
+                        w.timeline().itemDragExit({ {}, nullptr, {} });
+                        w.showSidebar(SidebarView::browser);
+                    } },
                     { "project-recovery", [](Workspace& w) {
                         auto menu = w.getMenuForIndex(0, {});
                         for (juce::PopupMenu::MenuItemIterator entry(menu); entry.next();) {

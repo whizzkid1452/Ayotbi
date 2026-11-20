@@ -1,9 +1,11 @@
 #include "TrackFolderEdit.h"
 #include "AudioClipEdit.h"
+#include "ClipLoop.h"
 #include "MidiEdit.h"
 #include "TakeEdit.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 
@@ -146,6 +148,134 @@ std::set<Id> linkedClips(const Project& project, const Id& anchor)
     else if (const auto midi = project.midiClips.find(anchor); midi != project.midiClips.end()) select(midi->second);
 
     return selection;
+}
+
+namespace {
+
+struct EdgeRange {
+    std::int64_t minimum, current, maximum;
+};
+
+bool isFade(ClipEdge edge)
+{
+    return edge == ClipEdge::fadeIn || edge == ClipEdge::fadeOut;
+}
+
+EdgeRange audioEdgeRange(const Project& project, const AudioClip& clip, ClipEdge edge)
+{
+    const auto length = clip.playbackLength().value;
+    if (edge == ClipEdge::fadeIn) return { 0, clip.fadeIn.value, length - clip.fadeOut.value };
+    if (edge == ClipEdge::fadeOut) return { clip.fadeIn.value, length - clip.fadeOut.value, length };
+
+    const auto limit = clip.loop ? clipLoopLengthLimit(clip.sourceLength)
+        : project.assets.at(clip.assetHash).length.value - clip.sourceOffset.value;
+    if (edge == ClipEdge::end) return { 1, length, limit };
+
+    const auto low = clip.loop ? length - limit : -clip.sourceOffset.value;
+    const auto songStart = std::ceil(audioClipSampleAtSeconds(project, clip, 0));
+    return { static_cast<std::int64_t>(std::max(static_cast<long double>(low), songStart)), 0, length - 1 };
+}
+
+EdgeRange midiEdgeRange(const Project& project, const MidiClip& clip, ClipEdge edge)
+{
+    const auto length = clip.playbackLength().value;
+    const auto limit = clip.loop ? clipLoopLengthLimit(clip.length)
+        : project.patterns.at(clip.patternId).length.value - clip.sourceOffset.value;
+    const auto remaining = std::numeric_limits<std::int64_t>::max() - clip.position.value;
+    if (edge == ClipEdge::end) return { 1, length, std::min(limit, remaining) };
+
+    const auto low = clip.loop ? length - limit : -clip.sourceOffset.value;
+    return { std::max(-clip.position.value, low), 0, length - 1 };
+}
+
+template <typename Unit>
+void trimWindow(Unit& offset, Unit& sourceLength, std::optional<ClipLoop<Unit>>& loop, ClipEdge edge, Unit at)
+{
+    if (loop) {
+        if (edge == ClipEdge::start) loop = sliceClipLoop(sourceLength, *loop, at, Unit { loop->length.value - at.value });
+        else loop->length = at;
+    } else if (edge == ClipEdge::start) {
+        offset.value += at.value;
+        sourceLength.value -= at.value;
+    } else {
+        sourceLength = at;
+    }
+}
+
+}
+
+// Each recording has its own source rate, loop phase and fade length. The shared
+// displacement is measured on the timeline and bounded by the most constrained member.
+std::optional<double> clipEdgeSeconds(const Project& project, const Id& id, ClipEdge edge)
+{
+    if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end())
+        return audioClipSecondsAtSample(project, audio->second, audioEdgeRange(project, audio->second, edge).current);
+    if (const auto midi = project.midiClips.find(id); midi != project.midiClips.end() && !isFade(edge)) {
+        const auto& clip = midi->second;
+        return secondsAtTicks(project, { clip.position.value + midiEdgeRange(project, clip, edge).current });
+    }
+    return {};
+}
+
+ClipEditPlan editLinkedClipEdge(const Project& project, const Id& anchor, ClipEdge edge, double targetSeconds)
+{
+    const auto anchorTime = clipEdgeSeconds(project, anchor, edge);
+    if (!anchorTime || !std::isfinite(targetSeconds))
+        return ValidationIssues { { "clips/" + anchor, "invalid_edge", "편집할 클립과 위치를 확인해주세요." } };
+
+    const auto clips = linkedClips(project, anchor);
+    double delta = targetSeconds - *anchorTime;
+    const auto constrain = [&](const EdgeRange& range, const auto& seconds) {
+        const auto initial = seconds(range.current);
+        delta = std::clamp(delta, seconds(range.minimum) - initial, seconds(range.maximum) - initial);
+    };
+    for (const auto& id : clips) {
+        if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
+            const auto& clip = audio->second;
+            constrain(audioEdgeRange(project, clip, edge), [&](auto sample) { return audioClipSecondsAtSample(project, clip, sample); });
+        } else if (!isFade(edge)) {
+            const auto& clip = project.midiClips.at(id);
+            constrain(midiEdgeRange(project, clip, edge), [&](auto tick) { return secondsAtTicks(project, { clip.position.value + tick }); });
+        }
+    }
+
+    Apply changes;
+    if (delta == 0) return changes;
+    for (const auto& id : clips) {
+        if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
+            auto clip = audio->second;
+            const auto range = audioEdgeRange(project, clip, edge);
+            const auto time = std::max(0.0, audioClipSecondsAtSample(project, clip, range.current) + delta);
+            const auto sample = std::round(audioClipSampleAtSeconds(project, clip, time));
+            const Samples at { sample <= static_cast<long double>(range.minimum) ? range.minimum
+                : sample >= static_cast<long double>(range.maximum) ? range.maximum : static_cast<std::int64_t>(sample) };
+            if (edge == ClipEdge::fadeIn) clip.fadeIn = at;
+            else if (edge == ClipEdge::fadeOut) clip.fadeOut.value = clip.playbackLength().value - at.value;
+            else {
+                if (edge == ClipEdge::start) {
+                    const auto position = ticksAtSeconds(project, time);
+                    if (!position) return ValidationIssues { { "clips/" + id, "invalid_edge", "트림 시작 위치가 곡 범위를 벗어났습니다." } };
+                    clip.position = *position;
+                }
+                trimWindow(clip.sourceOffset, clip.sourceLength, clip.loop, edge, at);
+                clip.fadeIn.value = std::min(clip.fadeIn.value, clip.playbackLength().value);
+                clip.fadeOut.value = std::min(clip.fadeOut.value, clip.playbackLength().value - clip.fadeIn.value);
+            }
+            if (clip != audio->second) changes.commands.emplace_back(Put<AudioClip> { id, std::move(clip), PutMode::replace });
+        } else if (!isFade(edge)) {
+            const auto& original = project.midiClips.at(id);
+            auto clip = original;
+            const auto range = midiEdgeRange(project, clip, edge);
+            const auto time = secondsAtTicks(project, { clip.position.value + range.current }) + delta;
+            const auto position = ticksAtSeconds(project, std::max(0.0, time));
+            if (!position) return ValidationIssues { { "clips/" + id, "invalid_edge", "트림 위치가 곡 범위를 벗어났습니다." } };
+            const Ticks at { std::clamp(position->value - clip.position.value, range.minimum, range.maximum) };
+            if (edge == ClipEdge::start) clip.position.value += at.value;
+            trimWindow(clip.sourceOffset, clip.length, clip.loop, edge, at);
+            if (clip != original) changes.commands.emplace_back(Put<MidiClip> { id, std::move(clip), PutMode::replace });
+        }
+    }
+    return changes;
 }
 
 ClipEditPlan splitClipsAt(const Project& project, const std::set<Id>& clips, Ticks position, const std::function<Id()>& newId)

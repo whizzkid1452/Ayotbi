@@ -750,12 +750,8 @@ const Clip& Timeline::clipForPaint(const project::Id& id, const Clip& stored) co
 {
     if (!gesture_) return stored;
 
-    if (gesture_->mode == DragMode::move) {
-        const auto found = gesture_->moved.find(id);
-        return found == gesture_->moved.end() ? stored : std::get<Clip>(found->second);
-    }
-
-    return gesture_->clipId == id ? std::get<Clip>(gesture_->preview) : stored;
+    const auto pending = gesture_->moved.find(id);
+    return pending == gesture_->moved.end() ? stored : std::get<Clip>(pending->second);
 }
 
 std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce::Point<int> point) const
@@ -818,7 +814,7 @@ void Timeline::itemDropped(const SourceDetails& details)
 void Timeline::selectClip(project::Id id)
 {
     if (id.empty()) selectClips({});
-    else selectClips({ id }, id);
+    else selectClips(project::linkedClips(*controller_.snapshot().project, id), id);
 }
 
 void Timeline::selectTrack(project::Id id)
@@ -1610,11 +1606,11 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
             && bounds.getWidth() >= 32 && event.y - bounds.getY() <= 13;
         const auto mode = left < 8 ? DragMode::trimLeft : right < 8 ? DragMode::trimRight
             : fadeHandle && left < 16 ? DragMode::fadeIn : fadeHandle && right < 16 ? DragMode::fadeOut : DragMode::move;
-        if (mode != DragMode::move && !popup) selection = { hit->first };
+        if (mode != DragMode::move && !popup) selection = linked;
         selectClips(std::move(selection), hit->first);
         if (!popup) {
-            gesture_ = Gesture { source, hit->first, hit->second, hit->second, mode,
-                event.position.x, controller_.gridDivision(), selected_, {}, linked.size() > 1 };
+            gesture_ = Gesture { source, hit->first, hit->second, mode,
+                event.position.x, controller_.gridDivision(), selected_, {}, linked.size() > 1, {} };
         }
         return true;
     };
@@ -1698,92 +1694,30 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
         return;
     }
 
-    if (const auto* midi = std::get_if<project::MidiClip>(&gesture.original)) {
-        auto preview = *midi;
-        const bool trimLeft = gesture.mode == DragMode::trimLeft;
-        const auto playbackLength = midi->playbackLength().value;
-        const project::Ticks edge { trimLeft ? midi->position.value : midi->position.value + playbackLength };
-        const auto seconds = project::secondsAtTicks(project, edge);
-        const auto position = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
-        if (!position) return;
-
-        const auto adjusted = delta == 0.0 ? edge : project::snapTimelineTicks(project, *position, gesture.gridDivision, zoom());
-        if (midi->loop) {
-            const auto limit = project::clipLoopLengthLimit(midi->length);
-            if (trimLeft) {
-                const auto earliest = std::max(-midi->position.value, playbackLength - limit);
-                const auto distance = std::clamp(adjusted.value - edge.value, earliest, playbackLength - 1);
-                preview.position.value += distance;
-                preview.loop = project::sliceClipLoop(midi->length, *midi->loop, { distance }, { playbackLength - distance });
-            } else {
-                const auto maximum = std::min(limit, std::numeric_limits<std::int64_t>::max() - midi->position.value);
-                preview.loop->length.value = std::clamp(adjusted.value - midi->position.value, std::int64_t { 1 }, maximum);
-            }
-        } else if (trimLeft) {
-            const auto earliest = -std::min(midi->position.value, midi->sourceOffset.value);
-            const auto distance = std::clamp(adjusted.value - edge.value, earliest, midi->length.value - 1);
-            preview.position.value += distance;
-            preview.sourceOffset.value += distance;
-            preview.length.value -= distance;
-        } else {
-            const auto& pattern = project.patterns.at(midi->patternId);
-            const auto limit = std::min(pattern.length.value - midi->sourceOffset.value,
-                std::numeric_limits<std::int64_t>::max() - midi->position.value);
-            preview.length.value = std::clamp(adjusted.value - midi->position.value, std::int64_t { 1 }, limit);
-        }
-        gesture.preview = preview;
-        repaint();
-        return;
+    using Edge = project::ClipEdge;
+    const auto edge = gesture.mode == DragMode::trimLeft ? Edge::start : gesture.mode == DragMode::trimRight ? Edge::end
+        : gesture.mode == DragMode::fadeIn ? Edge::fadeIn : Edge::fadeOut;
+    const auto initial = project::clipEdgeSeconds(project, gesture.clipId, edge);
+    if (!initial) return;
+    auto target = std::max(0.0, *initial + delta);
+    if (delta != 0 && (edge == Edge::start || edge == Edge::end) && gesture.gridDivision != project::GridDivision::off) {
+        const auto ticks = project::ticksAtSeconds(project, target);
+        if (!ticks) return;
+        target = project::secondsAtTicks(project, project::snapTimelineTicks(project, *ticks, gesture.gridDivision, zoom()));
     }
 
-    const auto& original = std::get<project::AudioClip>(gesture.original);
-    const auto& asset = project.assets.at(original.assetHash);
-    auto preview = original;
-    const double start = project::secondsAtTicks(project, original.position);
-    const auto end = project::audioClipSecondsAtSample(project, original, original.playbackLength().value);
-    const auto sampleAt = [&](double seconds, std::int64_t minimum, std::int64_t maximum) {
-        const auto sample = project::audioClipSampleAtSeconds(project, original, std::max(0.0, seconds));
-        return static_cast<std::int64_t>(std::round(std::clamp(sample, static_cast<long double>(minimum),
-            static_cast<long double>(maximum))));
-    };
-    const auto snappedDelta = [&](double edge) {
-        if (gesture.gridDivision == project::GridDivision::off || delta == 0.0) return delta;
-        const auto ticks = project::ticksAtSeconds(project, std::max(0.0, edge + delta));
-        if (!ticks) return delta;
-        return project::secondsAtTicks(project, project::snapTimelineTicks(project, *ticks, gesture.gridDivision, zoom())) - edge;
-    };
-
-    const auto playbackLength = original.playbackLength().value;
-    if (gesture.mode == DragMode::fadeIn) {
-        const auto edge = project::audioClipSecondsAtSample(project, original, original.fadeIn.value);
-        preview.fadeIn.value = sampleAt(edge + delta, 0, playbackLength - original.fadeOut.value);
-    } else if (gesture.mode == DragMode::fadeOut) {
-        const auto edge = project::audioClipSecondsAtSample(project, original, playbackLength - original.fadeOut.value);
-        preview.fadeOut.value = playbackLength - sampleAt(edge + delta, original.fadeIn.value, playbackLength);
-    } else if (gesture.mode == DragMode::trimLeft) {
-        const auto projectStart = std::ceil(project::audioClipSampleAtSeconds(project, original, 0.0));
-        const auto lower = original.loop ? playbackLength - project::clipLoopLengthLimit(original.sourceLength) : -original.sourceOffset.value;
-        const auto earliest = static_cast<std::int64_t>(std::max(projectStart, static_cast<long double>(lower)));
-        const auto samples = sampleAt(start + snappedDelta(start), earliest, playbackLength - 1);
-        const auto seconds = project::audioClipSecondsAtSample(project, original, samples);
-        const auto position = project::ticksAtSeconds(project, seconds);
-        if (!position) return;
-
-        if (original.loop) {
-            preview.loop = project::sliceClipLoop(original.sourceLength, *original.loop, { samples }, { playbackLength - samples });
-        } else {
-            preview.sourceOffset.value += samples;
-            preview.sourceLength.value -= samples;
+    auto plan = project::editLinkedClipEdge(project, gesture.clipId, edge, target);
+    gesture.moved.clear();
+    gesture.edgeChange.commands.clear();
+    if (auto* apply = std::get_if<project::Apply>(&plan)) {
+        gesture.edgeChange = std::move(*apply);
+        for (const auto& command : gesture.edgeChange.commands) {
+            if (const auto* audio = std::get_if<project::Put<project::AudioClip>>(&command))
+                gesture.moved.emplace(audio->id, audio->value);
+            else if (const auto* midi = std::get_if<project::Put<project::MidiClip>>(&command))
+                gesture.moved.emplace(midi->id, midi->value);
         }
-        preview.position = *position;
-    } else if (original.loop) {
-        preview.loop->length.value = sampleAt(end + snappedDelta(end), 1, project::clipLoopLengthLimit(original.sourceLength));
-    } else {
-        preview.sourceLength.value = sampleAt(end + snappedDelta(end), 1, asset.length.value - original.sourceOffset.value);
     }
-    preview.fadeIn.value = std::min(preview.fadeIn.value, preview.playbackLength().value);
-    preview.fadeOut.value = std::min(preview.fadeOut.value, preview.playbackLength().value - preview.fadeIn.value);
-    gesture.preview = preview;
     repaint();
 }
 
@@ -1824,16 +1758,8 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
             }, clip);
         }
         controller_.applyClipCommands(project::planMoveClips(*gesture.source.project, moves), gesture.source);
-    } else if (gesture.preview != gesture.original) {
-        if (const auto* midi = std::get_if<project::MidiClip>(&gesture.preview))
-            controller_.editMidi(project::TrimMidiClip { gesture.clipId, midi->position, midi->sourceOffset, midi->length, midi->loop }, gesture.source);
-        else {
-            const auto& audio = std::get<project::AudioClip>(gesture.preview);
-            if (gesture.mode == DragMode::fadeIn || gesture.mode == DragMode::fadeOut)
-                controller_.editClip(project::FadeAudioClip { gesture.clipId, audio.fadeIn, audio.fadeOut }, gesture.source);
-            else
-                controller_.editClip(project::TrimAudioClip { gesture.clipId, audio.position, audio.sourceOffset, audio.sourceLength, audio.loop }, gesture.source);
-        }
+    } else if (!gesture.edgeChange.commands.empty()) {
+        controller_.applyClipCommands(gesture.edgeChange, gesture.source);
     }
     repaint();
 }

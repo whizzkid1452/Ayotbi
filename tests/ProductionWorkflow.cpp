@@ -169,6 +169,9 @@ public:
             workspace_->setSize(Workspace::defaultWidth, Workspace::defaultHeight);
             workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
             workspace_->setVisible(true);
+            juce::Process::makeForegroundProcess();
+            workspace_->toFront(true);
+
             auto& controller = workspace_->controller();
             controller.addAudioTrack();
             controller.addMidiTrack();
@@ -262,6 +265,7 @@ private:
         if (controller.busy() || controller.recoveryWriting()) return;
         switch (phase_) {
         case Phase::placement:
+            if (!workspace_->getPeer()->isFocused()) return;
             require(source.project->audioClips.size() == 1 && source.project->audioClips.begin()->second.trackId == sample_
                 && source.project->audioClips.begin()->second.position.value == 960, "Sample placement differs");
             controller.assignPadSample(kick_, beat_, 36, source);

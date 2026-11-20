@@ -391,7 +391,8 @@ if(BUILD_TESTING)
         set_tests_properties(source-control-workflow PROPERTIES TIMEOUT 200)
         add_test(NAME production-workflow COMMAND Ayotbi --production-workflow-test)
         # The native keyboard-focus assertions require the test window to own focus.
-        set_tests_properties(production-workflow PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+        set_tests_properties(production-workflow PROPERTIES
+            TIMEOUT 90 RUN_SERIAL TRUE PASS_REGULAR_EXPRESSION "One song passed:")
         add_test(NAME song-workflow COMMAND Ayotbi --song-workflow-test)
         set_tests_properties(song-workflow PROPERTIES TIMEOUT 60)
         set_tests_properties(render-workflow PROPERTIES TIMEOUT 120)

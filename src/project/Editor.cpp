@@ -150,8 +150,10 @@ std::optional<ValidationIssue> applyCommand(Project& p, const Put<T>& c)
     if (c.mode == PutMode::replace && !exists)
         return ValidationIssue { c.id, "missing_object", "Replace requires an existing object ID" };
     values.insert_or_assign(c.id, c.value);
-    if constexpr (std::is_same_v<T, Track>)
+    if constexpr (std::is_same_v<T, Track>) {
         if (c.value.frozen) p.schemaVersion = std::max(p.schemaVersion, frozenTrackProjectSchema);
+        if (!c.value.drumPads.empty()) p.schemaVersion = std::max(p.schemaVersion, drumPadProjectSchema);
+    }
     if constexpr (std::is_same_v<T, Plugin>)
         if (c.value.sidechainSource) p.schemaVersion = std::max(p.schemaVersion, sidechainProjectSchema);
     if constexpr (std::is_same_v<T, Route>)
@@ -255,6 +257,7 @@ std::optional<Id> changedFrozenTrack(const Project& before, const Project& after
                 && std::ranges::find(track.pluginChain, lane.targetId) != track.pluginChain.end();
         };
         if (next->second.frozen != track.frozen || next->second.kind != track.kind || next->second.pluginChain != track.pluginChain
+            || next->second.drumPads != track.drumPads
             || !frozenItemsUnchanged(before.audioClips, after.audioClips, ownsClip)
             || !frozenItemsUnchanged(before.midiClips, after.midiClips, ownsClip)
             || !frozenItemsUnchanged(before.takeGroups, after.takeGroups, ownsClip)

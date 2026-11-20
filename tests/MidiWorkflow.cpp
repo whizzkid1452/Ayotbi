@@ -2,6 +2,7 @@
 #include "project/PunchEdit.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
+#include "render/RenderJob.h"
 #include "storage/RecoveryStore.h"
 
 #include <atomic>
@@ -246,8 +247,26 @@ private:
             } else if (phase_ == 5) {
                 verifyPunch(result);
                 stopAudio();
+                prepareDrumKit();
+                phase_ = 6;
+                stopping_.store(false);
+                prepareNextAudio();
+                startTake(true);
+                return;
+            } else if (phase_ == 6) {
+                stopAudio();
+                require(!result.error && result.commands.commands.size() == 2, "Drum beat did not produce notes and a clip");
+                require(session_->execute({ "record-kit", "pad-input", 0, result.commands }).accepted, "Cannot publish recorded kit");
+                const auto beat = session_->editor().snapshot();
+                std::set<int> notes;
+                for (const auto& [id, note] : beat.project->patterns.begin()->second.notes) notes.insert(note.pitch);
+                require(notes == std::set<int> { 36, 38 } && beat.project->midiClips.size() == 1,
+                    "Recording lost one of the two drum pad pitches");
+                verifyPackedPadRecording(beat);
+                require(session_->execute({ "undo-beat", "pad-input", 1, project::Undo {} }).accepted
+                    && session_->editor().snapshot().project->midiClips.empty(), "One undo did not restore the empty drum track");
                 stopTimer();
-                completion_(true, "Synth state, MIDI recording offsets, recovery, disconnect panic and hosted MIDI punch passed");
+                completion_(true, "MIDI recording, recovery, hosted punch and two-pad drum performance passed");
                 return;
             } else {
                 require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
@@ -283,6 +302,62 @@ private:
             && *editor.snapshot().project == original, "MIDI punch Undo did not restore the prior arrangement");
     }
 
+    void prepareDrumKit()
+    {
+        auto model = model_;
+        model.schemaVersion = project::drumPadProjectSchema;
+        model.plugins.clear();
+        auto& track = model.tracks.at("midi");
+        track.pluginChain.clear();
+
+        juce::WavAudioFormat wav;
+        for (int pitch : { 36, 38 }) {
+            const auto file = folder_.getChildFile("pad-" + juce::String(pitch) + ".wav");
+            std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(file.createOutputStream().release(), 48000, 1, 24, {}, 0));
+            require(writer != nullptr, "Cannot create drum fixture");
+            juce::AudioBuffer<float> audio(1, 4096);
+            juce::FloatVectorOperations::fill(audio.getWritePointer(0), pitch == 36 ? 0.25f : -0.25f, audio.getNumSamples());
+            require(writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()), "Cannot write drum fixture");
+            writer.reset();
+            const auto hash = stored(store_.importContent(storage::ContentKind::audio, file.getFullPathName().toStdString()));
+            model.assets.emplace(hash, project::AudioAsset { 48000, 1, { 4096 } });
+            track.drumPads.emplace(pitch, project::PadSample { hash, file.getFileNameWithoutExtension().toStdString() });
+        }
+        stored(session_->open(model, "pad-input"));
+    }
+
+    void verifyPackedPadRecording(const project::ProjectSnapshot& beat)
+    {
+        const auto saved = stored(store_.save(beat, stored(store_.load()).documentHash));
+        const auto portable = folder_.getChildFile("portable-kit");
+        stored(store_.pack(portable.getFullPathName().toStdString(), saved.documentHash));
+        const auto reopened = stored(storage::ProjectStore(portable.getFullPathName().toStdString()).load());
+        require(reopened.project == *beat.project, "Packing lost the recorded notes or pad assignments");
+
+        project::RenderSettings settings;
+        settings.endSeconds = 1.0;
+        settings.stems = { "midi" };
+        std::atomic<float> progress { 0 };
+        const auto output = stored(ayotbi::render::exportProject(portable, saved.documentHash, {}, settings, folder_, [] { return false; }, progress));
+        const auto& clip = reopened.project.midiClips.begin()->second;
+        const auto& notes = reopened.project.patterns.at(clip.patternId).notes;
+        juce::WavAudioFormat wav;
+        for (const auto* name : { "mix.wav", "stem-midi.wav" }) {
+            std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(output.folder.getChildFile(name).createInputStream().release(), true));
+            require(reader && reader->lengthInSamples == 48000, "Cannot read the recorded kit render");
+            juce::AudioBuffer<float> audio(2, 48000);
+            require(reader->read(&audio, 0, 48000, 0, true, true), "Cannot decode the recorded kit");
+            for (const auto& [id, note] : notes) {
+                const project::Ticks tick { clip.position.value + note.position.value - clip.sourceOffset.value };
+                const auto frame = static_cast<int>(std::llround(project::secondsAtTicks(reopened.project, tick) * 48000));
+                require(frame >= 0 && frame + 7200 < audio.getNumSamples(), "Recorded drum note is outside the test range");
+                const float polarity = note.pitch == 36 ? 1.0f : -1.0f;
+                require(audio.getSample(0, frame + 2400) * polarity > 0.05f && audio.getMagnitude(0, frame + 6000, 1200) < 0.001f,
+                    std::string("Wrong pad or note-off tail after packing in ") + name);
+            }
+        }
+    }
+
     void prepareNextAudio()
     {
         auto& hosted = engine_->getDeviceManager().getHostedAudioDeviceInterface();
@@ -292,7 +367,12 @@ private:
             while (!stopping_.load()) {
                 const int injection = injection_.load(); if (injection != observed) { observed = injection; frame = 0; }
                 audio.clear(); midi.clear();
-                if (injection >= 0) {
+                if (injection == 6) {
+                    if (frame == 16) midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(120)), 0);
+                    if (frame == 20) midi.addEvent(juce::MidiMessage::noteOff(1, 36), 0);
+                    if (frame == 60) midi.addEvent(juce::MidiMessage::noteOn(1, 38, static_cast<juce::uint8>(120)), 0);
+                    if (frame == 64) midi.addEvent(juce::MidiMessage::noteOff(1, 38), 0);
+                } else if (injection >= 0) {
                     if (injection == 5 && frame == 4) midi.addEvent(juce::MidiMessage::noteOn(1, 65, static_cast<juce::uint8>(70)), 0);
                     if (injection == 5 && frame == 12) midi.addEvent(juce::MidiMessage::noteOff(1, 65), 0);
                     if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);

@@ -171,6 +171,7 @@ ValidationIssues validateProject(const Project& project)
         }
     }
 
+    auto availablePadBytes = drumSampleBufferBytes;
     std::map<Id, int> pluginOwners;
     std::map<Id, Id> pluginTracks;
     for (const auto& [id, track] : project.tracks) {
@@ -185,6 +186,29 @@ ValidationIssues validateProject(const Project& project)
               path + "/colour", "invalid_track_colour", "Track colour must be a palette index in [0, 15]");
         check(!track.folderId || project.trackFolders.contains(*track.folderId), path + "/folderId",
               "missing_folder", "Track folder does not exist");
+        if (!track.drumPads.empty()) {
+            check(project.schemaVersion >= drumPadProjectSchema && track.kind == TrackKind::midi, path + "/drumPads",
+                  "invalid_drum_kit", "A drum kit requires a MIDI track and schema 13 or newer");
+            for (const auto& [note, pad] : track.drumPads) {
+                const auto padPath = path + "/drumPads/" + std::to_string(note);
+                check(note >= firstDrumPadNote && note < firstDrumPadNote + drumPadCount, padPath,
+                      "invalid_pad_note", "Drum pad note must be between 36 and 51");
+                const auto asset = project.assets.find(pad.assetHash);
+                check(asset != project.assets.end(), padPath, "missing_asset", "Pad sample does not exist");
+                if (asset != project.assets.end() && asset->second.length.value > 0 && asset->second.channels > 0) {
+                    check(asset->second.channels <= 2 && asset->second.length.value >= 32, padPath, "drum_sample_format",
+                          "패드에는 32샘플 이상의 모노 또는 스테레오 WAV가 필요합니다.");
+                    const auto bytesPerFrame = std::int64_t { sizeof(float) } * asset->second.channels;
+                    const auto frames = asset->second.length.value;
+                    // Each per-channel sampler buffer includes 32 interpolation frames.
+                    if (frames > availablePadBytes / bytesPerFrame - 32)
+                        check(false, padPath, "drum_kit_memory", "드럼 샘플의 총 재생 버퍼가 256 MiB를 넘습니다.");
+                    else
+                        availablePadBytes -= (frames + 32) * bytesPerFrame;
+                }
+                check(!pad.name.empty(), padPath, "missing_pad_name", "Pad sample needs a display name");
+            }
+        }
         if (track.frozen) {
             const auto frozenPath = path + "/frozen";
             const auto& audio = *track.frozen;

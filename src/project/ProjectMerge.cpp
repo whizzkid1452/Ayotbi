@@ -441,8 +441,14 @@ private:
         if (equal(values.base, values.left)) return copy(values.right);
         if (equal(values.base, values.right)) return copy(values.left);
 
+        constexpr std::string_view pads = "/drumPads";
+        const auto kit = path.rfind(pads);
+        const bool drumKit = kit != std::string::npos && directObject(path.substr(0, kit), "/tracks/");
+        if (drumKit && path.size() > kit + pads.size() && path[kit + pads.size()] == '/')
+            return conflict(path, "drum_pad_assignment", values);
+
         constexpr std::string_view controls = "/controls";
-        if (path == "/markers" || path == "/takeGroups" || path == "/trackFolders"
+        if (path == "/markers" || path == "/takeGroups" || path == "/trackFolders" || (drumKit && path.ends_with(pads))
             || (path.ends_with(controls) && directObject(path.substr(0, path.size() - controls.size()), "/patterns/"))) {
             const auto empty = Json::object();
             return object(path, { values.base ? values.base : &empty,

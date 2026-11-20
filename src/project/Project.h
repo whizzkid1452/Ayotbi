@@ -36,6 +36,17 @@ struct FrozenTrackAudio {
     bool operator==(const FrozenTrackAudio&) const = default;
 };
 
+inline constexpr int firstDrumPadNote = 36;
+inline constexpr int drumPadCount = 16;
+// Tracktion loads every assigned sound as a full float buffer while preparing an edit.
+inline constexpr std::int64_t drumSampleBufferBytes = 256LL * 1024 * 1024;
+
+struct PadSample {
+    std::string assetHash;
+    std::string name;
+    bool operator==(const PadSample&) const = default;
+};
+
 struct Track {
     std::string name;
     TrackKind kind = TrackKind::audio;
@@ -49,6 +60,7 @@ struct Track {
     std::optional<int> colour;
     std::optional<Id> folderId;
     std::optional<FrozenTrackAudio> frozen {};
+    std::map<int, PadSample> drumPads {};
     bool operator==(const Track&) const = default;
 };
 
@@ -242,6 +254,7 @@ inline constexpr int cycleTakeProjectSchema = 9;
 inline constexpr int sidechainProjectSchema = 10;
 inline constexpr int instrumentOutputProjectSchema = 11;
 inline constexpr int frozenTrackProjectSchema = 12;
+inline constexpr int drumPadProjectSchema = 13;
 inline constexpr int manualWarpProjectSchema = 14;
 inline constexpr int latestProjectSchema = manualWarpProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;

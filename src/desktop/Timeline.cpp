@@ -763,8 +763,12 @@ std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce
     if (!position) return {};
 
     const auto row = trackRowAt(point.y);
-    const auto track = row ? rows_[*row].id : project::Id {};
-    return DesktopController::ImportPlacement { track, *position };
+    if (row) {
+        const auto track = source.project->tracks.find(rows_[*row].id);
+        if (track != source.project->tracks.end() && track->second.kind == project::TrackKind::audio)
+            return DesktopController::ImportPlacement { track->first, *position };
+    }
+    return DesktopController::ImportPlacement { {}, *position };
 }
 
 void Timeline::setChangeMarks(ChangeMarks marks)
@@ -800,12 +804,9 @@ void Timeline::itemDropped(const SourceDetails& details)
     const auto file = juce::File(details.description.toString().fromFirstOccurrenceOf("ayotbi-sound:", false, false));
     if (!file.existsAsFile()) return;
 
-    auto placement = importPlacement(details.localPosition);
-    if (placement) {
-        const auto source = controller_.snapshot();
-        const auto track = source.project->tracks.find(placement->track);
-        if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::audio) placement->track.clear();
-    }
+    const auto placement = importPlacement(details.localPosition);
+    if (!placement) return;
+
     if (onSoundDropped) onSoundDropped(file);
     controller_.importFile(file, placement);
 }
@@ -1343,15 +1344,26 @@ void Timeline::paint(juce::Graphics& g)
         g.fillPath(marker);
     }
 
-    if (dropPoint_ && dropPoint_->x >= headerWidth) {
-        if (const auto row = trackRowAt(dropPoint_->y)) {
+    if (dropPoint_) {
+        if (const auto placement = importPlacement(*dropPoint_)) {
+            const auto row = trackRowAt(dropPoint_->y);
+            const bool existing = !placement->track.empty() && row.has_value();
+            const auto top = existing ? rowTop(*row) : rowTop(rows_.size());
+            const auto height = existing ? rowHeight(*row) : 40;
+            const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, placement->position) * zoom());
             g.setColour(accent.withAlpha(0.12f));
-            g.fillRect(headerWidth, rowTop(*row), getWidth() - headerWidth, rowHeight(*row));
-        }
-        if (const auto ticks = tickAtRuler(project, static_cast<float>(dropPoint_->x), controller_.gridDivision())) {
-            const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, *ticks) * zoom());
+            g.fillRect(headerWidth, top, getWidth() - headerWidth, height);
             g.setColour(accent);
             g.fillRect(x - 1, rulerHeight, 2, getHeight() - rulerHeight);
+
+            const auto label = existing ? juce::String::fromUTF8(project.tracks.at(placement->track).name.c_str())
+                                        : juce::String::fromUTF8("새 오디오 트랙");
+            const auto bounds = juce::Rectangle<int>(x + 4, dropPoint_->y + 8, 124, 22).constrainedWithin(visible);
+            g.setColour(raised);
+            g.fillRoundedRectangle(bounds.toFloat(), 3.0f);
+            g.setColour(accent);
+            g.setFont(labelFont());
+            g.drawText(label, bounds.reduced(5, 0), juce::Justification::centredLeft);
         }
     }
     const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * zoom());

@@ -2,6 +2,8 @@
 
 프로젝트 코어는 C++20 값 타입으로 곡의 저장 대상 데이터를 표현한다. JUCE·Tracktion·오디오 장치·파일 시스템에 의존하지 않는다. JSON 변환은 코어의 입출력 경계이며 내부 편집은 C++ 타입을 사용한다.
 
+스키마 13의 트랙 선택 필드 `drumPads`는 MIDI 음 번호(36~51)를 키로 사용하고, 값에 `assetHash`와 `name`을 둔다. 패드가 없는 트랙에서는 이 필드를 생략한다. 오디오 파일은 프로젝트 자산 저장소에 둔다.
+
 ## 공개 API
 
 정의는 [Project.h](../src/project/Project.h)에 있다.
@@ -18,7 +20,7 @@
 
 | 데이터 | 표현과 제약 |
 | --- | --- |
-| 프로젝트 | schemaVersion, 프로젝트 ID·이름, ticksPerQuarter, sampleRateHz, masterGainDb. v5 선택 필드 musicalKey는 기준음 0~11과 음계 이름을 기록 |
+| 프로젝트 | schemaVersion 1~14, 프로젝트 ID·이름, ticksPerQuarter, sampleRateHz, masterGainDb. v5 선택 필드 musicalKey는 기준음 0~11과 음계 이름을 기록 |
 | ID | 객체마다 안정적인 문자열 ID. 프로젝트 안에서 중복 금지. 1-128자의 영문·숫자·밑줄·hyphen을 사용해 파일명으로도 다룰 수 있음 |
 | 음악 시간 | Ticks와 JSON의 positionTicks·lengthTicks 등으로 표현. signed int64. 기본 분해능은 4분음표당 960 tick |
 | 원본 오디오 시간 | Samples와 sourceOffsetSamples·sourceLengthSamples 등으로 표현. 원본 파일 샘플레이트 기준 signed int64 |
@@ -59,7 +61,7 @@ MIDI 클립을 선택하고 **MIDI 연결 복제**를 고르면 선택한 구간
 - 객체 키는 정렬하고, UTF-8·2칸 들여쓰기·LF·마지막 개행 하나로 출력한다.
 - 타입이 정해진 숫자로 읽어 같은 필드의 0과 0.0을 같은 표현으로 정규화한다. 음수 0도 양수 0으로 정규화한다.
 - JSON의 중복 키, 알 수 없는 필드·enum, 분수로 쓴 정수, 정수 범위 초과, 64단계 초과 중첩을 거절한다. 지원하지 않는 데이터를 버리고 저장하는 동작을 피한다.
-- 조성은 v5, 샘플의 템포 추종·전조는 v6, 클립 반복은 v7, 수동 Warp는 v14에서 저장한다. 이전 스키마의 프로젝트는 그대로 읽는다. 범위를 벗어난 버전은 unsupported_schema로 반환한다.
+- 스키마 1~14을 지원한다. 조성은 v5, 샘플의 템포 추종·전조는 v6, 클립 반복은 v7에서 저장한다. v8은 트랙 폴더, v9는 순서가 있는 루프 테이크, v10은 사이드체인, v11은 악기 보조 출력, v12는 트랙 고정, v13은 MIDI 트랙의 WAV 드럼 키트, v14는 오디오 클립의 수동 Warp 마커를 추가한다. 이전 스키마의 프로젝트는 그대로 읽는다. 범위를 벗어난 버전은 unsupported_schema로 반환한다.
 - 플러그인 전체 상태 복원 우선순위와 자산 파일 존재·내용 해시 검증은 P07·P08 저장 계층에서 처리한다. P05의 해시 검사는 참조 형식 검사다.
 
 JSON 라이브러리는 nlohmann/json 3.12.0의 commit `55f93686c01528224f448c19128836e7df245f72`와 아카이브 SHA-256을 고정한다. [해당 버전의 MIT 라이선스](https://github.com/nlohmann/json/blob/55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT)

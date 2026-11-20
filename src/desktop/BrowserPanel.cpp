@@ -88,7 +88,8 @@ private:
 };
 
 BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& settings)
-    : controller_(controller), settings_(settings), sampleLibrary_(readSampleLibrary(settings)), placesModel_(std::make_unique<Places>(*this)), places_(tr("장소"), placesModel_.get())
+    : controller_(controller), settings_(settings), sampleLibrary_(readSampleLibrary(settings)),
+      searches_(readSampleSearches(settings)), placesModel_(std::make_unique<Places>(*this)), places_(tr("장소"), placesModel_.get())
 {
     favourites_.addLines(settings_.getValue("favouriteSounds"));
     recent_.addLines(settings_.getValue("recentSounds"));
@@ -97,7 +98,7 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
     place_ = juce::jlimit(0, fixedPlaces + folders_.size() - 1, settings_.getIntValue("soundPlace", folders_.isEmpty() ? 0 : fixedPlaces));
 
     for (auto* component : std::initializer_list<juce::Component*> { &title_, &placesTitle_, &places_, &addFolder_, &import_,
-             &soundSearch_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &matchPreview_, &soundEmpty_ })
+             &soundSearch_, &savedSearches_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &matchPreview_, &soundEmpty_ })
         addAndMakeVisible(component);
 
     for (auto* label : { &title_, &placesTitle_ }) {
@@ -142,12 +143,16 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
         refreshSounds();
     };
     favourite_.setTooltip(tr("선택한 파일을 즐겨찾기에 추가하거나 뺍니다."));
+    soundList_.setComponentID("sample-results");
     soundList_.setRowHeight(38);
     soundList_.setColour(juce::ListBox::backgroundColourId, sidebar);
     soundList_.setTooltip(tr("더블클릭하면 재생 위치에 가져오고, 편곡으로 끌어 놓으면 놓은 위치에 가져옵니다."));
     soundSearch_.setTitle(tr("파일 이름 또는 태그 검색"));
     soundSearch_.setTextToShowWhenEmpty(tr("파일 이름 또는 태그 검색"), disabled);
     soundSearch_.onTextChange = [this] { refreshSounds(); };
+    savedSearches_.onClick = [this] {
+        savedSearchMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(savedSearches_));
+    };
     filter_.setTooltip(tr("태그, BPM 범위, 조성을 함께 적용해 현재 장소의 파일을 거릅니다."));
     filter_.onClick = [this] { editSampleFilter(); };
     editMetadata_.setTooltip(tr("선택한 파일의 태그, BPM, 조성을 기록합니다."));
@@ -192,7 +197,10 @@ void BrowserPanel::resized()
     const auto placeRows = juce::jlimit(3, 7, fixedPlaces + folders_.size());
     places_.setBounds(area.removeFromTop(placeRows * 24));
     area.removeFromTop(12);
-    soundSearch_.setBounds(area.removeFromTop(controlHeight + 2));
+    auto search = area.removeFromTop(controlHeight + 2);
+    savedSearches_.setBounds(search.removeFromRight(76));
+    search.removeFromRight(4);
+    soundSearch_.setBounds(search);
     area.removeFromTop(6);
     auto metadata = area.removeFromTop(controlHeight);
     filter_.setBounds(metadata.removeFromLeft(metadata.getWidth() / 2 - 3));
@@ -363,6 +371,80 @@ void BrowserPanel::editSampleFilter()
         safe->filter_.setToggleState(safe->sampleFilter_.active(), juce::dontSendNotification);
         safe->refreshSounds();
     });
+}
+
+juce::PopupMenu BrowserPanel::savedSearchMenu()
+{
+    const auto safe = juce::Component::SafePointer(this);
+    juce::PopupMenu menu, remove;
+    menu.addItem(tr("현재 검색 저장…"), [safe] { if (safe) safe->saveSearchAs(); });
+    if (!searches_.empty()) menu.addSeparator();
+    for (const auto& [name, search] : searches_) {
+        const bool present = !juce::File::isAbsolutePath(search.place) || juce::File(search.place).isDirectory();
+        menu.addItem(name + (present ? juce::String {} : tr(" · 폴더 없음")), present, false,
+            [safe, search] { if (safe) safe->runSearch(search); });
+        remove.addItem(name, [safe, name] {
+            if (!safe) return;
+            auto next = safe->searches_;
+            next.erase(name);
+            safe->updateSearches(std::move(next));
+        });
+    }
+    if (!searches_.empty()) menu.addSubMenu(tr("저장된 검색 삭제"), remove);
+    return menu;
+}
+
+void BrowserPanel::saveSearchAs()
+{
+    const auto source = sourceOf(place_);
+    const auto place = source == Source::folder ? folders_[place_ - fixedPlaces]
+        : juce::String(source == Source::recent ? "recent" : "favourites");
+    SampleSearch search { soundSearch_.getText(), place, sampleFilter_ };
+    auto* dialog = new juce::AlertWindow(tr("현재 검색 저장"), tr("현재 장소와 검색어, 태그·BPM·조성을 함께 저장합니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("name", search.query, tr("검색 이름"));
+    const auto safe = juce::Component::SafePointer(this);
+    const auto read = [dialog, safe]() -> std::optional<juce::String> {
+        const auto name = dialog->getTextEditorContents("name").trim();
+        if (!safe || name.isEmpty() || safe->searches_.contains(name)) return {};
+        return name;
+    };
+    showSampleDialog(*dialog, { "name" }, read, [safe, search = std::move(search)](juce::String name) {
+        if (!safe) return;
+        auto next = safe->searches_;
+        next.emplace(std::move(name), search);
+        safe->updateSearches(std::move(next));
+    });
+}
+
+void BrowserPanel::runSearch(const SampleSearch& search)
+{
+    int place = search.place == "favourites" ? 0 : 1;
+    if (juce::File::isAbsolutePath(search.place)) {
+        if (!juce::File(search.place).isDirectory()) return;
+        if (!folders_.contains(search.place)) {
+            folders_.add(search.place);
+            storePlaces();
+            places_.updateContent();
+            resized();
+        }
+        place = fixedPlaces + folders_.indexOf(search.place);
+    }
+
+    sampleFilter_ = search.filter;
+    filter_.setToggleState(sampleFilter_.active(), juce::dontSendNotification);
+    soundSearch_.setText(search.query, false);
+    selectPlace(place);
+}
+
+void BrowserPanel::updateSearches(SampleSearches next)
+{
+    if (!writeSampleSearches(settings_, next)) {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+            tr("검색식 저장"), tr("설정 파일에 저장하지 못했습니다."));
+        return;
+    }
+    searches_ = std::move(next);
 }
 
 void BrowserPanel::refreshSounds()

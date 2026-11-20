@@ -7,6 +7,8 @@
 
 namespace ayotbi::engine {
 
+class PreparedWarpAudio;
+
 using PluginRegistry = std::map<std::string, juce::PluginDescription>;
 
 class TracktionProjectRuntime final : public session::ProjectRuntime {
@@ -25,6 +27,7 @@ private:
     class ControlsUpdate;
     project::ProjectSnapshot source_;
     project::RoutingAudibility audibility_;
+    std::vector<std::shared_ptr<PreparedWarpAudio>> warpSources_;
     std::unique_ptr<tracktion::engine::Edit> edit_;
     TracktionPluginStateSource snapshots_;
     std::map<project::Id, std::unique_ptr<LevelTap>> meters_;

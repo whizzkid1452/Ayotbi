@@ -5,6 +5,7 @@
 #include "project/MusicDiff.h"
 #include "project/ProjectDiff.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -38,6 +39,76 @@ void reject(const Project& project, const AudioClipEdit& edit)
 {
     auto result = planAudioClipEdit(project, edit);
     require(std::holds_alternative<ValidationIssues>(result), "Invalid clip edit was accepted");
+}
+
+void testManualWarp()
+{
+    auto original = fixture();
+    auto& audio = original.audioClips.at("clip");
+    audio.position = {};
+    audio.sourceOffset = {};
+    audio.sourceLength = { 88200 };
+    original.tempoMap.push_back({ "slower", { 1920 }, 90.0 });
+    Editor editor(original, "warp-generation");
+    const std::vector<WarpAnchor> anchors {
+        { { 0 }, {} }, { { 22050 }, { 960 } }, { { 47500 }, { 1920 } },
+        { { 66150 }, { 2880 } }, { { 88200 }, { 3840 } }
+    };
+    const auto applied = editor.execute({ "warp", "warp-generation", 0, plan(original, SetAudioWarpMarkers { "clip", anchors }) });
+    require(applied.accepted, "Warp edit failed");
+    const auto model = editor.snapshot().project;
+    const auto& clip = model->audioClips.at("clip");
+    require(model->schemaVersion == manualWarpProjectSchema && model->assets == original.assets, "Warp changed the source asset");
+    for (const auto& point : anchors) {
+        const auto time = secondsAtTicks(*model, point.beat);
+        require(std::abs(audioClipSecondsAtSample(*model, clip, point.source.value) - time) < 1e-8
+            && std::abs(audioClipSampleAtSeconds(*model, clip, time) - point.source.value) < 1e-6,
+            "A warp anchor drifted across the tempo change");
+    }
+    auto repeated = clip;
+    repeated.sourceOffset = { 22050 };
+    repeated.sourceLength = { 44100 };
+    repeated.loop = ClipLoop<Samples> { { 4096 }, { 120000 } };
+    for (int frame : { 0, 417, 25000, 44100, 88201, 119999 })
+        require(std::abs(audioClipSampleAtSeconds(*model, repeated, audioClipSecondsAtSample(*model, repeated, frame)) - frame) < 1e-6,
+            "Loop phase or trim offset broke warp inversion");
+
+    require(std::get<Project>(readProjectJson(std::get<std::string>(writeProjectJson(*model)))) == *model,
+        "Warp markers did not round trip");
+    const auto changes = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *model));
+    require(std::ranges::any_of(changes, [](const auto& change) {
+        return change.object.kind == MusicObjectKind::audioClip && change.object.id == "clip" && change.property == "/warp";
+    }), "Music diff lost warp edits");
+    auto renamed = original;
+    renamed.name = "Independent edit";
+    const auto merged = mergeProjects(original, *model, renamed);
+    require(merged.project && merged.project->name == renamed.name && merged.project->audioClips.at("clip").warp == anchors,
+        "Independent merge lost warp markers");
+    auto different = *model;
+    different.audioClips.at("clip").warp[2].beat = { 1900 };
+    require(!mergeProjects(original, *model, different).conflicts.empty(), "Conflicting edits to the same warp map silently merged");
+
+    require(std::holds_alternative<ValidationIssues>(planWarpMarker(*model, "clip", { 47500 }, Ticks { 2880 }))
+        && std::holds_alternative<ValidationIssues>(planWarpMarker(*model, "clip", {}, Ticks { 20 })),
+        "A crossed marker or moved endpoint was accepted");
+    const auto move = std::get<Apply>(planWarpMarker(*model, "clip", { 47500 }, Ticks { 1910 }));
+    Editor adjusted(*model, "adjusted");
+    require(adjusted.execute({ "move", "adjusted", 0, move }).accepted, "Cannot move an existing warp marker");
+    const auto afterMove = adjusted.snapshot().project;
+    const auto& fixed = afterMove->audioClips.at("clip").warp;
+    require(fixed.size() == anchors.size() && fixed[1] == anchors[1] && fixed[3] == anchors[3] && fixed[2].beat.value == 1910,
+        "Moving the stroke changed its two pinned neighbours");
+    const auto remove = std::get<Apply>(planWarpMarker(*afterMove, "clip", { 47500 }, std::nullopt));
+    require(adjusted.execute({ "remove", "adjusted", 1, remove }).accepted
+        && adjusted.snapshot().project->audioClips.at("clip").warp.size() == anchors.size() - 1, "Cannot delete a warp marker");
+    const auto split = plan(*model, SplitAudioClip { "clip", "right", { 1920 } });
+    Editor splitEditor(*model, "split");
+    require(splitEditor.execute({ "split", "split", 0, split }).accepted, "Cannot split a warped clip");
+    const auto splitModel = splitEditor.snapshot().project;
+    require(splitModel->audioClips.at("clip").sourceLength.value == 47500 && splitModel->audioClips.at("right").sourceOffset.value == 47500
+        && splitModel->audioClips.at("right").warp == anchors, "A split lost the warp map or source continuity");
+    require(editor.execute({ "undo", "warp-generation", 1, Undo {} }).accepted && *editor.snapshot().project == original,
+        "Warp undo lost original clip timing");
 }
 
 void testSampleTiming()
@@ -251,6 +322,6 @@ void run()
 
 int main()
 {
-    try { run(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testManualWarp(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

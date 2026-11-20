@@ -70,8 +70,10 @@ public:
             (void) id;
             assetTracks_[clip.assetHash].insert(clip.trackId);
         }
-        for (const auto& [trackId, track] : project.tracks)
+        for (const auto& [trackId, track] : project.tracks) {
             for (const auto& pluginId : track.pluginChain) pluginTracks_[pluginId].insert(trackId);
+            for (const auto& [note, pad] : track.drumPads) assetTracks_[pad.assetHash].insert(trackId);
+        }
     }
 
     MusicContext get(const MusicObject& object) const

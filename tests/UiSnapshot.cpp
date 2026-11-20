@@ -295,6 +295,13 @@ private:
                         for (const auto& id : source.project->trackOrder)
                             if (source.project->tracks.at(id).kind == project::TrackKind::audio)
                                 w.timeline().onTrackInput(id, false);
+                    }, [](Workspace& w) {
+                        const auto menu = w.getMenuForIndex(4, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("입력·녹음")) return entry.isTicked;
+                        }
+                        return false;
                     } },
                     { "cycle-recording", [](Workspace& w) {
                         w.controller().setPlaybackLoop({}, { 3840 });
@@ -325,6 +332,21 @@ private:
                         }
                         projectController.execute(std::move(edit));
                         w.openDetail(Workspace::DetailTab::takes);
+                        const auto selectLead = [&](const auto& self, juce::Component& parent) -> bool {
+                            if (auto* choice = dynamic_cast<juce::ComboBox*>(&parent); choice && choice->getTitle() == tr("테이크 그룹")) {
+                                for (int index = 0; index < choice->getNumItems(); ++index) {
+                                    if (!choice->getItemText(index).startsWith(tr("리드 보컬 ·"))) continue;
+
+                                    choice->setSelectedItemIndex(index, juce::sendNotificationSync);
+                                    return true;
+                                }
+                            }
+                            for (auto* child : parent.getChildren())
+                                if (self(self, *child)) return true;
+
+                            return false;
+                        };
+                        selectLead(selectLead, w);
                     } },
                     { "branch-picker", [](Workspace& w) {
                         const auto fixture = w.controller().snapshot();

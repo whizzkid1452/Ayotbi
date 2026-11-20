@@ -72,7 +72,7 @@ void addRecordingCommands(project::Apply& destination, project::Apply source)
 }
 
 project::ClipEditPlan arrangeCycleTake(const ImportedAudio& audio, const project::Project& source, const project::Id& track,
-    std::int64_t offset, const CycleCapture& cycle, bool punch)
+    std::int64_t offset, const CycleCapture& cycle, bool punch, RecordedTakeSelection& selection)
 {
     const auto rate = audio.asset.sampleRateHz;
     const auto seconds = project::secondsAtTicks(source, cycle.range.end) - project::secondsAtTicks(source, cycle.range.begin);
@@ -93,6 +93,7 @@ project::ClipEditPlan arrangeCycleTake(const ImportedAudio& audio, const project
 
         sample += length;
     }
+    selection.take = active;
     const auto& selected = group.audioTakes.at(active);
     const auto start = project::secondsAtTicks(source, selected.position);
     const auto actualEnd = start + static_cast<double>(selected.sourceLength.value) / rate;
@@ -106,7 +107,8 @@ project::ClipEditPlan arrangeCycleTake(const ImportedAudio& audio, const project
         captured.commands.emplace_back(project::Put<project::AudioClip> { active, selected });
     } else {
         group.sections.push_back({ active, cycle.range.begin, end, true });
-        captured.commands.emplace_back(project::Put<project::TakeGroup> { recordingId(), std::move(group) });
+        selection.group = recordingId();
+        captured.commands.emplace_back(project::Put<project::TakeGroup> { *selection.group, std::move(group) });
     }
 
     if (punch) return project::planPunchReplacement(source, track, { cycle.range.begin, end }, std::move(captured), recordingId);
@@ -115,7 +117,7 @@ project::ClipEditPlan arrangeCycleTake(const ImportedAudio& audio, const project
 
 }
 
-storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engine::RecordedAudioTake>& takes,
+storage::StoreResult<ImportedRecording> importRecordingTakes(const std::vector<engine::RecordedAudioTake>& takes,
     const project::ProjectSnapshot& source, const juce::File& scratch, storage::ProjectStore& store,
     const std::function<bool()>& cancelled, const AudioCaptureOptions& options)
 {
@@ -124,7 +126,8 @@ storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engi
         || (options.punch && *options.punch != options.cycle->range)))
         return storage::StoreError { "cycle_range", "루프와 펀치 녹음 구간을 확인해주세요.", {} };
 
-    project::Apply commands;
+    ImportedRecording result;
+    auto& commands = result.edit;
     std::set<std::string> added;
     std::set<project::Id> editedTracks;
     if (takes.empty()) return storage::StoreError { "empty_recording", "등록할 녹음 파일이 없습니다.", {} };
@@ -144,8 +147,9 @@ storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engi
         const bool newAsset = !model.assets.contains(audio.hash) && added.insert(audio.hash).second;
         if (newAsset) commands.commands.emplace_back(project::Put<project::AudioAsset> { audio.hash, audio.asset });
 
+        auto& selection = result.selections.emplace_back(RecordedTakeSelection { take.trackId, {}, {} });
         if (options.cycle) {
-            auto edit = arrangeCycleTake(audio, model, take.trackId, offset, *options.cycle, options.punch.has_value());
+            auto edit = arrangeCycleTake(audio, model, take.trackId, offset, *options.cycle, options.punch.has_value(), selection);
             if (const auto* issues = std::get_if<project::ValidationIssues>(&edit))
                 return storage::StoreError { issues->front().code, issues->front().message, {} };
 
@@ -160,7 +164,8 @@ storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engi
 
         // Duration-to-sample rounding can differ by one frame at the file end.
         const project::AudioClip clip { take.trackId, audio.hash, *position, { offset }, { std::min(length, audio.asset.length.value - offset) } };
-        const project::Put<project::AudioClip> put { recordingId(), clip };
+        selection.take = recordingId();
+        const project::Put<project::AudioClip> put { selection.take, clip };
         if (!options.punch) {
             commands.commands.push_back(put);
             continue;
@@ -174,7 +179,7 @@ storage::StoreResult<project::Apply> importRecordingTakes(const std::vector<engi
         std::erase_if(punchEdit.commands, [](const auto& command) { return std::holds_alternative<project::Put<project::AudioAsset>>(command); });
         addRecordingCommands(commands, std::move(punchEdit));
     }
-    return commands;
+    return result;
 }
 
 storage::StoreResult<ImportedAudio> recoverAudioRecording(const juce::File& source,

@@ -36,7 +36,17 @@ struct AudioCaptureOptions {
     std::optional<CycleCapture> cycle;
 };
 
-[[nodiscard]] storage::StoreResult<project::Apply> importRecordingTakes(
+struct RecordedTakeSelection {
+    project::Id track, take;
+    std::optional<project::Id> group;
+};
+
+struct ImportedRecording {
+    project::Apply edit;
+    std::vector<RecordedTakeSelection> selections;
+};
+
+[[nodiscard]] storage::StoreResult<ImportedRecording> importRecordingTakes(
     const std::vector<engine::RecordedAudioTake>&, const project::ProjectSnapshot&,
     const juce::File& scratchFolder, storage::ProjectStore&, const std::function<bool()>& cancelled = {},
     const AudioCaptureOptions& = {});

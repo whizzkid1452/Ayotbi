@@ -9,6 +9,7 @@
 #include "desktop/SampleMetadata.h"
 #include "desktop/SamplePreview.h"
 #include "desktop/TakeLanes.h"
+#include "desktop/TakePanel.h"
 #include "desktop/ShortcutSettings.h"
 #include "desktop/WorkspaceLayouts.h"
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -653,6 +654,16 @@ private:
         require(controller_.execute(project::Apply { { project::Put<project::TakeGroup> { "test-swipe", group } } }),
             "Cannot install the take lane fixture");
         const auto baseline = controller_.snapshot();
+
+        Timeline timeline(controller_);
+        const auto panel = createTakePanel(controller_, timeline, "test-swipe", "test-take-2");
+        bool showingRecordedTake = false;
+        for (auto* child : panel->getChildren()) {
+            const auto* choice = dynamic_cast<juce::ComboBox*>(child);
+            if (choice && choice->getTitle() == juce::String::fromUTF8("원본 테이크"))
+                showingRecordedTake = choice->getSelectedItemIndex() == 1;
+        }
+        require(showingRecordedTake, "Opening recorded takes did not select the requested original pass");
 
         TakeLanes lanes(controller_);
         lanes.setGroup(baseline, "test-swipe", { "test-take-1", "test-take-2" });

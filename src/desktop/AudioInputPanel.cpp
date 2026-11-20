@@ -1,19 +1,48 @@
 #include "AudioInputPanel.h"
 #include "InputPanel.h"
 #include "RecoveryPanel.h"
-
-#include <limits>
 #include "WorkspaceColours.h"
+
+#include <array>
+#include <limits>
 
 namespace ayotbi::desktop {
 namespace {
+
+juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
 
 class AudioInputPanel final : public InputPanel, private juce::Timer {
 public:
     AudioInputPanel(DesktopController& controller, TrackSelection selection, std::function<std::vector<project::Id>()> armed)
         : controller_(controller), selection_(std::move(selection)), armed_(std::move(armed)), choices_(controller.audioDeviceChoices())
     {
-        setSize(620, 600);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 452);
+        addAndMakeVisible(heading_);
+        heading_.setFont(workspaceColours::titleFont());
+        const char* names[] { "드라이버", "입력 장치", "출력 장치", "녹음 대상", "입력 채널", "카운트인", "샘플레이트", "버퍼", "추가 보정 (ms)" };
+        for (std::size_t index = 0; index < captions_.size(); ++index) {
+            auto& label = captions_[index];
+            addAndMakeVisible(label);
+            label.setText(tr(names[index]), juce::dontSendNotification);
+            label.setFont(workspaceColours::captionFont());
+            label.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        }
+        addAndMakeVisible(countIn_);
+        countIn_.setTitle(tr("녹음 카운트인"));
+        countIn_.addItemList({ tr("끔"), tr("1마디"), tr("2마디") }, static_cast<int>(engine::RecordingCountIn::off));
+        countIn_.onChange = [this] {
+            controller_.setRecordingCountIn(static_cast<engine::RecordingCountIn>(countIn_.getSelectedId()));
+        };
+        addAndMakeVisible(punch_);
+        addAndMakeVisible(loop_);
+        punch_.onClick = [this] { controller_.togglePunchRecording(); timerCallback(); };
+        loop_.onClick = [this] { controller_.togglePlaybackLoop(); timerCallback(); };
+        addAndMakeVisible(range_);
+        range_.setTitle(tr("루프와 펀치 범위"));
+        addAndMakeVisible(hint_);
+        hint_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        setSize(820, 452);
         for (auto* combo : { &type_, &input_, &output_, &target_, &channels_, &sampleRate_, &blockSize_ }) addAndMakeVisible(combo);
         type_.setTitle(juce::String::fromUTF8("오디오 드라이버")); input_.setTitle(juce::String::fromUTF8("입력 장치"));
         output_.setTitle(juce::String::fromUTF8("출력 장치")); target_.setTitle(juce::String::fromUTF8("녹음 트랙"));
@@ -30,7 +59,12 @@ public:
         addAndMakeVisible(adjustment_); adjustment_.setText("0"); adjustment_.setInputRestrictions(10, "0123456789.-");
         adjustment_.setTitle(juce::String::fromUTF8("루프백 측정 후 추가 보정 밀리초"));
         for (auto* button : { &record_, &listen_, &stop_, &newTrack_, &recover_ }) addAndMakeVisible(button);
-        addAndMakeVisible(monitor_); monitor_.setButtonText(juce::String::fromUTF8("녹음 중 입력 듣기"));
+        addAndMakeVisible(monitor_);
+        monitor_.setButtonText(tr("앱에서 입력 듣기"));
+        channels_.setTitle(tr("입력 채널"));
+        sampleRate_.setTitle(tr("녹음 샘플레이트"));
+        blockSize_.setTitle(tr("녹음 버퍼 크기"));
+        monitor_.setTooltip(tr("장치에서 직접 듣는 경우 앱 모니터링을 끄세요."));
         record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
         record_.onClick = [this] { beginInput(true); };
         listen_.onClick = [this] { beginInput(false); };
@@ -51,37 +85,52 @@ public:
             if (selection_.select && index >= 0 && index < static_cast<int>(targets_.size()))
                 selection_.select(targets_[static_cast<std::size_t>(index)]);
         };
-        updateTracks(false); startTimerHz(5);
+        updateTracks(false);
+        timerCallback();
+        startTimerHz(5);
     }
 
-    void paint(juce::Graphics& g) override
-    {
-        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
-        g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("오디오 입력과 녹음"), 24, 14, 570, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(12.0f));
-        const juce::String labels[] { juce::String::fromUTF8("드라이버"), juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("출력 장치"),
-            juce::String::fromUTF8(mapping_.isVisible() ? "입력 듣기 트랙" : "녹음 트랙"),
-            juce::String::fromUTF8(mapping_.isVisible() ? "단일 트랙 채널" : "입력 채널"), juce::String::fromUTF8("샘플레이트 / 버퍼"), juce::String::fromUTF8("추가 보정 (ms)") };
-        for (int index = 0; index < 7; ++index) g.drawText(labels[index], 24, 68 + index * 42, 145, 30, juce::Justification::centredLeft);
-        g.setColour(workspaceColours::secondary);
-        g.drawFittedText(juce::String::fromUTF8("앱 듣기는 플러그인 보상 경로를 사용합니다. 직접 듣기는 앱 모니터링을 끄세요.\n추가 보정은 루프백 실측값만 입력 · 최대 1시간 · 정지 후 원본 보존"), 24, 410, 570, 42, juce::Justification::centredLeft, 2);
-    }
+    void paint(juce::Graphics& g) override { g.fillAll(workspaceColours::surface); }
 
     void resized() override
     {
-        type_.setBounds(180, 68, 414, 30); input_.setBounds(180, 110, 414, 30); output_.setBounds(180, 152, 414, 30);
-        target_.setBounds(180, 194, 294, 30); newTrack_.setBounds(484, 194, 110, 30);
-        channels_.setBounds(180, 236, 414, 30); sampleRate_.setBounds(180, 278, 240, 30); blockSize_.setBounds(432, 278, 162, 30);
-        adjustment_.setBounds(180, 320, 130, 30); monitor_.setBounds(330, 320, 264, 30);
-        mapping_.setBounds(232, 14, 362, 36);
-        latency_.setBounds(20, 366, 574, 34);
-        record_.setBounds(24, 470, 174, 36); listen_.setBounds(220, 470, 174, 36); stop_.setBounds(416, 470, 178, 36);
-        recover_.setBounds(24, 526, 174, 32); status_.setBounds(214, 518, 384, 68);
+        auto area = getLocalBounds().reduced(16, 10);
+        auto title = area.removeFromTop(30);
+        stop_.setBounds(title.removeFromRight(136));
+        heading_.setBounds(title);
+        status_.setBounds(area.removeFromTop(32));
+        auto actions = area.removeFromTop(30);
+        record_.setBounds(actions.removeFromLeft(std::min(164, actions.getWidth() / 3)));
+        actions.removeFromLeft(5);
+        listen_.setBounds(actions.removeFromLeft(std::min(130, actions.getWidth() / 2)));
+        monitor_.setBounds(actions);
+        area.removeFromTop(8);
+
+        const std::array<juce::Component*, 9> fields { &type_, &input_, &output_, &target_, &channels_, &countIn_, &sampleRate_, &blockSize_, &adjustment_ };
+        for (std::size_t i = 0; i < fields.size(); i += 3) {
+            auto row = area.removeFromTop(52);
+            for (std::size_t j = 0; j < 3; ++j) {
+                auto cell = row.removeFromLeft(row.getWidth() / static_cast<int>(3 - j)).withTrimmedRight(5);
+                captions_[i + j].setBounds(cell.removeFromTop(18));
+                fields[i + j]->setBounds(cell.removeFromTop(28));
+            }
+        }
+        auto target = area.removeFromTop(28);
+        newTrack_.setBounds(target.removeFromLeft(90));
+        mapping_.setBounds(target);
+        area.removeFromTop(5);
+        auto range = area.removeFromTop(28);
+        punch_.setBounds(range.removeFromLeft(88));
+        loop_.setBounds(range.removeFromLeft(78));
+        range_.setBounds(range);
+        hint_.setBounds(area.removeFromTop(42));
+        latency_.setBounds(area.removeFromTop(32));
+        recover_.setBounds(area.removeFromTop(28).removeFromLeft(144));
     }
 
     bool canStartInput() const override
     {
-        return !controller_.busy() && !controller_.inputActive() && type_.getSelectedId() > 0
+        return !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked() && type_.getSelectedId() > 0
             && input_.getSelectedId() > 0 && output_.getSelectedId() > 0 && target_.getSelectedId() > 0;
     }
 
@@ -155,7 +204,27 @@ private:
     void timerCallback() override
     {
         updateTracks(false);
-        const bool available = !controller_.busy() && !controller_.inputActive();
+        const bool active = controller_.inputActive();
+        const bool available = !controller_.busy() && !active && !controller_.editingLocked();
+        for (auto* control : std::initializer_list<juce::Component*> { &type_, &input_, &output_, &target_, &channels_,
+                 &countIn_, &sampleRate_, &blockSize_, &adjustment_, &monitor_, &punch_, &loop_ })
+            control->setEnabled(available);
+        const bool recording = controller_.recording();
+        heading_.setText(tr(recording ? "녹음 중 · 입력 설정 잠김" : active ? "입력 모니터링 중" : "오디오 입력과 녹음"), juce::dontSendNotification);
+        heading_.setColour(juce::Label::textColourId, recording ? workspaceColours::recordColour : workspaceColours::text);
+        hint_.setText(tr(active ? "입력 설정과 편집은 정지 후 변경할 수 있습니다." :
+            "편곡 눈금에서 Shift+드래그해 녹음 범위를 지정합니다. 장치에서 직접 들을 때는 앱 모니터링을 끄세요."), juce::dontSendNotification);
+        countIn_.setSelectedId(static_cast<int>(controller_.recordingCountIn()), juce::dontSendNotification);
+        const auto loop = controller_.playbackLoop();
+        loop_.setToggleState(loop && loop->enabled, juce::dontSendNotification);
+        punch_.setToggleState(controller_.punchRange().has_value(), juce::dontSendNotification);
+        if (loop) {
+            const auto source = controller_.snapshot();
+            range_.setText(juce::String(project::secondsAtTicks(*source.project, loop->begin), 3) + tr("초 → ")
+                + juce::String(project::secondsAtTicks(*source.project, loop->end), 3) + tr("초"), juce::dontSendNotification);
+        } else {
+            range_.setText(tr("녹음 범위 미지정"), juce::dontSendNotification);
+        }
         const auto armed = armed_ ? armed_() : std::vector<project::Id> {};
         const bool linkedInputs = armed.size() > 1;
         juce::StringArray inputs;
@@ -194,6 +263,10 @@ private:
     project::Id generation_;
     project::Revision revision_ = std::numeric_limits<project::Revision>::max();
     juce::ComboBox type_, input_, output_, target_, channels_, sampleRate_, blockSize_;
+    std::array<juce::Label, 9> captions_;
+    juce::Label heading_, range_, hint_;
+    juce::ComboBox countIn_;
+    juce::ToggleButton punch_ { tr("펀치") }, loop_ { tr("루프") };
     juce::TextEditor adjustment_;
     juce::ToggleButton monitor_;
     juce::TextButton record_ { juce::String::fromUTF8("녹음 시작") }, listen_ { juce::String::fromUTF8("입력 모니터링") },

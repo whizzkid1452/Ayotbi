@@ -315,7 +315,7 @@ private:
         storage::ProjectStore store(projectFolder.getFullPathName().toStdString());
         (void)stored(store.importContent(storage::ContentKind::audio, folder_.getChildFile("reference.wav").getFullPathName().toStdString()));
         project::Editor editor(model_, "multitrack-publication");
-        const auto commands = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store));
+        const auto commands = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store)).edit;
         require(editor.execute({ "publish-all", "multitrack-publication", 0, commands }).accepted
             && editor.snapshot().project->audioClips.size() == 3, "Both takes did not enter one edit");
         (void)stored(store.save(editor.snapshot(), phase_ == 6 ? std::optional(stored(store.load()).documentHash) : std::nullopt));
@@ -350,11 +350,19 @@ private:
             rawSizes.push_back(take.file.getSize());
         }
 
-        const auto commands = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store, {}, options));
+        const auto imported = stored(importRecordingTakes(takes, editor.snapshot(), folder_.getChildFile("scratch"), store, {}, options));
+        require(imported.selections.size() == takes.size(), "Cycle recording did not identify the captured tracks");
+        const auto& commands = imported.edit;
         require(editor.execute({ "publish-cycle", "cycle-publication", 0, commands }).accepted, "Could not commit cycle recording");
         const auto captured = editor.snapshot();
         require(captured.project->schemaVersion == project::cycleTakeProjectSchema && captured.project->takeGroups.size() == 2,
             "The capture did not create a take group for each input");
+        for (const auto& selection : imported.selections) {
+            require(selection.group.has_value(), "Capture did not identify its new take group");
+            const auto& group = captured.project->takeGroups.at(*selection.group);
+            require(group.trackId == selection.track && group.sections.front().takeId == selection.take
+                && group.audioTakes.contains(selection.take), "Take selection did not match the comp that will play");
+        }
         for (const auto& [id, group] : captured.project->takeGroups) {
             (void)id;
             require(group.captureGroup == "capture-session" && group.takeOrder.size() >= 3 && group.sections.size() == 1
@@ -389,7 +397,7 @@ private:
         original.audioClips.emplace("previous", prior);
         project::Editor editor(original, "audio-punch");
         storage::ProjectStore store(folder_.getChildFile("song").getFullPathName().toStdString());
-        auto capture = stored(importRecordingTakes({ take }, editor.snapshot(), folder_.getChildFile("scratch"), store));
+        auto capture = stored(importRecordingTakes({ take }, editor.snapshot(), folder_.getChildFile("scratch"), store)).edit;
         auto plan = project::planPunchRecording(original, "recorded", { { 480 }, { 1440 } }, std::move(capture), [] { return "previous-tail"; });
         require(std::holds_alternative<project::Apply>(plan)
             && editor.execute({ "apply-punch", "audio-punch", 0, std::get<project::Apply>(std::move(plan)) }).accepted,
@@ -439,8 +447,13 @@ private:
     {
         project::Editor editor(model_, "publication");
         storage::ProjectStore store(folder_.getChildFile("song").getFullPathName().toStdString());
-        const auto commands = stored(importRecordingTakes({ take }, editor.snapshot(), folder_.getChildFile("scratch"), store));
-        require(editor.execute({ "publish", "publication", 0, commands }).accepted, "Completed take did not enter the model");
+        auto recording = stored(importRecordingTakes({ take }, editor.snapshot(), folder_.getChildFile("scratch"), store));
+        require(editor.execute({ "publish", "publication", 0, std::move(recording.edit) }).accepted, "Completed take did not enter the model");
+        require(recording.selections.size() == 1, "Single recording did not identify its new clip");
+        const auto& selection = recording.selections.front();
+        require(!selection.group && selection.track == take.trackId && !model_.audioClips.contains(selection.take)
+            && editor.snapshot().project->audioClips.at(selection.take).trackId == selection.track,
+            "Single recording selected another track, a previous clip or a take group");
         require(editor.snapshot().project->audioClips.size() == 2 && editor.snapshot().project->assets.size() == 2, "Completed take did not register a clip and asset together");
         require(editor.execute({ "undo", "publication", 1, project::Undo {} }).accepted && *editor.snapshot().project == model_, "One Undo did not restore the project before recording");
         auto invalid = take; invalid.trackId = "absent";

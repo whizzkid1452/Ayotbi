@@ -21,6 +21,8 @@
 
 [공통 컨트롤 #147](https://github.com/whizzkid1452/Ayotbi/pull/147)에서 편곡·믹서의 공통 색과 글꼴을 대조했다. [편곡 셸 #148](https://github.com/whizzkid1452/Ayotbi/pull/148)에서 1.4와 3.1의 재생 줄·위치 표시·저장 상태를 1100×620과 1440×864에서 확인했다.
 
+[프로젝트 시작과 복구 #149](https://github.com/whizzkid1452/Ayotbi/pull/149)에서 1.1과 1.3의 빈 곡·복구 화면을 비교했다. 복구 취소와 다른 곡 열기 실패 시 현재 프로젝트와 저장 파일 보존을 검증했다.
+
 | 스펙 | 기능 | 앱 진입점 | Figma 대표 상태 |
 | --- | --- | --- | --- |
 | 1.1 | 프로젝트 생성·열기·저장·최근 목록 | 프로젝트 메뉴 | [프로젝트 메뉴와 최근 프로젝트](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=35-2) |

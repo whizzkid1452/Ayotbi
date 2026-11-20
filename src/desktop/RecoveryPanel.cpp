@@ -16,13 +16,17 @@ class RecoveryPanel final : public juce::Component, private juce::ListBoxModel, 
 public:
     explicit RecoveryPanel(DesktopController& controller) : controller_(controller)
     {
-        setSize(1000, 650); addAndMakeVisible(list_); list_.setModel(this); list_.setRowHeight(64);
-        for (auto* button : { &save_, &refresh_, &restore_, &cache_, &projectSave_, &play_, &exportMidi_ }) addAndMakeVisible(button);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 476);
+        addAndMakeVisible(list_); list_.setModel(this); list_.setRowHeight(64);
+        for (auto* button : { &save_, &refresh_, &restore_, &cache_, &projectSave_, &play_, &exportMidi_, &recoverWav_ }) addAndMakeVisible(button);
         for (auto* label : { &status_, &detail_, &projectStatus_ }) { addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::secondary); }
         detail_.setJustificationType(juce::Justification::topLeft);
         save_.onClick = [this] { controller_.saveRecovery(); };
         refresh_.onClick = [this] { controller_.refreshRecoveries(); };
-        restore_.onClick = [this] { if (selected_ > 0) controller_.restoreRecovery(selected_); };
+        restore_.setComponentID("restore-recovery");
+        restore_.onClick = [this] { confirmRestore(); };
+        recoverWav_.onClick = [this] { chooser_ = chooseInterruptedRecording(*this, controller_); };
         cache_.onClick = [this] { controller_.collectLocalCache(); };
         projectSave_.onClick = [this] { controller_.save(); }; play_.onClick = [this] { controller_.playPause(); };
         exportMidi_.onClick = [this] {
@@ -33,25 +37,69 @@ public:
                     if (safe && chooser.getResult() != juce::File {}) safe->controller_.exportRecoveryMidi(sequence, chooser.getResult());
                 });
         };
+        setSize(820, 476);
         controller_.refreshRecoveries(); timerCallback(); startTimerHz(4);
     }
     ~RecoveryPanel() override { stopTimer(); list_.setModel(nullptr); }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
-        g.drawText(text("자동 저장 · 복구"), 24, 14, 430, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(12.0f)); g.setColour(workspaceColours::secondary);
-        g.drawText(text("10초 주기 · 재생·입력 중에는 편집 초안 보존 · 정지 상태에서 플러그인 전체 상태 수집"), 24, 62, 952, 24, juce::Justification::centredLeft);
-        g.drawText(text("복구는 기존 파일을 유지한 채 후보를 엽니다. 현재 편집을 먼저 저장하고 선택한 항목을 확인하세요."), 24, 94, 952, 24, juce::Justification::centredLeft);
-        g.drawText(text("최근 16개와 마지막 전체 상태 보존 · 중단된 WAV는 입력·녹음 창에서 복구 · 원본 자산·녹음은 캐시 정리 대상 제외"), 24, 582, 952, 24, juce::Justification::centredLeft);
+        auto content = getLocalBounds().reduced(16, 12);
+        g.fillAll(workspaceColours::surface);
+        g.setColour(workspaceColours::text);
+        g.setFont(workspaceColours::titleFont());
+        g.drawText(text("자동 저장 · 복구"), content.removeFromTop(26), juce::Justification::centredLeft);
+        g.setFont(workspaceColours::bodyFont());
+        g.setColour(workspaceColours::secondary);
+        g.drawText(text("10초마다 편집 초안을 보존합니다. 녹음과 재생을 멈추면 플러그인 상태도 저장합니다."),
+            content.removeFromTop(22), juce::Justification::centredLeft);
     }
+
     void resized() override
     {
-        play_.setBounds(330, 20, 144, 30); save_.setBounds(488, 20, 152, 30); refresh_.setBounds(654, 20, 152, 30); restore_.setBounds(820, 20, 156, 30);
-        list_.setBounds(24, 132, 952, 330); detail_.setBounds(20, 480, 956, 64); projectStatus_.setBounds(20, 548, 788, 24); exportMidi_.setBounds(820, 544, 156, 30);
-        projectSave_.setBounds(24, 616, 156, 30); status_.setBounds(192, 618, 614, 24); cache_.setBounds(820, 616, 156, 30);
+        auto area = getLocalBounds().reduced(16, 12);
+        area.removeFromTop(54);
+        auto actions = area.removeFromTop(30);
+        const auto place = [](juce::Rectangle<int>& row, juce::Component& control, int width) {
+            control.setBounds(row.removeFromLeft(width));
+            row.removeFromLeft(6);
+        };
+        place(actions, restore_, 124);
+        place(actions, recoverWav_, 150);
+        place(actions, refresh_, 100);
+        place(actions, save_, 140);
+        play_.setBounds(actions.removeFromLeft(66));
+
+        auto footer = area.removeFromBottom(30);
+        place(footer, projectSave_, 110);
+        place(footer, cache_, 112);
+        status_.setBounds(footer);
+        area.removeFromBottom(6);
+        auto media = area.removeFromBottom(30);
+        exportMidi_.setBounds(media.removeFromRight(144));
+        projectStatus_.setBounds(media);
+        detail_.setBounds(area.removeFromBottom(66));
+        list_.setBounds(area.reduced(0, 6));
     }
+
 private:
+    void confirmRestore()
+    {
+        if (selected_ <= 0 || !controller_.canRestoreRecovery()) return;
+
+        const auto expected = controller_.snapshot();
+        const auto options = juce::MessageBoxOptions {}
+            .withAssociatedComponent(this).withTitle(text("선택한 편집 복구"))
+            .withMessage(text("복구 자료를 열어 확인합니다. 저장을 누르면 프로젝트에 반영됩니다."))
+            .withButton(text("복구")).withButton(text("취소"));
+        juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer(this), sequence = selected_, expected](int choice) {
+            if (!safe || choice != 1) return;
+
+            const auto current = safe->controller_.snapshot();
+            if (current.generation == expected.generation && current.revision == expected.revision)
+                safe->controller_.restoreRecovery(sequence);
+        });
+    }
+
     int getNumRows() override { return static_cast<int>(controller_.recoveries().records.size()); }
     void paintListBoxItem(int index, juce::Graphics& g, int width, int height, bool selected) override
     {
@@ -97,6 +145,7 @@ private:
         }
         const bool available = !controller_.busy() && !controller_.recoveryWriting();
         save_.setEnabled(!controller_.recoveryWriting() && (available || controller_.automationRecording())); refresh_.setEnabled(available);
+        recoverWav_.setEnabled(available && !controller_.inputActive() && !controller_.editingLocked());
         restore_.setEnabled(selected_ > 0 && controller_.canRestoreRecovery()); cache_.setEnabled(available && !controller_.inputActive() && !controller_.playing());
         projectSave_.setEnabled(available && !controller_.inputActive()); play_.setEnabled(available && !controller_.inputActive()); play_.setButtonText(controller_.playing() ? text("정지") : text("재생"));
         projectStatus_.setText(controller_.status(), juce::dontSendNotification);
@@ -110,9 +159,23 @@ private:
     juce::Label status_, detail_, projectStatus_; std::int64_t selected_ = 0; std::vector<std::int64_t> rows_;
     juce::TextButton save_ { text("지금 복구 자료 저장") }, refresh_ { text("목록 새로고침") }, restore_ { text("선택한 항목 복구") }, cache_ { text("임시 캐시 정리") };
     juce::TextButton projectSave_ { text("프로젝트 저장") }, play_ { text("재생") };
+    juce::TextButton recoverWav_ { text("중단된 WAV 찾아 복구…") };
     juce::TextButton exportMidi_ { text("MIDI 원본 내보내기") }; std::unique_ptr<juce::FileChooser> chooser_;
 };
 
+}
+
+std::unique_ptr<juce::FileChooser> chooseInterruptedRecording(juce::Component& owner, DesktopController& controller)
+{
+    auto chooser = std::make_unique<juce::FileChooser>(text("중단된 녹음 WAV 복구 · 새 트랙의 0초에 추가"),
+        controller.folder().getChildFile(".local/recordings"), "*.wav");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer(&owner), &controller, generation = controller.snapshot().generation](const juce::FileChooser& dialog) {
+            const auto file = dialog.getResult();
+            if (safe && file.existsAsFile() && controller.snapshot().generation == generation)
+                controller.recoverRecording(file);
+        });
+    return chooser;
 }
 
 std::unique_ptr<juce::Component> createRecoveryPanel(DesktopController& controller)

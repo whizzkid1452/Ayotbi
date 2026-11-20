@@ -38,6 +38,45 @@ constexpr int transportHeight = 64;
 constexpr int transportActionsWidth = 220;
 constexpr int fullTransportWidth = 1100 + transportActionsWidth;
 
+class EmptyProject final : public juce::Component {
+public:
+    EmptyProject(std::function<void()> importAudio, std::function<void()> addMidi)
+    {
+        setInterceptsMouseClicks(false, true);
+        for (auto* label : { &title_, &description_ }) {
+            addAndMakeVisible(label);
+            label->setInterceptsMouseClicks(false, false);
+            label->setJustificationType(juce::Justification::centred);
+        }
+        title_.setText(tr("첫 트랙을 추가하세요"), juce::dontSendNotification);
+        title_.setFont(strongFont(22.0f));
+        description_.setText(tr("오디오 파일을 타임라인으로 드래그하거나 MIDI 트랙을 추가하세요."), juce::dontSendNotification);
+        description_.setColour(juce::Label::textColourId, secondary);
+        addAndMakeVisible(import_);
+        import_.setColour(juce::TextButton::buttonColourId, accent);
+        import_.setColour(juce::TextButton::textColourOffId, accentText);
+        addAndMakeVisible(midi_);
+        import_.onClick = std::move(importAudio);
+        midi_.onClick = std::move(addMidi);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().withSizeKeepingCentre(getWidth(), 106);
+        title_.setBounds(area.removeFromTop(32));
+        description_.setBounds(area.removeFromTop(26));
+        area.removeFromTop(12);
+        auto buttons = area.withSizeKeepingCentre(252, 32);
+        import_.setBounds(buttons.removeFromLeft(132));
+        buttons.removeFromLeft(8);
+        midi_.setBounds(buttons);
+    }
+
+private:
+    juce::Label title_, description_;
+    juce::TextButton import_ { tr("오디오 가져오기") }, midi_ { tr("MIDI 트랙 추가") };
+};
+
 }
 
 Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_), sourceControl_(controller_)
@@ -172,6 +211,8 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     demo_.onClick = [this] { controller_.createDemo(); };
     addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
     viewport_.setScrollBarsShown(true, true);
+    emptyProject_ = std::make_unique<EmptyProject>([this] { browser_->chooseAudio(); }, [this] { controller_.addMidiTrack(); });
+    viewport_.addChildComponent(*emptyProject_);
     viewport_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
     timeline_.onMidiEdit = [this](project::Id id) {
         timeline_.selectClip(std::move(id));
@@ -414,6 +455,9 @@ void Workspace::refresh()
 
     const auto empty = source.project->tracks.empty();
     demo_.setEnabled(empty && available);
+    emptyProject_->setVisible(empty && !controller_.missingMedia() && !controller_.renderListening());
+    emptyProject_->setEnabled(available && !editingLocked);
+    if (emptyProject_->isVisible()) emptyProject_->toFront(false);
     showStatus(controller_.status());
     controller_.refreshWorkingChanges();
     if (const auto& repository = controller_.versionRepository(); repository && repository->initialised && !controller_.versionAuthorLoaded())
@@ -769,6 +813,7 @@ void Workspace::resized()
         compare_->setBounds(bounds);
     }
     viewport_.setBounds(bounds);
+    emptyProject_->setBounds(viewport_.getLocalBounds().withTrimmedLeft(Timeline::headerWidth).withTrimmedTop(Timeline::rulerHeight));
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
     sidebarHandle_.toFront(false);
 }
@@ -904,13 +949,19 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("빈 프로젝트 만들기"), [](Workspace& w) { w.controller_.createProject(); }, available);
             add(tr("프로젝트 템플릿…"), [](Workspace& w) { w.showProjectTemplates(); }, available);
             add(tr("프로젝트 열기…"), [](Workspace& w) { w.chooseOpenProject(); }, canOpen);
+            add(tr("프로젝트 폴더 열기…"), [](Workspace& w) { w.chooseOpenProject(true); }, canOpen);
             juce::PopupMenu recent;
             for (const auto& path : recentProjects_) {
                 if (!juce::File::isAbsolutePath(path)) continue;
 
                 const auto folder = juce::File(path);
-                recent.addItem(folder.getFileName(), canOpen && folder.getChildFile("project.json").existsAsFile(),
-                    false, [safe, folder] { if (safe) safe->openProject(folder); });
+                const bool present = folder.getChildFile("project.json").existsAsFile();
+                const auto label = present ? folder.getFileName() : folder.getFileName() + tr(" · 경로 찾기…");
+                recent.addItem(label, canOpen, false, [safe, folder] {
+                    if (!safe) return;
+                    if (folder.getChildFile("project.json").existsAsFile()) safe->openProject(folder);
+                    else safe->chooseOpenProject(true, folder.getParentDirectory());
+                });
             }
             menu.addSubMenu(tr("최근 프로젝트"), recent, canOpen && recent.getNumItems() > 0);
             menu.addSeparator();
@@ -1132,13 +1183,23 @@ void Workspace::openProject(const juce::File& folder)
     controller_.open(folder);
 }
 
-void Workspace::chooseOpenProject()
+void Workspace::chooseOpenProject(bool selectFolder, juce::File startingFolder)
 {
-    chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("project.json 열기"), controller_.folder(), "project.json");
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
-            if (safe && chooser.getResult().existsAsFile()) safe->openProject(chooser.getResult().getParentDirectory());
-        });
+    if (!startingFolder.isDirectory()) startingFolder = controller_.folder();
+    const auto title = selectFolder ? tr("project.json이 있는 프로젝트 폴더 열기") : tr("project.json 열기");
+    chooser_ = std::make_unique<juce::FileChooser>(title, startingFolder, selectFolder ? "*" : "project.json");
+    const auto selection = selectFolder ? juce::FileBrowserComponent::canSelectDirectories : juce::FileBrowserComponent::canSelectFiles;
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | selection, [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
+        const auto selected = chooser.getResult();
+        if (!safe || selected == juce::File {}) return;
+
+        const auto folder = selected.isDirectory() ? selected : selected.getParentDirectory();
+        if (!folder.getChildFile("project.json").existsAsFile()) {
+            safe->showStatus(tr("선택한 폴더에 project.json이 없습니다. 프로젝트 폴더를 다시 선택하세요."));
+            return;
+        }
+        safe->openProject(folder);
+    });
 }
 
 void Workspace::choosePackDestination()

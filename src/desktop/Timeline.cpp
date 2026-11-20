@@ -1300,13 +1300,6 @@ void Timeline::paint(juce::Graphics& g)
         g.setColour(grid);
         g.drawHorizontalLine(y + automationHeight, 0, static_cast<float>(getWidth()));
     }
-    if (rows_.empty()) {
-        auto area = getLocalBounds().withTrimmedLeft(headerWidth).withTrimmedTop(rulerHeight).reduced(40);
-        g.setColour(text); g.setFont(juce::FontOptions(22.0f));
-        g.drawText(juce::String::fromUTF8("첫 오디오 트랙을 만들어보세요"), area.removeFromTop(60), juce::Justification::centred);
-        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(14.0f));
-        g.drawText(juce::String::fromUTF8("파일을 끌어오거나 ‘오디오 가져오기’를 누르세요"), area.removeFromTop(30), juce::Justification::centred);
-    }
     const auto markColour = [](char letter) { return letter == 'A' ? gitAdded : gitModified; };
     for (std::size_t index = 0; index < rows_.size(); ++index) {
         const auto found = changeMarks_.tracks.find(rows_[index].id);

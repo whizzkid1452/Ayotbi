@@ -75,7 +75,7 @@ private:
     void layoutDock(juce::Rectangle<int>&);
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
-    void chooseOpenProject();
+    void chooseOpenProject(bool selectFolder = false, juce::File startingFolder = {});
     void choosePackDestination();
     void showMissingMedia();
     void showShortcutSettings();
@@ -106,6 +106,7 @@ private:
     juce::ApplicationProperties preferences_;
     ShortcutSettings shortcuts_;
     std::unique_ptr<BrowserPanel> browser_;
+    std::unique_ptr<juce::Component> emptyProject_;
     ReviewsView reviews_;
     ActivityBar activity_;
     StatusBar statusBar_;

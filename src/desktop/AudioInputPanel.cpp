@@ -1,5 +1,6 @@
 #include "AudioInputPanel.h"
 #include "InputPanel.h"
+#include "RecoveryPanel.h"
 
 #include <limits>
 #include "WorkspaceColours.h"
@@ -39,13 +40,7 @@ public:
             controller_.addAudioTrack();
             if (controller_.snapshot().revision != before.revision) updateTracks(true);
         };
-        recover_.onClick = [this] {
-            chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("중단된 녹음 WAV 복구 · 새 트랙의 0초에 추가"), controller_.folder().getChildFile(".local/recordings"), "*.wav");
-            chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [safe = juce::Component::SafePointer(this)](const juce::FileChooser& chooser) {
-                    if (safe && chooser.getResult().existsAsFile()) safe->controller_.recoverRecording(chooser.getResult());
-                });
-        };
+        recover_.onClick = [this] { chooser_ = chooseInterruptedRecording(*this, controller_); };
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         addChildComponent(mapping_);

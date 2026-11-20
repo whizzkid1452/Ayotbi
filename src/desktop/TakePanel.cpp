@@ -14,9 +14,11 @@ juce::String tickText(project::Ticks tick) { return juce::String(static_cast<juc
 
 class TakePanel final : public juce::Component, private juce::Timer {
 public:
-    TakePanel(DesktopController& controller, Timeline& timeline) : controller_(controller), timeline_(timeline), lanes_(controller)
+    TakePanel(DesktopController& controller, Timeline& timeline, const project::Id& group, const project::Id& take) : controller_(controller), timeline_(timeline), lanes_(controller)
     {
-        setSize(670, 494);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 446);
+        setSize(670, 446);
         for (auto* component : std::initializer_list<juce::Component*> {
             &group_, &take_, &begin_, &end_, &beginLabel_, &endLabel_, &sections_, &status_, &laneViewport_, &linked_,
             &create_, &whole_, &replace_, &loop_, &dissolve_, &preview_ })
@@ -89,29 +91,41 @@ public:
         };
         dissolve_.onClick = [this] { apply(project::DissolveTakeGroup { groupId() }, {}, {}); };
         dissolve_.setTooltip(tr("원본 테이크를 개별 클립으로 되돌립니다."));
+        refresh(group, take);
         timerCallback();
         startTimerHz(12);
     }
 
     void resized() override
     {
-        create_.setBounds(16, 16, 191, 30);
-        group_.setBounds(217, 16, 285, 30);
-        dissolve_.setBounds(512, 16, 142, 30);
-        take_.setBounds(16, 60, 257, 30);
-        preview_.setBounds(282, 60, 127, 30);
-        whole_.setBounds(418, 60, 116, 30);
-        linked_.setBounds(543, 60, 111, 30);
-        laneViewport_.setBounds(16, 102, 638, 142);
+        auto area = getLocalBounds().reduced(16, 10);
+        auto groups = area.removeFromTop(30);
+        create_.setBounds(groups.removeFromRight(std::min(158, groups.getWidth() / 3)));
+        groups.removeFromRight(5);
+        dissolve_.setBounds(groups.removeFromRight(84));
+        group_.setBounds(groups.withTrimmedRight(5));
+        area.removeFromTop(6);
+        auto takes = area.removeFromTop(30);
+        linked_.setBounds(takes.removeFromRight(std::min(106, takes.getWidth() / 4)));
+        preview_.setBounds(takes.removeFromRight(std::min(126, takes.getWidth() / 3)).reduced(2, 0));
+        whole_.setBounds(takes.removeFromRight(std::min(122, takes.getWidth() / 2)).reduced(2, 0));
+        take_.setBounds(takes.withTrimmedRight(3));
+        area.removeFromTop(8);
+        laneViewport_.setBounds(area.removeFromTop(142));
         resizeLanes();
-        beginLabel_.setBounds(16, 254, 115, 22);
-        endLabel_.setBounds(151, 254, 115, 22);
-        begin_.setBounds(16, 278, 125, 30);
-        end_.setBounds(151, 278, 125, 30);
-        loop_.setBounds(294, 278, 167, 30);
-        replace_.setBounds(474, 278, 180, 30);
-        sections_.setBounds(16, 324, 638, 113);
-        status_.setBounds(16, 448, 638, 28);
+
+        auto labels = area.removeFromTop(22);
+        auto fields = area.removeFromTop(28);
+        const auto width = std::min(134, fields.getWidth() / 4);
+        beginLabel_.setBounds(labels.removeFromLeft(width));
+        endLabel_.setBounds(labels.removeFromLeft(width));
+        begin_.setBounds(fields.removeFromLeft(width).withTrimmedRight(5));
+        end_.setBounds(fields.removeFromLeft(width).withTrimmedRight(5));
+        loop_.setBounds(fields.removeFromLeft(fields.getWidth() / 2).reduced(2, 0));
+        replace_.setBounds(fields.reduced(2, 0));
+        area.removeFromTop(8);
+        status_.setBounds(area.removeFromBottom(30));
+        sections_.setBounds(area);
     }
 
 private:
@@ -277,9 +291,9 @@ private:
 
 }
 
-std::unique_ptr<juce::Component> createTakePanel(DesktopController& controller, Timeline& timeline)
+std::unique_ptr<juce::Component> createTakePanel(DesktopController& controller, Timeline& timeline, const project::Id& group, const project::Id& take)
 {
-    return std::make_unique<TakePanel>(controller, timeline);
+    return std::make_unique<TakePanel>(controller, timeline, group, take);
 }
 
 }

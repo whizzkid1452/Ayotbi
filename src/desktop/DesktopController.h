@@ -296,6 +296,7 @@ public:
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
     std::function<void()> onMissingMedia;
+    std::function<void(const std::vector<RecordedTakeSelection>&)> onAudioTakesCommitted;
     std::function<std::optional<bool>(const juce::KeyPress&)> onHistoryShortcut;
 
 private:

@@ -69,7 +69,7 @@
 | 4.11 | Warp·Flex Time | 트랙 헤더·클립 메뉴 | [클립 반복, 통합 및 원본 설정](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
 | 4.12 | 피치 보정·포먼트·Varispeed | 트랙 헤더·클립 메뉴 | [클립 반복, 통합 및 원본 설정](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
 | 5.1 | 오디오 입력·채널·대상 트랙 선택 | 입력 설정·테이크 레인 | [다중 입력 채널과 펀치 준비](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
-| 5.2 | 오디오 녹음·프로젝트 등록 | 입력 설정·테이크 레인 | [루프 패스 누적과 자산 등록 완료](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
+| 5.2 | 오디오 녹음·프로젝트 등록 | [입력 설정 → 새 클립·테이크 레인](https://github.com/whizzkid1452/Ayotbi/pull/153) | [루프 패스 누적과 자산 등록 완료](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
 | 5.3 | MIDI 입력·악기 연주·녹음 | MIDI 입력·피아노롤 | [MIDI 입력 선택과 건반·패드 연주](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) |
 | 5.4 | 펀치 인·아웃 | MIDI 입력·피아노롤 | [MIDI 펀치 · 앞뒤 유지와 원본 백업](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) |
 | 5.5 | 여러 트랙 동시 녹음 | 트랙 입력 → 다중 입력 배정 | [다중 입력 채널과 펀치 준비](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |

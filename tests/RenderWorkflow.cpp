@@ -1,6 +1,7 @@
 #include "RenderWorkflow.h"
 #include "desktop/DesktopController.h"
 #include "desktop/SamplePreview.h"
+#include "desktop/RenderPanel.h"
 #include "desktop/Workspace.h"
 #include "engine/ProjectEngineBehaviour.h"
 #include "engine/DeviceUpdates.h"
@@ -494,6 +495,7 @@ private:
             settings.bitDepth = format == project::RenderFormat::aiff ? 24 : 16;
             settings.stems = { "a" };
             const auto result = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
+            losslessPackages_.push_back(result.folder);
             const auto ext = format == project::RenderFormat::aiff ? "aiff" : "flac";
             const auto manifest = nlohmann::json::parse(result.folder.getChildFile("render.json").loadFileAsString().toStdString());
             require(manifest.at("version") == render::multiFormatRenderPackageVersion && result.mixFile().hasFileExtension(ext)
@@ -635,6 +637,53 @@ private:
         controller_ = &workspace_->controller();
         controller_->openRenderedProject(full_.folder);
     }
+    bool openRecentPlainProject()
+    {
+        const auto menu = workspace_->getMenuForIndex(0, {});
+        for (juce::PopupMenu::MenuItemIterator entry(menu); entry.next();) {
+            const auto& item = entry.getItem();
+            if (item.text != juce::String::fromUTF8("최근 프로젝트") || !item.isEnabled || !item.subMenu) continue;
+            for (juce::PopupMenu::MenuItemIterator recent(*item.subMenu); recent.next();) {
+                const auto& project = recent.getItem();
+                if (project.text != "plain" || !project.isEnabled || !project.action) continue;
+                project.action();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void verifyExportPanel()
+    {
+        auto panel = createRenderPanel(*controller_);
+        juce::ComboBox* format = nullptr;
+        juce::ComboBox* stems = nullptr;
+        juce::TextEditor* files = nullptr;
+        for (auto* child : panel->getChildren()) {
+            if (child->getTitle() == juce::String::fromUTF8("오디오 파일 포맷")) format = dynamic_cast<juce::ComboBox*>(child);
+            if (child->getTitle() == juce::String::fromUTF8("트랙별 파일 선택")) stems = dynamic_cast<juce::ComboBox*>(child);
+            if (child->getTitle() == juce::String::fromUTF8("예정 파일과 신호")) files = dynamic_cast<juce::TextEditor*>(child);
+        }
+        require(format && stems && files, "Output panel did not expose its file choices");
+        format->setSelectedId(3, juce::sendNotificationSync);
+        stems->setSelectedId(2, juce::sendNotificationSync);
+        require(files->getText().contains("mix.flac"), "Output list omitted the selected mix format");
+        for (const auto& [id, track] : controller_->snapshot().project->tracks) {
+            if (track.kind != project::TrackKind::bus)
+                require(files->getText().contains(juce::String("stem-" + id + ".flac")), "Output list omitted a requested stem");
+        }
+        for (int width : { 466, 818, 1398 }) {
+            panel->setSize(width, static_cast<int>(panel->getProperties()[width == 466 ? "detailStackedHeight" : "detailMinimumHeight"]));
+            for (auto* a : panel->getChildren()) {
+                if (!a->isVisible()) continue;
+                require(!a->getBounds().isEmpty() && panel->getLocalBounds().contains(a->getBounds()), "Output control outside its panel");
+                for (auto* b : panel->getChildren()) {
+                    if (a != b && b->isVisible()) require(!a->getBounds().intersects(b->getBounds()), "Overlapping output controls");
+                }
+            }
+        }
+    }
+
     void timerCallback() override
     {
         try {
@@ -643,6 +692,7 @@ private:
             if (controller_->busy()) return;
             if (stage_ == 1) {
                 require(controller_->renderListening() && *controller_->snapshot().project == source_ && !controller_->dirty(), "Render listening changed original model or failed activation: " + controller_->status().toStdString());
+                require(controller_->listeningMixFile().existsAsFile(), "Verified listening mix missing");
                 const auto projectMenu = workspace_->getMenuForIndex(0, {});
                 bool openEnabled = false;
                 bool saveDisabled = false;
@@ -660,13 +710,39 @@ private:
             }
             const auto sampleSong = root_.getChildFile("sample-timing-song");
             if (stage_ == 2) {
+                if (controller_->renderListening()) {
+                    require(nextLossless_ == returnedLossless_ + 1 && controller_->folder() == losslessPackages_.at(returnedLossless_)
+                        && controller_->listeningMixFile().existsAsFile() && openRecentPlainProject(),
+                        "Cannot return from lossless render listening through the recent project menu");
+                    ++returnedLossless_;
+                    return;
+                }
                 require(!controller_->renderListening() && controller_->snapshot().project->id == "plain",
                     "Normal open retained render mode: " + controller_->status().toStdString());
+                require(nextLossless_ == returnedLossless_, "Opening the requested lossless render failed");
+                if (nextLossless_ < losslessPackages_.size()) {
+                    controller_->openRenderedProject(losslessPackages_[nextLossless_++]);
+                    return;
+                }
+                require(returnedLossless_ == 2, "Missing lossless package for return-to-edit checks");
+                if (!beforeCorrupt_) {
+                    beforeCorrupt_ = controller_->snapshot();
+                    const auto manifest = losslessPackages_.back().getChildFile("render.json");
+                    auto contents = nlohmann::json::parse(manifest.loadFileAsString().toStdString());
+                    contents["outputs"][0]["sha256"] = std::string(64, '0');
+                    require(manifest.replaceWithText(juce::String(contents.dump())), "Cannot alter the test render manifest");
+                    controller_->openRenderedProject(losslessPackages_.back());
+                    return;
+                }
+                require(controller_->snapshot().generation == beforeCorrupt_->generation
+                    && controller_->snapshot().project == beforeCorrupt_->project && controller_->status().contains(juce::String::fromUTF8("해시")),
+                    "Hash mismatch did not report failure while preserving the current editable project");
                 controller_->open(sampleSong);
                 ++stage_;
                 return;
             }
             if (stage_ == 3) {
+                verifyExportPanel();
                 beforeConsolidation_ = controller_->snapshot().project;
                 require(beforeConsolidation_->id == "sample-timing", "Could not open song for consolidation");
                 controller_->consolidateClips({ "sample" }, [this](project::Id id) { consolidatedClip_ = std::move(id); });
@@ -898,6 +974,9 @@ private:
     engine::PluginRegistry registry_; std::unique_ptr<te::Engine> engine_; std::unique_ptr<session::ProjectSession> session_;
     project::Project source_; std::string documentHash_; std::atomic<float> progress_ { 0 }; render::VerifiedRender full_;
     juce::MemoryBlock bytes_; std::unique_ptr<Workspace> workspace_; DesktopController* controller_ = nullptr;
+    std::vector<juce::File> losslessPackages_;
+    std::size_t nextLossless_ = 0, returnedLossless_ = 0;
+    std::optional<project::ProjectSnapshot> beforeCorrupt_;
     int stage_ = 0; double deadline_ = 0;
 };
 }

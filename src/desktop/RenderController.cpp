@@ -482,6 +482,12 @@ void DesktopController::cancelRender()
     renderCancelled_->store(true); renderStatus_ = juce::String::fromUTF8("렌더 도구 종료를 기다립니다…"); changed(renderStatus_);
 }
 
+juce::File DesktopController::listeningMixFile() const
+{
+    if (!renderedPlayback_ || renderedPlayback_->assets.empty()) return {};
+    return audioFile(renderedPlayback_->assets.begin()->first);
+}
+
 void DesktopController::openRenderedProject(const juce::File& folder)
 {
     if (busy() || inputActive() || recoveryWriting_ || hasPendingMidiBackup()) return;

@@ -1,26 +1,54 @@
 #include "RenderPanel.h"
-#include <cmath>
 #include "WorkspaceColours.h"
+#include "render/RenderJob.h"
+
+#include <cmath>
 
 namespace ayotbi::desktop {
 namespace {
+
+constexpr int stackedWidth = 760;
+constexpr int optionsHeight = 258;
+
 juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
 class RenderPanel final : public juce::Component, private juce::Timer {
 public:
     explicit RenderPanel(DesktopController& controller) : controller_(controller)
     {
-        setSize(820, 655);
-        for (auto* label : { &title_, &rangeLabel_, &formatLabel_, &stemLabel_, &parentLabel_, &packageLabel_, &notice_, &status_ }) {
-            addAndMakeVisible(label); label->setColour(juce::Label::textColourId, workspaceColours::text);
+        const bool listening = controller_.renderListening();
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", listening ? 330 : 500);
+        getProperties().set("detailStackedWidth", stackedWidth);
+        getProperties().set("detailStackedHeight", listening ? 330 : 500 + optionsHeight);
+        for (auto* label : { &title_, &rangeLabel_, &stemLabel_, &parentLabel_, &packageLabel_, &notice_, &status_, &filesLabel_ }) {
+            addAndMakeVisible(label);
+            label->setColour(juce::Label::textColourId, workspaceColours::text);
         }
-        title_.setText(tr("오디오 내보내기 · 트랙별 렌더 · 읽기 전용 청취"), juce::dontSendNotification);
-        rangeLabel_.setText(tr("시작 / 끝 / 잔향 (초)"), juce::dontSendNotification);
-        formatLabel_.setText(tr("포맷 / Hz / 비트 / 채널 / 블록 / 제한 시간(초)"), juce::dontSendNotification);
-        stemLabel_.setText(tr("트랙별 파일"), juce::dontSendNotification);
+        title_.setFont(workspaceColours::titleFont());
+        rangeLabel_.setFont(workspaceColours::strongFont());
+        stemLabel_.setFont(workspaceColours::strongFont());
+        packageLabel_.setFont(workspaceColours::strongFont());
+        rangeLabel_.setText(tr("렌더 범위와 파일 형식"), juce::dontSendNotification);
+        stemLabel_.setText(tr("믹스와 스템"), juce::dontSendNotification);
         parentLabel_.setText(tr("출력 부모 폴더"), juce::dontSendNotification);
-        packageLabel_.setText(tr("청취할 렌더 폴더"), juce::dontSendNotification);
-        notice_.setText(tr("범위는 샘플 경계로 반올림합니다. 잔향 구간에는 뒤쪽 클립을 넣지 않습니다.\n트랙별 파일은 버스·보내기 효과를 포함합니다. 비선형 버스에서는 파일의 합이 전체 믹스와 다를 수 있습니다.\n청취 열기는 원본 JSON과 오디오 해시를 확인하며, 플러그인 없이 원본을 읽기 전용으로 보여줍니다."), juce::dontSendNotification);
+        packageLabel_.setText(tr("렌더 패키지 청취"), juce::dontSendNotification);
+        filesLabel_.setText(tr("예정 파일 · 포함할 신호"), juce::dontSendNotification);
+        const char* captions[] { "시작 (초)", "끝 (초)", "잔향 (초)", "포맷", "샘플레이트", "비트 깊이", "채널", "블록 크기", "제한 시간 (초)" };
+        for (std::size_t i = 0; i < fieldLabels_.size(); ++i) {
+            auto& label = fieldLabels_[i];
+            addAndMakeVisible(label);
+            label.setFont(workspaceColours::captionFont());
+            label.setColour(juce::Label::textColourId, workspaceColours::secondary);
+            label.setText(tr(captions[i]), juce::dontSendNotification);
+        }
+        addAndMakeVisible(files_);
+        files_.setReadOnly(true);
+        files_.setMultiLine(true);
+        files_.setTitle(tr("예정 파일과 신호"));
+        files_.setFont(workspaceColours::numericFont(workspaceColours::bodySize));
+        notice_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        status_.setTitle(tr("렌더 진행 및 검증 결과"));
         for (auto* field : { &begin_, &end_, &tail_, &timeout_, &parent_, &package_ }) addAndMakeVisible(field);
         addAndMakeVisible(normalise_);
         addAndMakeVisible(dither_);
@@ -39,19 +67,21 @@ public:
             depth_.setItemEnabled(3, wav);
             if (!wav && depth_.getSelectedId() == 3) depth_.setSelectedId(2);
 
+            updateFileList();
             timerCallback();
         };
         rate_.addItemList({ "44100 Hz", "48000 Hz", "96000 Hz" }, 1); rate_.setSelectedId(2);
         depth_.addItemList({ tr("16 PCM"), tr("24 PCM"), tr("32 Float") }, 1); depth_.setSelectedId(2);
         channels_.addItemList({ tr("모노"), tr("스테레오") }, 1); channels_.setSelectedId(2);
         block_.addItemList({ "128", "256", "512", "1024" }, 1); block_.setSelectedId(3);
-        stems_.addItem(tr("전체 믹스만"), 1); stems_.addItem(tr("모든 오디오·MIDI 트랙"), 2);
-        for (const auto& id : controller_.snapshot().project->trackOrder) {
-            trackOptions_.push_back(id); stems_.addItem(tr("개별: ") + juce::String(controller_.snapshot().project->tracks.at(id).name), static_cast<int>(trackOptions_.size()) + 2);
-        }
-        stems_.setSelectedId(1);
+        stems_.onChange = [this] { updateFileList(); };
+        depth_.onChange = [this] { timerCallback(); };
         rate_.setTitle(tr("출력 샘플레이트")); depth_.setTitle(tr("출력 비트 깊이")); channels_.setTitle(tr("출력 채널")); block_.setTitle(tr("렌더 블록 크기")); stems_.setTitle(tr("트랙별 파일 선택"));
-        for (auto* button : { &save_, &export_, &cancel_, &listen_, &preview_, &play_, &stop_, &chooseParent_, &choosePackage_ }) addAndMakeVisible(button);
+        for (auto* button : { &save_, &export_, &cancel_, &listen_, &preview_, &play_, &stop_, &rewind_, &chooseParent_, &choosePackage_ }) addAndMakeVisible(button);
+        for (auto* button : { &export_, &play_ }) {
+            button->setColour(juce::TextButton::buttonColourId, workspaceColours::accent);
+            button->setColour(juce::TextButton::textColourOffId, workspaceColours::accentText);
+        }
         save_.onClick = [this] { controller_.save(); };
         export_.onClick = [this] { startExport(); };
         cancel_.onClick = [this] { controller_.cancelRender(); };
@@ -61,32 +91,173 @@ public:
         };
         preview_.onClick = [this] {
             if (juce::File::isAbsolutePath(package_.getText())) controller_.previewRender(juce::File(package_.getText()));
+            else status_.setText(tr("미리 들을 렌더 폴더의 절대 경로를 입력해주세요."), juce::dontSendNotification);
         };
-        play_.onClick = [this] { controller_.playPause(); }; stop_.onClick = [this] { controller_.stop(); controller_.seek(0); };
+        play_.onClick = [this] { controller_.playPause(); };
+        stop_.onClick = [this] { controller_.stop(); };
+        rewind_.onClick = [this] { controller_.stop(); controller_.seek(0); };
         chooseParent_.onClick = [this] { choose(false); }; choosePackage_.onClick = [this] { choose(true); };
-        startTimerHz(5); timerCallback();
+        waveFormats_.registerBasicFormats();
+        addChildComponent(position_);
+        position_.setTitle(tr("렌더 재생 위치 (초)"));
+        position_.setSliderStyle(juce::Slider::LinearHorizontal);
+        position_.setTextBoxStyle(juce::Slider::TextBoxRight, true, 82, 24);
+        position_.setTextValueSuffix(tr(" 초"));
+        position_.setNumDecimalPlacesToDisplay(3);
+        position_.onValueChange = [this] { controller_.seek(position_.getValue()); };
+        setSize(820, listening ? 330 : 500);
+        showMode(listening);
+        if (listening) {
+            package_.setText(controller_.folder().getFullPathName());
+            waveform_.setSource(new juce::FileInputSource(controller_.listeningMixFile()));
+        }
+        timerCallback();
+        startTimerHz(5);
     }
-    void paint(juce::Graphics& graphics) override { graphics.fillAll(workspaceColours::surface); }
+    void paint(juce::Graphics& graphics) override
+    {
+        graphics.fillAll(workspaceColours::surface);
+        if (!controller_.renderListening() || waveformBounds_.isEmpty()) return;
+
+        graphics.setColour(workspaceColours::background);
+        graphics.fillRect(waveformBounds_);
+        const auto length = waveform_.getTotalLength();
+        if (length <= 0) return;
+        graphics.setColour(workspaceColours::noteFill);
+        waveform_.drawChannels(graphics, waveformBounds_.reduced(0, 3), 0, length, 1.0f);
+        const auto fraction = juce::jlimit(0.0, 1.0, controller_.positionSeconds() / length);
+        const auto x = waveformBounds_.getX() + (waveformBounds_.getWidth() - 1) * fraction;
+        graphics.setColour(workspaceColours::accent);
+        graphics.drawVerticalLine(juce::roundToInt(x), waveformBounds_.getY(), waveformBounds_.getBottom());
+    }
+
     void resized() override
     {
-        title_.setBounds(20, 14, 780, 36); rangeLabel_.setBounds(20, 62, 150, 28);
-        begin_.setBounds(180, 62, 150, 28); end_.setBounds(346, 62, 150, 28); tail_.setBounds(512, 62, 150, 28);
-        formatLabel_.setBounds(20, 102, 760, 28);
-        format_.setBounds(24, 136, 100, 30);
-        rate_.setBounds(134, 136, 118, 30); depth_.setBounds(262, 136, 118, 30); channels_.setBounds(390, 136, 105, 30);
-        block_.setBounds(505, 136, 94, 30); timeout_.setBounds(609, 136, 114, 30);
-        normalise_.setBounds(24, 178, 205, 30);
-        dither_.setBounds(244, 178, 160, 30);
-        stemLabel_.setBounds(20, 222, 150, 28); stems_.setBounds(180, 222, 490, 30);
-        parentLabel_.setBounds(20, 266, 150, 28); parent_.setBounds(180, 266, 490, 30); chooseParent_.setBounds(684, 266, 104, 30);
-        save_.setBounds(24, 314, 170, 32); export_.setBounds(208, 314, 170, 32); cancel_.setBounds(392, 314, 120, 32);
-        notice_.setBounds(20, 360, 780, 90);
-        packageLabel_.setBounds(20, 464, 150, 28); package_.setBounds(180, 464, 490, 30); choosePackage_.setBounds(684, 464, 104, 30);
-        listen_.setBounds(24, 510, 210, 32); play_.setBounds(248, 510, 106, 32); stop_.setBounds(368, 510, 106, 32);
-        preview_.setBounds(486, 510, 222, 32);
-        status_.setBounds(20, 560, 780, 80);
+        auto area = getLocalBounds().reduced(16, 10);
+        title_.setBounds(area.removeFromTop(26));
+        status_.setBounds(area.removeFromTop(38));
+        if (!controller_.renderListening()) {
+            juce::Rectangle<int> left, right;
+            if (getWidth() < stackedWidth) {
+                left = area.removeFromTop(optionsHeight);
+                right = area.removeFromTop(optionsHeight);
+            } else {
+                auto options = area.removeFromTop(optionsHeight);
+                left = options.removeFromLeft(options.getWidth() / 2);
+                options.removeFromLeft(20);
+                right = options;
+            }
+            rangeLabel_.setBounds(left.removeFromTop(24));
+            const std::array<juce::Component*, 9> fields { &begin_, &end_, &tail_, &format_, &rate_, &depth_, &channels_, &block_, &timeout_ };
+            for (std::size_t i = 0; i < fields.size(); i += 3) {
+                auto row = left.removeFromTop(54);
+                for (std::size_t j = 0; j < 3; ++j) {
+                    auto cell = row.removeFromLeft(row.getWidth() / static_cast<int>(3 - j)).withTrimmedRight(5);
+                    fieldLabels_[i + j].setBounds(cell.removeFromTop(18));
+                    fields[i + j]->setBounds(cell.removeFromTop(28));
+                }
+            }
+            auto toggles = left.removeFromTop(30);
+            normalise_.setBounds(toggles.removeFromLeft(toggles.getWidth() / 2));
+            dither_.setBounds(toggles);
+
+            stemLabel_.setBounds(right.removeFromTop(24));
+            stems_.setBounds(right.removeFromTop(28));
+            filesLabel_.setBounds(right.removeFromTop(20));
+            files_.setBounds(right.removeFromTop(62));
+            parentLabel_.setBounds(right.removeFromTop(22));
+            auto folder = right.removeFromTop(28);
+            chooseParent_.setBounds(folder.removeFromRight(82));
+            parent_.setBounds(folder.withTrimmedRight(5));
+            right.removeFromTop(8);
+            distribute(right.removeFromTop(30), { &save_, &export_, &cancel_ });
+        }
+        if (controller_.renderListening()) {
+            waveformBounds_ = area.removeFromTop(64);
+            position_.setBounds(area.removeFromTop(28));
+        }
+        packageLabel_.setBounds(area.removeFromTop(24));
+        auto path = area.removeFromTop(28);
+        choosePackage_.setBounds(path.removeFromRight(82));
+        package_.setBounds(path.withTrimmedRight(5));
+        area.removeFromTop(6);
+        auto actions = area.removeFromTop(30);
+        if (controller_.renderListening()) distribute(actions, { &rewind_, &play_, &stop_, &listen_ });
+        else distribute(actions, { &listen_, &preview_ });
+        notice_.setBounds(area.removeFromTop(64));
     }
+
 private:
+    static void distribute(juce::Rectangle<int> row, std::initializer_list<juce::Component*> controls)
+    {
+        auto remaining = static_cast<int>(controls.size());
+        for (auto* control : controls)
+            control->setBounds(row.removeFromLeft(row.getWidth() / remaining--).reduced(2, 0));
+    }
+
+    project::RenderSettings outputSelection() const
+    {
+        project::RenderSettings settings;
+        settings.format = selectedFormat();
+        const auto& model = *controller_.snapshot().project;
+        if (stems_.getSelectedId() == 2) {
+            for (const auto& id : model.trackOrder)
+                if (model.tracks.at(id).kind != project::TrackKind::bus) settings.stems.push_back(id);
+        } else if (stems_.getSelectedId() > 2) {
+            settings.stems.push_back(trackOptions_.at(static_cast<std::size_t>(stems_.getSelectedId() - 3)));
+        }
+        return settings;
+    }
+
+    void updateFileList()
+    {
+        const auto settings = outputSelection();
+        const auto& model = *controller_.snapshot().project;
+        juce::StringArray names { juce::String(render::outputFileName(settings, 0)) + tr(" · 전체 믹스") };
+        for (std::size_t i = 0; i < settings.stems.size(); ++i) {
+            const auto track = model.tracks.find(settings.stems[i]);
+            if (track != model.tracks.end())
+                names.add(juce::String(render::outputFileName(settings, i + 1)) + tr(" · ") + juce::String(track->second.name));
+        }
+        files_.setText(names.joinIntoString("\n"), false);
+    }
+
+    void refreshTracks(const project::ProjectSnapshot& source)
+    {
+        if (shownProject_ == source.project) return;
+        shownProject_ = source.project;
+        const auto selected = stems_.getSelectedId();
+        const auto previousTrack = selected > 2 ? trackOptions_.at(static_cast<std::size_t>(selected - 3)) : project::Id {};
+        stems_.clear(juce::dontSendNotification);
+        stems_.addItem(tr("전체 믹스만"), 1);
+        stems_.addItem(tr("모든 오디오·MIDI 트랙"), 2);
+        trackOptions_ = source.project->trackOrder;
+        int next = selected == 2 ? 2 : 1;
+        for (std::size_t i = 0; i < trackOptions_.size(); ++i) {
+            const auto& id = trackOptions_[i];
+            const auto index = static_cast<int>(i) + 3;
+            stems_.addItem(tr("개별: ") + juce::String(source.project->tracks.at(id).name), index);
+            if (id == previousTrack) next = index;
+        }
+        stems_.setSelectedId(next, juce::dontSendNotification);
+        updateFileList();
+    }
+
+    void showMode(bool listening)
+    {
+        title_.setText(tr(listening ? "읽기 전용 청취" : "오디오 내보내기"), juce::dontSendNotification);
+        notice_.setText(tr(listening ? "검증한 렌더를 재생합니다. 프로젝트 메뉴에서 곡을 열거나 최근 프로젝트를 선택하면 편집으로 돌아갑니다."
+            : "끝 지점 뒤의 새 클립은 제외하고 기존 신호의 잔향을 포함합니다. 스템에는 버스·보내기 효과가 들어갑니다. 청취를 열 때 원본과 오디오 해시를 검증합니다."), juce::dontSendNotification);
+        for (auto* item : std::initializer_list<juce::Component*> { &rangeLabel_, &stemLabel_, &parentLabel_, &filesLabel_, &files_,
+                 &begin_, &end_, &tail_, &format_, &rate_, &depth_, &channels_, &block_, &timeout_, &normalise_, &dither_, &stems_,
+                 &parent_, &chooseParent_, &save_, &export_, &cancel_, &preview_ })
+            item->setVisible(!listening);
+        for (auto& label : fieldLabels_) label.setVisible(!listening);
+        for (auto* button : { &rewind_, &play_, &stop_ }) button->setVisible(listening);
+        position_.setVisible(listening);
+        resized();
+    }
+
     project::RenderFormat selectedFormat() const
     {
         constexpr project::RenderFormat formats[] { project::RenderFormat::wav, project::RenderFormat::aiff, project::RenderFormat::flac };
@@ -103,25 +274,17 @@ private:
     {
         try {
             if (!juce::File::isAbsolutePath(parent_.getText())) throw std::invalid_argument("출력 부모 폴더의 절대 경로를 입력해주세요.");
-            project::RenderSettings settings; settings.beginSeconds = number(begin_); settings.endSeconds = number(end_);
+            auto settings = outputSelection();
+            settings.beginSeconds = number(begin_); settings.endSeconds = number(end_);
             const double timeout = number(timeout_);
             if (timeout < 1 || timeout > 21600 || std::floor(timeout) != timeout) throw std::invalid_argument("제한 시간은 1~21600초 정수로 입력해주세요.");
             settings.timeoutSeconds = static_cast<int>(timeout);
             const int rates[] { 44100, 48000, 96000 }, depths[] { 16, 24, 32 }, blocks[] { 128, 256, 512, 1024 };
             settings.sampleRateHz = rates[rate_.getSelectedItemIndex()]; settings.bitDepth = depths[depth_.getSelectedItemIndex()];
             settings.channels = channels_.getSelectedId(); settings.blockSize = blocks[block_.getSelectedItemIndex()];
-            settings.format = selectedFormat();
             settings.tailSeconds = number(tail_);
             settings.normalisePeak = normalise_.getToggleState();
             settings.dither = settings.bitDepth < 32 && dither_.getToggleState();
-            const auto& model = *controller_.snapshot().project;
-            if (stems_.getSelectedId() == 2) {
-                for (const auto& id : model.trackOrder)
-                    if (model.tracks.at(id).kind != project::TrackKind::bus) settings.stems.push_back(id);
-            } else if (stems_.getSelectedId() > 2) {
-                settings.stems.push_back(trackOptions_.at(static_cast<std::size_t>(stems_.getSelectedId() - 3)));
-            }
-
             controller_.saveAndExportAudio(std::move(settings), juce::File(parent_.getText()));
         } catch (const std::exception& error) { status_.setText(tr(error.what()), juce::dontSendNotification); }
     }
@@ -136,6 +299,19 @@ private:
     void timerCallback() override
     {
         const bool active = controller_.rendering(), locked = controller_.editingLocked();
+        const bool listening = controller_.renderListening();
+        if (listening) {
+            const auto length = waveform_.getTotalLength();
+            position_.setEnabled(length > 0);
+            if (length > 0 && !position_.isMouseButtonDown()) {
+                position_.setRange(0, length);
+                position_.setValue(controller_.positionSeconds(), juce::dontSendNotification);
+            }
+            repaint(waveformBounds_);
+        } else {
+            refreshTracks(controller_.snapshot());
+        }
+        play_.setButtonText(tr(controller_.playing() ? "일시정지" : "재생"));
         export_.setButtonText((controller_.dirty() ? tr("저장 후 ") : juce::String {})
             + format_.getText() + tr(" 내보내기"));
         save_.setEnabled(!controller_.busy() && !locked && !controller_.inputActive());
@@ -146,21 +322,30 @@ private:
         normalise_.setEnabled(!active);
         dither_.setEnabled(!active && depth_.getSelectedId() != 3);
         for (auto* box : { &format_, &rate_, &depth_, &channels_, &block_, &stems_ }) box->setEnabled(!active);
+        chooseParent_.setEnabled(!active);
         const auto output = controller_.lastRenderFolder();
-        if (output != shownOutput_) { shownOutput_ = output; package_.setText(output.getFullPathName()); }
+        if (!listening && output != shownOutput_) { shownOutput_ = output; package_.setText(output.getFullPathName()); }
         const auto text = active ? controller_.renderStatus() + " " + juce::String(static_cast<int>(100 * controller_.renderProgress())) + "%"
             : controller_.status() + (controller_.status() == controller_.renderStatus() ? juce::String() : "\n" + controller_.renderStatus());
         if (text != shownStatus_) { shownStatus_ = text; status_.setText(text, juce::dontSendNotification); }
     }
     DesktopController& controller_;
-    juce::Label title_, rangeLabel_, formatLabel_, stemLabel_, parentLabel_, packageLabel_, notice_, status_;
+    juce::Label title_, rangeLabel_, stemLabel_, parentLabel_, packageLabel_, filesLabel_, notice_, status_;
+    std::array<juce::Label, 9> fieldLabels_;
+    juce::TextEditor files_;
     juce::TextEditor begin_, end_, tail_, timeout_, parent_, package_;
     juce::ToggleButton normalise_ { tr("피크 -1 dBFS 노멀라이즈") }, dither_ { tr("PCM 디더") };
     juce::ComboBox format_, rate_, depth_, channels_, block_, stems_;
     juce::TextButton save_ { tr("프로젝트 저장") }, export_ { tr("WAV 내보내기") }, cancel_ { tr("렌더 취소") },
-        listen_ { tr("렌더 청취로 열기") }, preview_ { tr("현재 곡에서 출력 듣기") }, play_ { tr("재생·정지") }, stop_ { tr("처음으로") }, chooseParent_ { tr("폴더 선택") }, choosePackage_ { tr("폴더 선택") };
+        listen_ { tr("렌더 청취로 열기") }, preview_ { tr("현재 곡에서 출력 듣기") }, play_ { tr("재생") }, stop_ { tr("정지") }, rewind_ { tr("처음으로") }, chooseParent_ { tr("폴더 선택") }, choosePackage_ { tr("폴더 선택") };
+    juce::AudioFormatManager waveFormats_;
+    juce::AudioThumbnailCache waveCache_ { 1 };
+    juce::AudioThumbnail waveform_ { 512, waveFormats_, waveCache_ };
+    juce::Rectangle<int> waveformBounds_;
+    juce::Slider position_;
     std::vector<project::Id> trackOptions_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::shared_ptr<const project::Project> shownProject_;
     juce::File shownOutput_;
     juce::String shownStatus_;
 };

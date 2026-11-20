@@ -426,7 +426,7 @@ void Workspace::refresh()
 
     if (tool_ && toolGeneration_ != controller_.snapshot().generation) {
         if (activeTab_ == &render_ && controller_.renderListening())
-            toolGeneration_ = controller_.snapshot().generation;
+            showTool(createRenderPanel(controller_), &render_);
         else
             closeTool();
     }
@@ -862,8 +862,12 @@ void Workspace::layoutDock(juce::Rectangle<int>& area)
     detailTitle_.setBounds(header);
     toolViewport_.setBounds(detail);
     if (static_cast<bool>(tool_->getProperties().getWithDefault("detailFlexible", false))) {
-        const int minimum = tool_->getProperties().getWithDefault("detailMinimumHeight", 160);
+        const auto& properties = tool_->getProperties();
         const auto width = toolViewport_.getWidth();
+        const int minimumWidth = properties.getWithDefault("detailStackedWidth", 0);
+        int minimum = properties.getWithDefault("detailMinimumHeight", 160);
+        if (width - toolViewport_.getScrollBarThickness() < minimumWidth)
+            minimum = properties.getWithDefault("detailStackedHeight", minimum);
         const auto contentHeight = juce::jmax(minimum, toolViewport_.getHeight());
         const auto scrollbar = contentHeight > toolViewport_.getHeight() ? toolViewport_.getScrollBarThickness() : 0;
         tool_->setSize(width - scrollbar, contentHeight);

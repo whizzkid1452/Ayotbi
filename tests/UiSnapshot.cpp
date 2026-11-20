@@ -1,4 +1,5 @@
 #include "UiSnapshot.h"
+#include "desktop/PianoRoll.h"
 
 #include "desktop/Workspace.h"
 #include "desktop/QuickPick.h"
@@ -278,7 +279,45 @@ private:
                             w.timeline().selectClip(clip->first);
                         w.openDetail(Workspace::DetailTab::clip);
                     } },
+                    { "keyboard-clip-focus", [](Workspace& w) {
+                        auto& timeline = w.timeline();
+                        timeline.grabKeyboardFocus();
+                        timeline.keyPressed(juce::KeyPress(juce::KeyPress::leftKey));
+                    } },
+                    { "keyboard-piano-roll", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        project::Track keys;
+                        keys.kind = project::TrackKind::midi;
+                        keys.name = "Keys";
+                        auto order = source.project->trackOrder;
+                        order.push_back("snapshot-keys");
+                        project::Route output;
+                        output.sourceTrackId = "snapshot-keys";
+                        project::Pattern pattern { { 3840 }, {
+                            { "C4", { { 240 }, { 720 }, 60, 96 } }, { "E4", { { 1200 }, { 720 }, 64, 90 } },
+                            { "G4", { { 2160 }, { 720 }, 67, 92 } } } };
+                        controller.execute(project::Apply { {
+                            project::Put<project::Track> { "snapshot-keys", std::move(keys) }, project::SetTrackOrder { std::move(order) },
+                            project::Put<project::Route> { "snapshot-keys-out", output }, project::Put<project::Pattern> { "snapshot-phrase", pattern },
+                            project::Put<project::MidiClip> { "snapshot-keys-clip", { "snapshot-keys", "snapshot-phrase", {}, {}, { 3840 } } }
+                        } });
+                        auto& timeline = w.timeline();
+                        timeline.selectClip("snapshot-keys-clip");
+                        w.openDetail(Workspace::DetailTab::clip);
+                        timeline.grabKeyboardFocus();
+                        timeline.keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+                        if (auto* roll = dynamic_cast<PianoRoll*>(juce::Component::getCurrentlyFocusedComponent()))
+                            roll->keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
+                    } },
                     { "warp-marker-editor", [](Workspace& w) {
+                        if (w.controller().snapshot().project->tracks.contains("snapshot-keys")) {
+                            w.controller().execute(project::Undo {});
+                            const auto restored = w.controller().snapshot();
+                            const auto clip = firstTrackClip(*restored.project);
+                            if (clip != restored.project->audioClips.end()) w.timeline().selectClip(clip->first);
+                            w.openDetail(Workspace::DetailTab::clip);
+                        }
                         const auto source = w.controller().snapshot();
                         const auto clip = firstTrackClip(*source.project);
                         if (clip == source.project->audioClips.end()) return;

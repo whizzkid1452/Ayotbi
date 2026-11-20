@@ -11,6 +11,7 @@ class ClipDetail final : public juce::Component {
 public:
     ClipDetail(DesktopController&, Timeline&);
     void refresh();
+    void focusEditor();
     void paint(juce::Graphics&) override;
     void resized() override;
 

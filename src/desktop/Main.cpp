@@ -14,6 +14,7 @@
 #include "RecoveryWorkflow.h"
 #include "RenderWorkflow.h"
 #include "SongWorkflow.h"
+#include "ProductionWorkflow.h"
 #include "VersionWorkflow.h"
 #include "BranchWorkflow.h"
 #include "VersionMergeWorkflow.h"
@@ -103,6 +104,14 @@ public:
             workflow_ = desktop::testing::startVersionWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
             }); return;
+        }
+        if (commandLine.trim() == "--production-workflow-test") {
+            workflow_ = desktop::testing::startProductionWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n';
+                setApplicationReturnValue(passed ? 0 : 1);
+                quit();
+            });
+            return;
         }
         if (commandLine.trim() == "--song-workflow-test") {
             workflow_ = desktop::testing::startSongWorkflow([this](bool passed, juce::String report) {

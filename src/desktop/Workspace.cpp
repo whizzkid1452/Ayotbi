@@ -217,6 +217,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     timeline_.onMidiEdit = [this](project::Id id) {
         timeline_.selectClip(std::move(id));
         showDetail(clipTab_);
+        if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->focusEditor();
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
     timeline_.onTrackHeightsChanged = [this] { storeProjectPreferences(); };
@@ -1314,6 +1315,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
     if (key == juce::KeyPress::escapeKey && tool_) {
         detailDismissed_ = true;
         closeTool();
+        timeline_.grabKeyboardFocus();
         return true;
     }
     if (!action) return false;

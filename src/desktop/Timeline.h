@@ -75,6 +75,10 @@ private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override { repaint(); }
     void selectClips(std::set<project::Id>, project::Id primary = {});
     void selectAll();
+    void navigateTrack(int direction);
+    void navigateClip(int direction);
+    void nudgeClips(int direction);
+    void updateAccessibleSelection(bool announce = false);
     void copySelected(bool cut);
     void pasteCopied();
     void duplicateSelected(project::MidiPasteMode = project::MidiPasteMode::copyPattern);

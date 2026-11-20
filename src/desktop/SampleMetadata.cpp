@@ -6,6 +6,7 @@ namespace ayotbi::desktop {
 namespace {
 
 constexpr auto preferenceKey = "sampleLibraryMetadata";
+constexpr auto searchKey = "sampleSearches";
 constexpr const char* noteNames[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
 }
@@ -66,6 +67,56 @@ int sampleKeyIndex(const std::optional<project::MusicalKey>& key)
     if (key->scale == project::Scale::major) return key->root + 1;
     if (key->scale == project::Scale::naturalMinor) return key->root + 13;
     return 0;
+}
+
+SampleSearches readSampleSearches(const juce::PropertiesFile& settings)
+{
+    SampleSearches searches;
+    const auto data = juce::JSON::parse(settings.getValue(searchKey));
+    const auto* entries = data.getArray();
+    if (!entries) return searches;
+
+    for (const auto& entry : *entries) {
+        const auto name = entry.getProperty("name", {}).toString().trim();
+        const auto place = entry.getProperty("place", {}).toString();
+        if (name.isEmpty() || (place != "favourites" && place != "recent" && !juce::File::isAbsolutePath(place))) continue;
+
+        const auto low = entry.getProperty("minimumBpm", {});
+        const auto high = entry.getProperty("maximumBpm", {});
+        const auto keyIndex = entry.getProperty("key", 0);
+        SampleFilter filter { sampleTags(entry.getProperty("tags", {}).toString()), sampleBpm(low.toString()),
+            sampleBpm(high.toString()), sampleKeyAt(static_cast<int>(keyIndex)) };
+        if ((!low.isVoid() && !filter.minimumBpm) || (!high.isVoid() && !filter.maximumBpm)
+            || (filter.minimumBpm && filter.maximumBpm && *filter.minimumBpm > *filter.maximumBpm)
+            || !keyIndex.isInt() || (static_cast<int>(keyIndex) != 0 && !filter.key)) continue;
+
+        searches.insert_or_assign(name, SampleSearch { entry.getProperty("query", {}).toString(), place, std::move(filter) });
+    }
+    return searches;
+}
+
+bool writeSampleSearches(juce::PropertiesFile& settings, const SampleSearches& searches)
+{
+    juce::Array<juce::var> entries;
+    for (const auto& [name, search] : searches) {
+        juce::DynamicObject::Ptr entry = new juce::DynamicObject;
+        entry->setProperty("name", name);
+        entry->setProperty("query", search.query);
+        entry->setProperty("place", search.place);
+        entry->setProperty("tags", search.filter.tags.joinIntoString(", "));
+        entry->setProperty("key", sampleKeyIndex(search.filter.key));
+        if (search.filter.minimumBpm) entry->setProperty("minimumBpm", *search.filter.minimumBpm);
+        if (search.filter.maximumBpm) entry->setProperty("maximumBpm", *search.filter.maximumBpm);
+        entries.add(juce::var(entry.get()));
+    }
+    const auto previous = settings.getValue(searchKey);
+    const bool hadSavedSearches = settings.containsKey(searchKey);
+    settings.setValue(searchKey, juce::JSON::toString(juce::var(entries), true));
+    if (settings.saveIfNeeded()) return true;
+
+    if (hadSavedSearches) settings.setValue(searchKey, previous);
+    else settings.removeValue(searchKey);
+    return false;
 }
 
 SampleLibrary readSampleLibrary(const juce::PropertiesFile& settings)

@@ -74,6 +74,40 @@ Project fixture()
     return p;
 }
 
+void testDrumKit()
+{
+    const auto base = fixture();
+    auto left = base;
+    left.schemaVersion = drumPadProjectSchema;
+    const auto hash = base.assets.begin()->first;
+    left.tracks.at("synth").drumPads[36] = { hash, "킥" };
+    auto right = base;
+    right.schemaVersion = drumPadProjectSchema;
+    right.tracks.at("synth").drumPads[38] = { hash, "스네어" };
+    const auto merged = mergeProjects(base, left, right);
+    require(merged.project && merged.project->tracks.at("synth").drumPads.size() == 2, "Two first pad assignments must merge");
+    require(std::get<Project>(readProjectJson(serialise(*merged.project))) == *merged.project,
+        "Pad notes and referenced assets did not survive reopening");
+
+    auto conflicting = right;
+    conflicting.tracks.at("synth").drumPads[36] = { hash, "클랩" };
+    const auto conflict = mergeProjects(base, left, conflicting);
+    require(!conflict.project && conflict.conflicts.size() == 1 && conflict.conflicts.front().path == "/tracks/synth/drumPads/36",
+        "Assigning the same pad must expose the conflicting note");
+    auto invalid = left;
+    invalid.tracks.at("synth").drumPads[66] = { hash, "밖" };
+    expectIssue(invalid, "invalid_pad_note");
+    invalid = left;
+    invalid.tracks.at("synth").drumPads[36].assetHash = std::string(64, 'f');
+    expectIssue(invalid, "missing_asset");
+    invalid = left;
+    invalid.assets.at(hash).length = { std::numeric_limits<std::int64_t>::max() };
+    expectIssue(invalid, "drum_kit_memory");
+    invalid = left;
+    invalid.schemaVersion = 12;
+    expectIssue(invalid, "invalid_drum_kit");
+}
+
 void testRoundTrip()
 {
     static_assert(!std::is_convertible_v<Ticks, Samples>);
@@ -321,6 +355,44 @@ void testTrackFolders()
         && editor.snapshot().project->midiClips.size() == 2 && editor.snapshot().project->audioClips.size() == 2,
         "Linked clips were not split together");
     require(apply(Undo {}) && *editor.snapshot().project == *beforeSplit, "One Undo did not restore both split clips");
+
+    const auto edgePlan = [&](const Id& id, ClipEdge edge, double seconds) {
+        return std::get<Apply>(editLinkedClipEdge(*editor.snapshot().project, id, edge, seconds));
+    };
+    const auto start = *clipEdgeSeconds(*beforeSplit, "vocal-clip", ClipEdge::start);
+    require(apply(edgePlan("vocal-clip", ClipEdge::start, start + 0.125)), "Cannot trim linked audio and MIDI clips");
+    auto trimmed = editor.snapshot().project;
+    require(trimmed->audioClips.at("vocal-clip").position == trimmed->midiClips.at("synth-clip").position
+        && trimmed->audioClips.at("vocal-clip").sourceOffset.value == beforeSplit->audioClips.at("vocal-clip").sourceOffset.value + 6000
+        && trimmed->midiClips.at("synth-clip").sourceOffset.value > 0 && trimmed->patterns == beforeSplit->patterns,
+        "Linked left trim did not keep the two recordings aligned");
+    require(apply(Undo {}) && *editor.snapshot().project == *beforeSplit, "One Undo did not restore both trimmed clips");
+    require(edgePlan("vocal-clip", ClipEdge::start, start - 0.1).commands.empty(),
+        "Trim extended a linked MIDI take past the start of its source");
+    require(apply(edgePlan("synth-clip", ClipEdge::end, *clipEdgeSeconds(*beforeSplit, "synth-clip", ClipEdge::end) - 0.125)),
+        "Cannot trim from a linked MIDI take");
+    require(editor.snapshot().project->audioClips.at("vocal-clip").sourceLength.value
+        == beforeSplit->audioClips.at("vocal-clip").sourceLength.value - 6000, "MIDI trim did not advance the audio clip edge");
+    require(apply(Undo {}) && *editor.snapshot().project == *beforeSplit, "Right trim was not one command");
+
+    auto member = beforeSplit->audioClips.at("vocal-clip");
+    member.assetHash = std::string(64, 'e');
+    member.sourceOffset = {};
+    member.sourceLength = { 44100 };
+    member.fadeIn = {};
+    auto outside = member;
+    outside.position.value += 960;
+    require(apply(Apply { { Put<AudioAsset> { member.assetHash, { 44100, 1, { 44100 } } },
+        Put<AudioClip> { "alternate-mic", member }, Put<AudioClip> { "other-beat", outside } } }), "Cannot add mixed-rate folder take");
+    const auto mixed = editor.snapshot().project;
+    const double beforeFade = *clipEdgeSeconds(*mixed, "vocal-clip", ClipEdge::fadeIn);
+    require(apply(edgePlan("vocal-clip", ClipEdge::fadeIn, beforeFade + 0.1)), "Cannot fade linked audio recordings");
+    const auto faded = editor.snapshot().project;
+    require(faded->audioClips.at("vocal-clip").fadeIn.value == mixed->audioClips.at("vocal-clip").fadeIn.value + 4800
+        && faded->audioClips.at("alternate-mic").fadeIn.value == 4410 && faded->audioClips.at("other-beat") == outside
+        && faded->midiClips == mixed->midiClips, "Linked fade changed the wrong beat or used a single sample rate");
+    require(apply(Undo {}) && *editor.snapshot().project == *mixed, "One Undo did not restore both fade lengths");
+    require(apply(Undo {}) && *editor.snapshot().project == *beforeSplit, "Cannot restore initial folder fixture");
 
     const auto diff = std::get<std::vector<MusicChange>>(diffMusicProjects(original, *grouped));
     require(std::ranges::any_of(diff, [](const MusicChange& change) {
@@ -688,6 +760,7 @@ int main()
 {
     try {
         testRoundTrip();
+        testDrumKit();
         testInvalidState();
         testInvalidJson();
         testMarkers();

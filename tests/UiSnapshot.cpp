@@ -12,6 +12,24 @@ namespace {
 
 juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
+auto firstTrackClip(const project::Project& project)
+{
+    if (project.trackOrder.empty()) return project.audioClips.end();
+    return std::ranges::find_if(project.audioClips, [&](const auto& item) {
+        return item.second.trackId == project.trackOrder.front();
+    });
+}
+
+juce::TextButton* findButton(juce::Component& parent, const juce::String& label)
+{
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible()) continue;
+        if (auto* button = dynamic_cast<juce::TextButton*>(child); button && button->getButtonText() == label) return button;
+        if (auto* button = findButton(*child, label)) return button;
+    }
+    return nullptr;
+}
+
 class UiSnapshot final : public juce::Timer {
 public:
     UiSnapshot(juce::File output, std::function<void(bool, juce::String)> completion)
@@ -124,8 +142,8 @@ private:
                     const auto& track = edited.project->tracks.at(order[1]);
                     controller.editMixer(order[1], { track.gainDb - 4.5, track.pan, track.muted, track.solo }, edited);
                     const auto clips = controller.snapshot();
-                    if (!clips.project->audioClips.empty())
-                        controller.editClip(project::GainAudioClip { clips.project->audioClips.begin()->first, -3.0 }, clips);
+                    if (const auto clip = firstTrackClip(*clips.project); clip != clips.project->audioClips.end())
+                        controller.editClip(project::GainAudioClip { clip->first, -3.0 }, clips);
                 }
                 phase_ = Phase::edited;
                 waitTicks_ = 10;
@@ -134,7 +152,17 @@ private:
             case Phase::edited:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
-                    { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
+                    { "sample-drop-target", [this](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        auto& timeline = w.timeline();
+                        const auto file = folder_.getChildFile("samples/Night Kick.wav");
+                        const juce::Point<int> point { Timeline::headerWidth + juce::roundToInt(timeline.zoom()), timeline.trackTop(1) + 8 };
+                        timeline.itemDragEnter({ BrowserPanel::dragPrefix + file.getFullPathName(), nullptr, point });
+                    } },
+                    { "arrangement", [](Workspace& w) {
+                        w.timeline().itemDragExit({ {}, nullptr, {} });
+                        w.showSidebar(SidebarView::browser);
+                    } },
                     { "project-recovery", [](Workspace& w) {
                         auto menu = w.getMenuForIndex(0, {});
                         for (juce::PopupMenu::MenuItemIterator entry(menu); entry.next();) {
@@ -192,8 +220,38 @@ private:
                             project::Put<project::Track> { order[1], std::move(texture), project::PutMode::replace }
                         } });
                     } },
+                    { "linked-clip-detail", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto& project = *source.project;
+                        const auto& firstTrack = project.trackOrder.at(0);
+                        const auto first = firstTrackClip(project);
+                        if (first == project.audioClips.end()) return;
+                        auto aligned = first->second;
+                        aligned.trackId = project.trackOrder.at(1);
+                        controller.execute(project::Apply { { project::Put<project::AudioClip> { "snapshot-aligned-mic", aligned } } });
+                        auto& timeline = w.timeline();
+                        const auto rows = project::arrangementTrackRows(project);
+                        const auto row = std::ranges::find(rows, firstTrack, &project::TrackRow::id);
+                        if (row == rows.end()) return;
+                        const auto index = static_cast<std::size_t>(row - rows.begin());
+                        const juce::Point<float> point { static_cast<float>(Timeline::headerWidth + timeline.zoom()
+                            * project::secondsAtTicks(project, first->second.position) + 24), static_cast<float>(timeline.trackTop(index) + 18) };
+                        const auto now = juce::Time::getCurrentTime();
+                        const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), point, juce::ModifierKeys::leftButtonModifier,
+                            0, 0, 0, 0, 0, &timeline, &timeline, now, point, now, 1, false);
+                        timeline.mouseDown(click);
+                        timeline.mouseUp(click);
+                        w.openDetail(Workspace::DetailTab::clip);
+                    }, [](Workspace& w) {
+                        return w.timeline().selectedClips().contains("snapshot-aligned-mic") && w.timeline().selectedClips().size() > 1;
+                    } },
                     { "track-folders-collapsed", [](Workspace& w) {
                         auto& controller = w.controller();
+                        if (controller.snapshot().project->audioClips.contains("snapshot-aligned-mic")) {
+                            controller.execute(project::Undo {});
+                            w.keyPressed(juce::KeyPress('L', juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier, 0));
+                        }
                         const auto source = controller.snapshot();
                         const auto found = source.project->trackFolders.find("snapshot-vocal-folder");
                         if (found == source.project->trackFolders.end()) return;
@@ -216,10 +274,69 @@ private:
                     { "detail-clip", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         const auto source = w.controller().snapshot();
-                        if (!source.project->audioClips.empty()) w.timeline().selectClip(source.project->audioClips.begin()->first);
+                        if (const auto clip = firstTrackClip(*source.project); clip != source.project->audioClips.end())
+                            w.timeline().selectClip(clip->first);
                         w.openDetail(Workspace::DetailTab::clip);
                     } },
+                    { "warp-marker-editor", [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        const auto clip = firstTrackClip(*source.project);
+                        if (clip == source.project->audioClips.end()) return;
+                        const auto length = clip->second.sourceLength.value;
+                        const auto id = clip->first;
+                        for (int quarter : { 1, 3 }) {
+                            const auto frame = length * quarter / 4;
+                            const auto current = w.controller().snapshot();
+                            const auto seconds = project::audioClipSecondsAtSample(*current.project, current.project->audioClips.at(id), frame);
+                            const auto beat = project::ticksAtSeconds(*current.project, seconds);
+                            if (!beat || !w.controller().applyClipCommands(project::planWarpMarker(*current.project, id,
+                                { clip->second.sourceOffset.value + frame }, beat), current)) {
+                                juce::Logger::writeToLog("Warp pin failed at frame " + juce::String(static_cast<juce::int64>(frame))
+                                    + tr(" · ") + w.controller().status());
+                                return;
+                            }
+                        }
+                        auto* button = findButton(w, tr("Warp 마커…"));
+                        if (!button) { juce::Logger::writeToLog("Cannot find the manual warp button"); return; }
+                        button->onClick();
+                    }, [](Workspace& w) {
+                        auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0));
+                        if (!dialog) return false;
+                        const auto source = w.controller().snapshot();
+                        const auto clip = firstTrackClip(*source.project);
+                        if (clip == source.project->audioClips.end()) return false;
+
+                        const auto frame = clip->second.sourceLength.value / 2;
+                        const auto pos = project::audioClipSecondsAtSample(*source.project, clip->second, frame);
+                        const auto beat = project::ticksAtSeconds(*source.project, pos);
+                        if (!beat) return false;
+
+                        auto* frameField = dialog->getTextEditor("frame");
+                        frameField->grabKeyboardFocus();
+                        frameField->setText(juce::String(static_cast<juce::int64>(clip->second.sourceOffset.value + frame)));
+                        auto* beatField = dialog->getTextEditor("beat");
+                        beatField->grabKeyboardFocus();
+                        beatField->setText(juce::String(1.0 + static_cast<double>(beat->value) / source.project->ticksPerQuarter - 0.125, 6));
+                        return true;
+                    } },
+                    { "manual-warp", [](Workspace&) {
+                        if (auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0)))
+                            dialog->getButton(tr("마커 적용"))->triggerClick();
+                    }, [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        const auto clip = firstTrackClip(*source.project);
+                        if (clip != source.project->audioClips.end() && clip->second.warp.size() == 5) {
+                            const auto& centre = clip->second.warp[2];
+                            const auto unwarped = clip->second.warp.back().beat.value / 2;
+                            if (centre.beat.value == unwarped - source.project->ticksPerQuarter / 8) return true;
+                        }
+                        juce::Logger::writeToLog("Warp marker was not applied in clip " + juce::String(w.timeline().selectedClip())
+                            + " (anchors " + juce::String(clip == source.project->audioClips.end() ? 0 : static_cast<int>(clip->second.warp.size()))
+                            + ") " + w.controller().status());
+                        return false;
+                    } },
                     { "detail-mixer", [](Workspace& w) {
+                        for (int mark = 0; mark < 3; ++mark) w.controller().execute(project::Undo {});
                         w.showSidebar(SidebarView::browser);
                         w.openDetail(Workspace::DetailTab::mixer);
                     }, [](Workspace& w) {
@@ -314,6 +431,72 @@ private:
                         w.showBranchPicker();
                     } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
+                    { "pad-sampler", [](Workspace& w) {
+                        auto& projectController = w.controller();
+                        projectController.addMidiTrack();
+                        w.timeline().selectTrack(projectController.snapshot().project->trackOrder.back());
+                        const auto menu = w.getMenuForIndex(4, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("미디·악기") && !entry.isTicked && entry.action) entry.action();
+                        }
+                    }, [](Workspace& w) {
+                        for (auto* child : w.getChildren()) {
+                            auto* viewport = dynamic_cast<juce::Viewport*>(child);
+                            if (!viewport || !viewport->isVisible() || !viewport->getViewedComponent()) continue;
+                            for (auto* control : viewport->getViewedComponent()->getChildren()) {
+                                if (control->getTitle() != tr("MIDI 녹음 트랙")) continue;
+
+                                viewport->setViewPositionProportionately(0, 1);
+                                return true;
+                            }
+                        }
+                        return false;
+                    } },
+                    { "pad-sampler-kick", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        juce::ListBox* files = nullptr;
+                        juce::DragAndDropTarget* pad = nullptr;
+                        std::vector<juce::Component*> remaining { &w };
+                        while (!remaining.empty()) {
+                            auto* component = remaining.back();
+                            remaining.pop_back();
+                            if (component->getName() == tr("오디오 파일")) files = dynamic_cast<juce::ListBox*>(component);
+                            if (component->getComponentID() == "drum-pad-36") pad = dynamic_cast<juce::DragAndDropTarget*>(component);
+                            for (auto* child : component->getChildren()) remaining.push_back(child);
+                        }
+                        if (!files || !files->getModel() || !pad) return;
+
+                        for (int i = 0; i < files->getModel()->getNumRows(); ++i) {
+                            juce::SparseSet<int> rows;
+                            rows.addRange({ i, i + 1 });
+                            const auto description = files->getModel()->getDragSourceDescription(rows);
+                            if (!description.toString().endsWith("/Night Kick.wav")) continue;
+
+                            juce::DragAndDropTarget::SourceDetails source(description, files, {});
+                            if (pad->isInterestedInDragSource(source)) pad->itemDropped(source);
+                            break;
+                        }
+                    }, [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        return source.project->tracks.at(w.timeline().selectedTrack()).drumPads.contains(36);
+                    } },
+                    { "pad-sampler-assigned", [this](Workspace& w) {
+                        auto& projectController = w.controller();
+                        projectController.assignPadSample(folder_.getChildFile("samples/Glass Loop.wav"),
+                            w.timeline().selectedTrack(), 38, projectController.snapshot());
+                    }, [](Workspace& w) {
+                        const auto track = w.timeline().selectedTrack();
+                        auto& projectController = w.controller();
+                        const auto source = projectController.snapshot();
+                        const auto& pads = source.project->tracks.at(track).drumPads;
+                        if (pads.size() != 2 || pads.at(36).name != "Night Kick" || pads.at(38).name != "Glass Loop") return false;
+
+                        projectController.clearPadSample(track, 36);
+                        const auto cleared = projectController.snapshot();
+                        return !cleared.project->tracks.at(track).drumPads.contains(36)
+                            && projectController.execute(project::Undo {}) && *projectController.snapshot().project == *source.project;
+                    } },
                     { "vst3-presets", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         auto& projectController = w.controller();
@@ -545,7 +728,13 @@ private:
             return;
         }
 
-        const auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds(), true, 1.0f);
+        auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds(), true, 1.0f);
+        if (shot.name == "warp-marker-editor") {
+            auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0));
+            if (!dialog) { finish(false, "Warp marker editor closed before capture"); return; }
+
+            image = dialog->createComponentSnapshot(dialog->getLocalBounds());
+        }
         const auto file = output_.getChildFile(shot.name + "-" + juce::String(width) + "x" + juce::String(height) + ".png");
         file.deleteFile();
         juce::FileOutputStream stream(file);

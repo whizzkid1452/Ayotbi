@@ -192,8 +192,38 @@ private:
                             project::Put<project::Track> { order[1], std::move(texture), project::PutMode::replace }
                         } });
                     } },
+                    { "linked-clip-detail", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const auto& project = *source.project;
+                        const auto& firstTrack = project.trackOrder.at(0);
+                        const auto first = std::ranges::find_if(project.audioClips, [&](const auto& item) { return item.second.trackId == firstTrack; });
+                        if (first == project.audioClips.end()) return;
+                        auto aligned = first->second;
+                        aligned.trackId = project.trackOrder.at(1);
+                        controller.execute(project::Apply { { project::Put<project::AudioClip> { "snapshot-aligned-mic", aligned } } });
+                        auto& timeline = w.timeline();
+                        const auto rows = project::arrangementTrackRows(project);
+                        const auto row = std::ranges::find(rows, firstTrack, &project::TrackRow::id);
+                        if (row == rows.end()) return;
+                        const auto index = static_cast<std::size_t>(row - rows.begin());
+                        const juce::Point<float> point { static_cast<float>(Timeline::headerWidth + timeline.zoom()
+                            * project::secondsAtTicks(project, first->second.position) + 24), static_cast<float>(timeline.trackTop(index) + 18) };
+                        const auto now = juce::Time::getCurrentTime();
+                        const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), point, juce::ModifierKeys::leftButtonModifier,
+                            0, 0, 0, 0, 0, &timeline, &timeline, now, point, now, 1, false);
+                        timeline.mouseDown(click);
+                        timeline.mouseUp(click);
+                        w.openDetail(Workspace::DetailTab::clip);
+                    }, [](Workspace& w) {
+                        return w.timeline().selectedClips().contains("snapshot-aligned-mic") && w.timeline().selectedClips().size() > 1;
+                    } },
                     { "track-folders-collapsed", [](Workspace& w) {
                         auto& controller = w.controller();
+                        if (controller.snapshot().project->audioClips.contains("snapshot-aligned-mic")) {
+                            controller.execute(project::Undo {});
+                            w.keyPressed(juce::KeyPress('L', juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier, 0));
+                        }
                         const auto source = controller.snapshot();
                         const auto found = source.project->trackFolders.find("snapshot-vocal-folder");
                         if (found == source.project->trackFolders.end()) return;

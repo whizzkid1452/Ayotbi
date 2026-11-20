@@ -1,5 +1,6 @@
 #include "DesktopWorkflow.h"
 #include "desktop/DesktopController.h"
+#include "desktop/ClipDetail.h"
 #include "desktop/MidiFileExchange.h"
 #include "desktop/Timeline.h"
 #include "desktop/PianoRoll.h"
@@ -886,7 +887,18 @@ private:
         timeline.mouseDown(event(leftHandle, first));
         timeline.mouseDrag(event(leftHandle + pixelsPerSecond, first));
         timeline.mouseUp(event(leftHandle + pixelsPerSecond, first));
-        require(controller_.snapshot().project->audioClips.at(clipId).sourceOffset.value == rate, "Left trim did not use source sample units");
+        const auto dragged = controller_.snapshot().project;
+        require(dragged->audioClips.at(clipId).sourceOffset.value == rate, "Left trim did not use source sample units");
+        undo();
+
+        timeline.selectClip(clipId);
+        ClipDetail detail(controller_, timeline);
+        DragNumberField* startField = nullptr;
+        for (auto* child : detail.getChildren())
+            if (child->getTitle() == juce::String::fromUTF8("트림 시작 초")) startField = dynamic_cast<DragNumberField*>(child);
+        require(startField && startField->isVisible() && startField->onCommit, "Clip detail is missing its numeric trim field");
+        startField->onCommit(project::secondsAtTicks(*dragged, dragged->audioClips.at(clipId).position));
+        require(*controller_.snapshot().project == *dragged, "Numeric trim and waveform drag changed different clip data");
         undo();
         const auto endSeconds = project::audioClipSecondsAtSample(*original.project, clip->second, clip->second.playbackLength().value);
         const auto rightHandle = static_cast<float>(Timeline::headerWidth + endSeconds * timeline.zoom()) - 3.0f;

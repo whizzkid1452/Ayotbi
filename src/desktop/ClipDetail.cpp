@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 
 namespace ayotbi::desktop {
 namespace {
@@ -21,7 +22,7 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     getProperties().set("detailFlexible", true);
     getProperties().set("detailMinimumHeight", 160);
     for (auto* component : std::initializer_list<juce::Component*> { &heading_, &info_, &gainLabel_, &fadeInLabel_, &fadeOutLabel_,
-             &hint_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &chooser_ })
+             &hint_, &startLabel_, &endLabel_, &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &chooser_ })
         addChildComponent(component);
 
     heading_.setFont(strongFont(labelSize));
@@ -30,10 +31,22 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     hint_.setFont(bodyFont());
     hint_.setColour(juce::Label::textColourId, secondary);
     hint_.setJustificationType(juce::Justification::centredLeft);
-    for (auto* label : { &gainLabel_, &fadeInLabel_, &fadeOutLabel_ }) {
+    for (auto* label : { &startLabel_, &endLabel_, &gainLabel_, &fadeInLabel_, &fadeOutLabel_ }) {
         label->setFont(captionFont());
         label->setColour(juce::Label::textColourId, secondary);
     }
+    startLabel_.setText(tr("트림 시작 (초)"), juce::dontSendNotification);
+    endLabel_.setText(tr("트림 끝 (초)"), juce::dontSendNotification);
+    for (auto* field : { &start_, &end_ }) {
+        field->setRange(0, std::numeric_limits<double>::max());
+        field->valuePerPixel = 0.01;
+        field->fineValuePerPixel = 0.001;
+        field->keyStep = 0.01;
+        field->format = [](double value) { return juce::String(value, 3); };
+    }
+    start_.onCommit = [this](double value) { applyEdge(project::ClipEdge::start, value); };
+    end_.onCommit = [this](double value) { applyEdge(project::ClipEdge::end, value); };
+
     gainLabel_.setText(tr("게인 dB"), juce::dontSendNotification);
     fadeInLabel_.setText(tr("페이드 인 ms"), juce::dontSendNotification);
     fadeOutLabel_.setText(tr("페이드 아웃 ms"), juce::dontSendNotification);
@@ -51,8 +64,9 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
         field->fineValuePerPixel = 0.5;
         field->keyStep = 10.0;
         field->format = [](double value) { return juce::String(value, value < 100 ? 1 : 0); };
-        field->onCommit = [this](double) { applyFades(); };
     }
+    fadeIn_.onCommit = [this](double value) { applyEdge(project::ClipEdge::fadeIn, start_.value() + value / 1000.0); };
+    fadeOut_.onCommit = [this](double value) { applyEdge(project::ClipEdge::fadeOut, end_.value() - value / 1000.0); };
     fadeIn_.setTooltip(tr("페이드 인 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
     fadeOut_.setTooltip(tr("페이드 아웃 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
 
@@ -87,10 +101,12 @@ void ClipDetail::refresh()
     const auto primary = timeline_.selectedClip();
     const bool editable = !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked();
 
+    const bool linkedAudio = selected.size() > 1 && project.audioClips.contains(primary)
+        && selected == project::linkedClips(project, primary);
     Mode mode = Mode::none;
     if (project.midiClips.contains(primary)
         && std::ranges::all_of(selected, [&](const auto& id) { return project.midiClips.contains(id); })) mode = Mode::midi;
-    else if (selected.size() > 1) mode = Mode::multiple;
+    else if (selected.size() > 1 && !linkedAudio) mode = Mode::multiple;
     else if (project.audioClips.contains(primary)) mode = Mode::audio;
 
     if (mode != Mode::midi && pianoRoll_) {
@@ -102,11 +118,13 @@ void ClipDetail::refresh()
     const bool audio = mode == Mode::audio, multiple = mode == Mode::multiple, none = mode == Mode::none;
     heading_.setVisible(!none && mode != Mode::midi);
     info_.setVisible(audio || multiple);
-    for (auto* component : std::initializer_list<juce::Component*> { &gainLabel_, &fadeInLabel_, &fadeOutLabel_, &gain_, &fadeIn_, &fadeOut_, &split_ })
+    for (auto* component : std::initializer_list<juce::Component*> { &startLabel_, &endLabel_, &start_, &end_, &fadeInLabel_, &fadeOutLabel_, &fadeIn_, &fadeOut_, &split_ })
         component->setVisible(audio);
+    gainLabel_.setVisible(audio && !linkedAudio);
+    gain_.setVisible(audio && !linkedAudio);
     erase_.setVisible(audio || multiple);
     crossfade_.setVisible(multiple);
-    sampleTiming_.setVisible(audio);
+    sampleTiming_.setVisible(audio && !linkedAudio);
     hint_.setVisible(none);
     chooser_.setVisible(none);
 
@@ -150,7 +168,9 @@ void ClipDetail::refresh()
     const auto& clip = project.audioClips.at(primary);
     const auto& asset = project.assets.at(clip.assetHash);
     colour_ = trackColourOf(project, clip.trackId);
-    heading_.setText(juce::String::fromUTF8(project.tracks.at(clip.trackId).name.c_str()), juce::dontSendNotification);
+    auto title = juce::String::fromUTF8(project.tracks.at(clip.trackId).name.c_str());
+    if (linkedAudio) title += tr(" · 연결된 클립 ") + juce::String(static_cast<int>(selected.size())) + tr("개");
+    heading_.setText(title, juce::dontSendNotification);
     const auto start = project::secondsAtTicks(project, clip.position);
     const auto end = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
     auto info = tr("시작 ") + juce::String(start, 3) + tr("초 · 길이 ") + juce::String(end - start, 3) + tr("초 · ")
@@ -158,11 +178,13 @@ void ClipDetail::refresh()
     if (clip.sourceBpm) info += tr(" · 원본 ") + juce::String(*clip.sourceBpm) + " BPM";
     if (clip.transposeSemitones != 0) info += tr(" · 전조 ") + juce::String(clip.transposeSemitones) + tr(" 반음");
     info_.setText(info, juce::dontSendNotification);
+    start_.setValue(start);
+    end_.setValue(end);
     gain_.setValue(clip.gainDb);
     fadeIn_.setValue((project::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start) * 1000.0);
     const auto fadeOutAt = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value - clip.fadeOut.value);
     fadeOut_.setValue((end - fadeOutAt) * 1000.0);
-    for (auto* component : std::initializer_list<juce::Component*> { &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_ })
+    for (auto* component : std::initializer_list<juce::Component*> { &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_ })
         component->setEnabled(editable);
     resized();
     repaint();
@@ -184,26 +206,13 @@ void ClipDetail::applyGain(double value)
     controller_.editClip(project::GainAudioClip { primary, std::round(value * 100.0) / 100.0 }, controller_.snapshot());
 }
 
-void ClipDetail::applyFades()
+void ClipDetail::applyEdge(project::ClipEdge edge, double target)
 {
-    const auto snapshot = controller_.snapshot();
-    const auto found = snapshot.project->audioClips.find(timeline_.selectedClip());
-    if (found == snapshot.project->audioClips.end()) return;
-    const auto& clip = found->second;
-    const auto& project = *snapshot.project;
-    const auto start = project::secondsAtTicks(project, clip.position);
-    const auto end = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
-    const auto fadeInSeconds = fadeIn_.value() / 1000.0;
-    const auto fadeOutSeconds = fadeOut_.value() / 1000.0;
-    if (fadeInSeconds + fadeOutSeconds > end - start) {
-        controller_.applyClipCommands(project::ValidationIssues { { "audioClips/" + found->first, "invalid_fade",
-            "페이드 인과 아웃의 합이 클립 길이를 넘습니다." } }, snapshot);
-        return;
-    }
-
-    const auto fadeIn = std::llround(project::audioClipSampleAtSeconds(project, clip, std::min(end, start + fadeInSeconds)));
-    const auto fadeOutStart = std::llround(project::audioClipSampleAtSeconds(project, clip, std::max(start, end - fadeOutSeconds)));
-    controller_.editClip(project::FadeAudioClip { found->first, { fadeIn }, { clip.playbackLength().value - fadeOutStart } }, snapshot);
+    const auto source = controller_.snapshot();
+    auto planned = project::editLinkedClipEdge(*source.project, timeline_.selectedClip(), edge, target);
+    const auto* apply = std::get_if<project::Apply>(&planned);
+    if (!apply || !apply->commands.empty()) controller_.applyClipCommands(std::move(planned), source);
+    refresh();
 }
 
 void ClipDetail::editSampleAdjustment()
@@ -286,11 +295,13 @@ void ClipDetail::resized()
 
     auto labels = area.removeFromTop(16);
     auto fields = area.removeFromTop(controlHeight + 4);
-    for (const auto& [label, field] : { std::pair { &gainLabel_, &gain_ }, std::pair { &fadeInLabel_, &fadeIn_ }, std::pair { &fadeOutLabel_, &fadeOut_ } }) {
-        label->setBounds(labels.removeFromLeft(96));
-        labels.removeFromLeft(8);
-        field->setBounds(fields.removeFromLeft(96));
-        fields.removeFromLeft(8);
+    const int count = gain_.isVisible() ? 5 : 4;
+    const int width = std::min(126, fields.getWidth() / count);
+    for (const auto& [label, field] : { std::pair { &startLabel_, &start_ }, std::pair { &endLabel_, &end_ },
+             std::pair { &gainLabel_, &gain_ }, std::pair { &fadeInLabel_, &fadeIn_ }, std::pair { &fadeOutLabel_, &fadeOut_ } }) {
+        if (!field->isVisible()) continue;
+        label->setBounds(labels.removeFromLeft(width).withTrimmedRight(6));
+        field->setBounds(fields.removeFromLeft(width).withTrimmedRight(6));
     }
     area.removeFromTop(12);
     auto actions = area.removeFromTop(controlHeight);

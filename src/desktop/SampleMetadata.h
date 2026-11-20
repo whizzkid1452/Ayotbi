@@ -24,7 +24,18 @@ struct SampleFilter {
 
     [[nodiscard]] bool active() const { return !tags.isEmpty() || minimumBpm || maximumBpm || key; }
     [[nodiscard]] bool matches(const SampleMetadata&) const;
+    bool operator==(const SampleFilter&) const = default;
 };
+
+struct SampleSearch {
+    juce::String query, place;
+    SampleFilter filter;
+    bool operator==(const SampleSearch&) const = default;
+};
+
+using SampleSearches = std::map<juce::String, SampleSearch>;
+[[nodiscard]] SampleSearches readSampleSearches(const juce::PropertiesFile&);
+[[nodiscard]] bool writeSampleSearches(juce::PropertiesFile&, const SampleSearches&);
 
 using SampleLibrary = std::map<juce::String, SampleMetadata>;
 [[nodiscard]] SampleLibrary readSampleLibrary(const juce::PropertiesFile&);

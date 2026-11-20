@@ -104,6 +104,26 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->getVolumePlugin()->setVolumeDb(static_cast<float>(source.gainDb));
         target->getVolumePlugin()->panParam->setParameter(static_cast<float>(source.pan), juce::sendNotification);
         int index = 0;
+        if (!source.drumPads.empty() && !source.frozen) {
+            auto created = edit->getPluginCache().createNewPlugin(te::SamplerPlugin::xmlTypeName, {});
+            auto* sampler = dynamic_cast<te::SamplerPlugin*>(created.get());
+            require(sampler != nullptr, "Cannot create the drum sampler");
+            for (const auto& [note, pad] : source.drumPads) {
+                const auto sample = storage::juceFile(store.contentPath(storage::ContentKind::audio, pad.assetHash));
+                const te::AudioFile audioFile(engine, sample);
+                const auto& asset = project.assets.at(pad.assetHash);
+                require(audioFile.isValid() && audioFile.getLengthInSamples() == asset.length.value
+                    && audioFile.getNumChannels() == asset.channels && audioFile.getSampleRate() == asset.sampleRateHz,
+                    "Drum pad WAV does not match the saved asset");
+
+                const auto sound = sampler->getNumSounds();
+                const auto error = sampler->addSound(sample.getFullPathName(), juce::String::fromUTF8(pad.name.c_str()), 0, 0, 0);
+                require(error.isEmpty(), error.toStdString());
+                sampler->setSoundParams(sound, note, note, note);
+                sampler->setSoundOpenEnded(sound, true);
+            }
+            target->pluginList.insertPlugin(created, index++, nullptr);
+        }
         for (const auto& pluginId : source.pluginChain) {
             const auto& plugin = project.plugins.at(pluginId);
             const auto description = registry.find(plugin.identifier);

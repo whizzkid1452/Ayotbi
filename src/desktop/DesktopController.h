@@ -171,6 +171,8 @@ public:
         project::Ticks position;
     };
     void importFile(const juce::File&, std::optional<ImportPlacement> = {});
+    void assignPadSample(const juce::File&, const project::Id& track, int note, const project::ProjectSnapshot& source);
+    void clearPadSample(const project::Id& track, int note);
     void recoverRecording(const juce::File&);
     void open(const juce::File& projectFolder);
     void packProject(const juce::File& destination);
@@ -366,7 +368,8 @@ private:
     void activateProject(std::unique_ptr<session::ProjectSession>, std::shared_ptr<storage::ProjectStore>,
         juce::File, std::optional<std::string> hash);
     void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
-    void startAudioImport(const juce::File&, bool recover, std::optional<ImportPlacement> = {});
+    using AudioImportCompletion = std::function<void(DesktopController&, const ImportedAudio&)>;
+    void startAudioImport(const juce::File&, bool recover, AudioImportCompletion);
     void startPermittedInput(const engine::AudioDeviceConfiguration&, const std::vector<project::Id>&, bool record, bool monitor);
     void finishInput(engine::AudioRecordingResult);
     juce::String closeInputDevice();

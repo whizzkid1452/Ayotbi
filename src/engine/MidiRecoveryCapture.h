@@ -1,17 +1,21 @@
 #pragma once
 
 #include "MidiRecording.h"
+
 #include <array>
+#include <deque>
 
 namespace ayotbi::engine {
 // One input instance serializes Consumer callbacks. The bounded queue transfers
-// raw messages to the control thread; input callbacks never allocate or write.
+// raw messages to the control thread; input callbacks never allocate or write files.
 class MidiRecoveryCapture final : private tracktion::engine::InputDeviceInstance::Consumer {
 public:
     MidiRecoveryCapture(tracktion::engine::InputDeviceInstance&, project::ProjectSnapshot);
     ~MidiRecoveryCapture() override;
     void setOrigin(project::Ticks origin) { origin_ = origin; }
     void drain();
+    void drainRecent(double positionSeconds);
+    [[nodiscard]] juce::MidiMessageSequence recentPerformance(double positionSeconds);
     [[nodiscard]] bool failed() const { return failed_.load(); }
     [[nodiscard]] storage::StoreResult<std::optional<MidiBackup>> snapshot();
     [[nodiscard]] project::Ticks origin() const { return origin_.value_or(project::Ticks {}); }
@@ -27,6 +31,7 @@ private:
     project::ProjectSnapshot source_;
     std::optional<project::Ticks> origin_;
     juce::MidiMessageSequence messages_;
+    std::deque<juce::MidiMessage> recent_;
     std::size_t bytes_ = 0;
     std::string id_ = juce::Uuid().toString().toStdString();
 };

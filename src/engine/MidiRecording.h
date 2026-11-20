@@ -23,6 +23,8 @@ public:
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const project::ProjectSnapshot&,
         const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn = RecordingCountIn::off,
         std::optional<double> stopAtSeconds = {});
+    [[nodiscard]] bool canRecoverPerformance() const;
+    [[nodiscard]] juce::Result recoverPerformance(const project::ProjectSnapshot&);
     void stop();
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }
@@ -58,6 +60,7 @@ private:
     std::shared_ptr<PendingStart> start_;
     InputLatencyGuard latencyGuard_;
     std::unique_ptr<MidiRecoveryCapture> recovery_;
+    std::unique_ptr<MidiRecoveryCapture> monitored_;
     std::optional<storage::StoreError> recoveryError_;
     JUCE_DECLARE_WEAK_REFERENCEABLE(MidiRecording)
 };

@@ -83,7 +83,7 @@ public:
         inputGrid_.setSelectedId(static_cast<int>(project::GridDivision::off), juce::dontSendNotification);
         input_.setTitle(juce::String::fromUTF8("MIDI 입력 장치")); target_.setTitle(juce::String::fromUTF8("MIDI 녹음 트랙"));
         instrument_.setTitle(juce::String::fromUTF8("연결할 악기"));
-        for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &export_, &piano_ }) addAndMakeVisible(button);
+        for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_, &stop_, &recover_, &export_, &piano_ }) addAndMakeVisible(button);
         newTrack_.onClick = [this] {
             const auto before = controller_.snapshot();
             controller_.addMidiTrack();
@@ -104,6 +104,8 @@ public:
         piano_.onClick = [this] { pianoWindow_ = createPianoRollWindow(controller_); };
         record_.onClick = [this] { beginInput(true); };
         listen_.onClick = [this] { beginInput(false); };
+        recover_.setTooltip(juce::String::fromUTF8("입력 듣기를 끝내고 최근 30초의 연주를 새 MIDI 클립에 복원합니다."));
+        recover_.onClick = [this] { controller_.recoverMidiPerformance(); };
         stop_.onClick = [this] { releaseKeys(); controller_.stopInput(); };
         export_.onClick = [this] {
             chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("보존 중인 MIDI 원본 내보내기"), controller_.folder());
@@ -154,6 +156,8 @@ public:
 
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
+        recover_.setColour(juce::TextButton::buttonColourId, workspaceColours::accent);
+        recover_.setColour(juce::TextButton::textColourOffId, workspaceColours::accentText);
         target_.onChange = [this] {
             const auto id = targetId();
             updateOverdub(*controller_.snapshot().project, id);
@@ -181,7 +185,13 @@ public:
         instrument_.setBounds(144, 156, 432, 30); connect_.setBounds(588, 156, 108, 30);
         sine_.setBounds(144, 200, 216, 30); scan_.setBounds(372, 200, 204, 30); piano_.setBounds(588, 200, 108, 30);
         inputGrid_.setBounds(144, 244, 128, 30); overdub_.setBounds(388, 244, 308, 30);
-        record_.setBounds(24, 330, 214, 36); listen_.setBounds(252, 330, 214, 36); stop_.setBounds(480, 330, 216, 36);
+        auto inputActions = juce::Rectangle<int>(24, 330, 672, 36);
+        const int buttonWidth = (inputActions.getWidth() - 24) / 4;
+        for (auto* action : { &record_, &listen_, &recover_ }) {
+            action->setBounds(inputActions.removeFromLeft(buttonWidth));
+            inputActions.removeFromLeft(8);
+        }
+        stop_.setBounds(inputActions);
         keyboard_.setBounds(24, 384, 672, 96);
         padChoice_.setBounds(269, 486, 180, 28);
         assignPad_.setBounds(455, 486, 135, 28);
@@ -328,6 +338,7 @@ private:
         for (auto* button : { &newTrack_, &connect_, &scan_, &sine_, &record_, &listen_ }) button->setEnabled(available);
         for (auto* combo : { &input_, &target_, &instrument_, &inputGrid_ }) combo->setEnabled(available);
         overdub_.setEnabled(available && !overdubIds_.empty());
+        recover_.setEnabled(controller_.canRecoverMidiPerformance());
         stop_.setEnabled(controller_.inputActive()); export_.setEnabled(available && controller_.hasPendingMidiBackup());
         piano_.setEnabled(available);
         const bool canPlay = controller_.performanceKeyboardAvailable();
@@ -362,7 +373,7 @@ private:
     juce::TextButton newTrack_ { juce::String::fromUTF8("트랙 추가") }, connect_ { juce::String::fromUTF8("악기 연결") },
         scan_ { juce::String::fromUTF8("VST3 검사") }, sine_ { juce::String::fromUTF8("기본 사인파 악기 연결") },
         record_ { juce::String::fromUTF8("MIDI 녹음 시작") }, listen_ { juce::String::fromUTF8("MIDI 입력 듣기") }, stop_ { juce::String::fromUTF8("입력·녹음 정지") },
-        export_ { juce::String::fromUTF8("보존 원본 내보내기") }, piano_ { juce::String::fromUTF8("피아노롤") };
+        recover_ { juce::String::fromUTF8("직전 연주 복원") }, export_ { juce::String::fromUTF8("보존 원본 내보내기") }, piano_ { juce::String::fromUTF8("피아노롤") };
     juce::Label status_;
     std::vector<MidiDeviceChoice> devices_;
     std::vector<project::Id> targets_, overdubIds_;

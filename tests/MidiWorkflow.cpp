@@ -3,6 +3,7 @@
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
 #include "render/RenderJob.h"
+#include "storage/JuceFilePath.h"
 #include "storage/RecoveryStore.h"
 
 #include <atomic>
@@ -190,8 +191,14 @@ private:
             const auto& transport = edit().getTransport();
             if (phase_ == 0 && transport.isPlaying() && transport.getPosition().inSeconds() < 0.0)
                 observedCountIn_ = true;
-            if (injection_.load() == -1 && transport.isPlaying() && (phase_ != 0 || transport.getPosition().inSeconds() >= 0.0))
+            if (injection_.load() == -1 && transport.isPlaying() && (phase_ != 0 || transport.getPosition().inSeconds() >= 0.0)) {
+                if (phase_ == 7) {
+                    require(recorder_->canRecoverPerformance(), "Monitoring is not ready for retrospective input");
+                    require(recorder_->recoverPerformance(session_->editor().snapshot()).failed() && recorder_->canRecoverPerformance(),
+                        "An empty monitoring session inherited a previous take or stopped the input");
+                }
                 injection_.store(phase_);
+            }
             if (phase_ != 5 && !stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
                 if (phase_ == 0 || phase_ == 1) {
                     const auto progress = stored(recorder_->recoveryBackup()); require(progress.has_value(), "Ongoing MIDI recovery is missing");
@@ -211,8 +218,18 @@ private:
                     require(note && (phase_ == 0 || (pedal && sysex)), "Ongoing MIDI recovery dropped note/CC/SysEx input");
                 }
                 stopped_ = true;
-                if (phase_ == 2) engine_->getDeviceManager().findMidiInputDeviceForID(inputId_)->setEnabled(false);
-                else recorder_->stop();
+                if (phase_ == 7) {
+                    const auto current = session_->editor().snapshot();
+                    auto otherSong = current;
+                    otherSong.generation = "previous-song";
+                    require(recorder_->recoverPerformance(otherSong).failed(), "A different project consumed the monitored MIDI");
+                    require(recorder_->recoverPerformance(current).wasOk(), "Cannot recover the current monitored performance");
+                    require(recorder_->recoverPerformance(current).failed(), "The same performance was recovered twice");
+                } else if (phase_ == 2) {
+                    engine_->getDeviceManager().findMidiInputDeviceForID(inputId_)->setEnabled(false);
+                } else {
+                    recorder_->stop();
+                }
             }
             if (!result_) return;
             auto result = std::move(*result_); result_.reset(); recorder_->detach();
@@ -246,7 +263,12 @@ private:
                 return;
             } else if (phase_ == 5) {
                 verifyPunch(result);
+                phase_ = 7;
+                startTake(false);
+                return;
+            } else if (phase_ == 7) {
                 stopAudio();
+                verifyRecoveredPerformance(result);
                 prepareDrumKit();
                 phase_ = 6;
                 stopping_.store(false);
@@ -266,7 +288,7 @@ private:
                 require(session_->execute({ "undo-beat", "pad-input", 1, project::Undo {} }).accepted
                     && session_->editor().snapshot().project->midiClips.empty(), "One undo did not restore the empty drum track");
                 stopTimer();
-                completion_(true, "MIDI recording, recovery, hosted punch and two-pad drum performance passed");
+                completion_(true, "MIDI recording, recovery, hosted punch, retrospective performance and two-pad drum performance passed");
                 return;
             } else {
                 require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
@@ -274,6 +296,36 @@ private:
             }
         } catch (const std::exception& failure) { stopTimer(); stopAudio(); completion_(false, juce::String::fromUTF8(failure.what())); }
     }
+    void verifyRecoveredPerformance(const engine::MidiRecordingResult& result)
+    {
+        require(!result.error && !result.interrupted && result.backups.size() == 1, "Missing retrospective MIDI source");
+        const auto before = session_->editor().snapshot();
+        require(session_->execute({ "restore-monitor", before.generation, before.revision, result.commands }).accepted,
+            "The monitored notes could not be applied");
+        const auto after = session_->editor().snapshot();
+        require(after.project->midiClips.size() == before.project->midiClips.size() + 1, "Recovery did not create a separate clip");
+        const auto clip = std::ranges::find_if(after.project->midiClips, [&](const auto& item) { return !before.project->midiClips.contains(item.first); });
+        const auto& pattern = after.project->patterns.at(clip->second.patternId);
+        require(clip->second.trackId == "midi" && clip->second.position.value > 0
+            && pattern.notes.size() == 2 && pattern.controls.size() == 1, "Recovery lost timing, held notes or controllers");
+        const auto note = std::ranges::find_if(pattern.notes, [](const auto& item) { return item.second.pitch == 60; });
+        require(note != pattern.notes.end() && note->second.velocity == 83 && note->second.length.value > 0,
+            "Recovery changed a completed note");
+        storage::ProjectStore portable(storage::filePath(folder_.getChildFile("retrospective-song")));
+        auto capture = stored(storage::captureProjectSnapshot(session_->editor(),
+            dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime()).pluginSnapshots()));
+        stored(storage::saveProjectSnapshot(capture, after, portable, {}));
+        const auto reopened = stored(portable.load());
+        require(reopened.project.midiClips.at(clip->first) == clip->second
+            && reopened.project.patterns.at(clip->second.patternId) == pattern, "Reopening changed the recovered performance");
+        require(session_->execute({ "undo-monitor", after.generation, after.revision, project::Undo {} }).accepted
+            && *session_->editor().snapshot().project == *before.project, "Retrospective MIDI did not undo atomically");
+
+        stored(session_->open(reopened.project, "monitor-reopened"));
+        const auto mix = render(edit(), folder_.getChildFile("retrospective.wav"));
+        require(mix.getMagnitude(0, mix.getNumSamples()) > 0.01f, "Reopened retrospective performance rendered silence");
+    }
+
     void verifyPunch(const engine::MidiRecordingResult& result)
     {
         require(!result.error && !result.interrupted && result.commands.commands.size() == 2 && result.backups.size() == 1,
@@ -375,6 +427,8 @@ private:
                 } else if (injection >= 0) {
                     if (injection == 5 && frame == 4) midi.addEvent(juce::MidiMessage::noteOn(1, 65, static_cast<juce::uint8>(70)), 0);
                     if (injection == 5 && frame == 12) midi.addEvent(juce::MidiMessage::noteOff(1, 65), 0);
+                    if (injection == 7 && frame == 40) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 96);
+                    if (injection == 7 && frame == 80) midi.addEvent(juce::MidiMessage::noteOn(1, 66, static_cast<juce::uint8>(71)), 16);
                     if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);
                     if (frame == 12 && injection == 0) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 20);
                     if (frame == 25 && injection == 0) midi.addEvent(juce::MidiMessage::pitchWheel(1, 12000), 60);

@@ -277,6 +277,26 @@ void DesktopController::startMidiInput(const juce::String& input, const project:
         : record ? juce::String::fromUTF8("MIDI 녹음 중 · 정지하면 노트와 원본을 보존합니다.") : juce::String::fromUTF8("MIDI 입력 듣기 · 화면 건반 또는 선택한 장치를 연주하세요."));
 }
 
+bool DesktopController::canRecoverMidiPerformance() const
+{
+    return midiRecorder_->canRecoverPerformance() && !editingLocked() && !busy();
+}
+
+void DesktopController::recoverMidiPerformance()
+{
+    if (!canRecoverMidiPerformance()) return;
+
+    const auto source = snapshot();
+    const auto result = midiRecorder_->recoverPerformance(source);
+    if (result.failed()) {
+        changed(result.getErrorMessage());
+        return;
+    }
+
+    recordingSource_ = source;
+    changed(juce::String::fromUTF8("직전 MIDI 연주를 새 클립에 등록하는 중…"));
+}
+
 void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 {
     monitoringTracks_.clear();

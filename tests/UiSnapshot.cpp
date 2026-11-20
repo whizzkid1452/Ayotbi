@@ -12,6 +12,14 @@ namespace {
 
 juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
+auto firstTrackClip(const project::Project& project)
+{
+    if (project.trackOrder.empty()) return project.audioClips.end();
+    return std::ranges::find_if(project.audioClips, [&](const auto& item) {
+        return item.second.trackId == project.trackOrder.front();
+    });
+}
+
 class UiSnapshot final : public juce::Timer {
 public:
     UiSnapshot(juce::File output, std::function<void(bool, juce::String)> completion)
@@ -124,8 +132,8 @@ private:
                     const auto& track = edited.project->tracks.at(order[1]);
                     controller.editMixer(order[1], { track.gainDb - 4.5, track.pan, track.muted, track.solo }, edited);
                     const auto clips = controller.snapshot();
-                    if (!clips.project->audioClips.empty())
-                        controller.editClip(project::GainAudioClip { clips.project->audioClips.begin()->first, -3.0 }, clips);
+                    if (const auto clip = firstTrackClip(*clips.project); clip != clips.project->audioClips.end())
+                        controller.editClip(project::GainAudioClip { clip->first, -3.0 }, clips);
                 }
                 phase_ = Phase::edited;
                 waitTicks_ = 10;
@@ -197,7 +205,7 @@ private:
                         const auto source = controller.snapshot();
                         const auto& project = *source.project;
                         const auto& firstTrack = project.trackOrder.at(0);
-                        const auto first = std::ranges::find_if(project.audioClips, [&](const auto& item) { return item.second.trackId == firstTrack; });
+                        const auto first = firstTrackClip(project);
                         if (first == project.audioClips.end()) return;
                         auto aligned = first->second;
                         aligned.trackId = project.trackOrder.at(1);
@@ -246,7 +254,8 @@ private:
                     { "detail-clip", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         const auto source = w.controller().snapshot();
-                        if (!source.project->audioClips.empty()) w.timeline().selectClip(source.project->audioClips.begin()->first);
+                        if (const auto clip = firstTrackClip(*source.project); clip != source.project->audioClips.end())
+                            w.timeline().selectClip(clip->first);
                         w.openDetail(Workspace::DetailTab::clip);
                     } },
                     { "detail-mixer", [](Workspace& w) {

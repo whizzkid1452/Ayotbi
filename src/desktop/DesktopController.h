@@ -9,6 +9,7 @@
 #include "project/PunchEdit.h"
 #include "project/RoutingEdit.h"
 #include "project/PluginChainEdit.h"
+#include "project/MissingPlugins.h"
 #include "engine/AudioRecording.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
@@ -296,6 +297,7 @@ public:
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
     std::function<void()> onMissingMedia;
+    std::function<void(const project::Project&, const project::MissingPluginImpact&)> onMissingPlugins;
     std::function<std::optional<bool>(const juce::KeyPress&)> onHistoryShortcut;
 
 private:

@@ -1,4 +1,5 @@
 #include "DesktopWorkflow.h"
+#include "MissingPluginFixture.h"
 #include "desktop/DesktopController.h"
 #include "desktop/MidiFileExchange.h"
 #include "desktop/Timeline.h"
@@ -122,8 +123,26 @@ private:
                 case 7:
                     if (!thumbnail_->isFullyLoaded()) return;
                     require(thumbnail_->getApproximatePeak() > 0.01f, "Waveform worker did not read the imported asset");
-                    stopTimer(); completion_(true, "Mixed sample rates, async import/save/open, Undo, seek, cancellation and waveform passed");
-                    ++phase_; break;
+                    foreignSong_ = saveMissingPluginSong(folder_.getChildFile("shared-song"));
+                    generation_ = current.generation;
+                    controller_.onMissingPlugins = [this](const auto& song, const auto& report) {
+                        missingReported_ = song == foreignSong_.project && report.ownerByInstance.at("voice-compressor") == "vocal"
+                            && report.signalsByTrack.contains("return") && !report.signalsByTrack.contains("keys")
+                            && report.masterSignal.contains("voice-compressor");
+                    };
+                    controller_.open(folder_.getChildFile("shared-song"));
+                    ++phase_;
+                    break;
+                case 8: {
+                    const auto read = storage::ProjectStore(storage::filePath(folder_.getChildFile("shared-song"))).load();
+                    const auto* stored = std::get_if<storage::StoredProject>(&read);
+                    require(missingReported_ && current.generation == generation_ && stored && stored->project == foreignSong_.project
+                        && stored->documentHash == foreignSong_.documentHash, "Missing-plugin inspection changed the current or shared project");
+                    stopTimer();
+                    completion_(true, "Audio editing, project recovery, waveform and missing VST3 impact passed");
+                    ++phase_;
+                    break;
+                }
                 default: break;
             }
         } catch (const std::exception& error) {
@@ -1003,6 +1022,8 @@ private:
     std::unique_ptr<juce::AudioThumbnail> thumbnail_;
     project::Id generation_;
     int phase_ = 0;
+    storage::StoredProject foreignSong_;
+    bool missingReported_ = false;
     juce::uint32 started_ = juce::Time::getMillisecondCounter();
 };
 

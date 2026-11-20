@@ -3,8 +3,12 @@
 #include "storage/ProjectStore.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <set>
+
 namespace ayotbi::plugins {
 
+[[nodiscard]] std::set<project::Id> missingVst3Instances(const project::Project&,
+    const std::map<std::string, juce::PluginDescription>& registry);
 [[nodiscard]] std::string pluginIdentity(const juce::PluginDescription&);
 [[nodiscard]] juce::File companionScanner();
 [[nodiscard]] juce::File bundledSine();

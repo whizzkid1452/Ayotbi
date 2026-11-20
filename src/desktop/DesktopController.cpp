@@ -559,14 +559,24 @@ void DesktopController::open(const juce::File& folder)
                 return;
             }
             auto& loaded = std::get<storage::StoredProject>(result);
+            const auto missingPlugins = plugins::missingVst3Instances(loaded.project, self.plugins_);
+            if (!missingPlugins.empty()) {
+                const auto impact = model::missingPluginImpact(loaded.project, missingPlugins);
+                self.busy_ = false;
+                self.changed(juce::String::fromUTF8("이 곡을 열려면 VST3 ") + juce::String(static_cast<int>(impact.ownerByInstance.size()))
+                    + juce::String::fromUTF8("개를 다시 연결해야 합니다."));
+                if (self.onMissingPlugins) self.onMissingPlugins(loaded.project, impact);
+                return;
+            }
             try {
                 juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
                 auto candidate = std::make_unique<session::ProjectSession>(std::move(loaded.project), newId(),
                     [&self, store](const project::ProjectSnapshot& source) { return self.prepareRuntime(source, *store); });
                 self.activateProject(std::move(candidate), store, folder, loaded.documentHash);
             } catch (const std::exception& error) {
-                self.busy_ = false; self.changed(juce::String::fromUTF8(error.what())
-                    + juce::String::fromUTF8(" · 플러그인이 없다면 오디오 내보내기·청취에서 렌더 패키지를 열어주세요.")); return;
+                self.busy_ = false;
+                self.changed(juce::String::fromUTF8(error.what()));
+                return;
             }
             self.busy_ = false;
             self.refreshRecoveries();

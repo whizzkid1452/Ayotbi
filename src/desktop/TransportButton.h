@@ -6,7 +6,7 @@ namespace ayotbi::desktop {
 
 class TransportButton final : public juce::Button {
 public:
-    enum class Icon { play, stop, record, metronome };
+    enum class Icon { rewind, play, stop, record, metronome };
 
     explicit TransportButton(Icon icon) : Button(juce::String {}), icon_(icon) {}
 
@@ -45,9 +45,19 @@ public:
         const auto x = area.getCentreX(), y = area.getCentreY();
         juce::Path shape;
         switch (icon_) {
-            case Icon::play:
-                shape.addTriangle(x - 5, y - 6, x - 5, y + 6, x + 6, y);
+            case Icon::rewind:
+                g.fillRect(x - 6, y - 6, 2.0f, 12.0f);
+                shape.addTriangle(x - 3, y, x + 6, y - 6, x + 6, y + 6);
                 g.fillPath(shape);
+                break;
+            case Icon::play:
+                if (active) {
+                    g.fillRect(x - 5, y - 6, 3.0f, 12.0f);
+                    g.fillRect(x + 2, y - 6, 3.0f, 12.0f);
+                } else {
+                    shape.addTriangle(x - 5, y - 6, x - 5, y + 6, x + 6, y);
+                    g.fillPath(shape);
+                }
                 break;
             case Icon::stop:
                 g.fillRect(x - 5, y - 5, 10.0f, 10.0f);

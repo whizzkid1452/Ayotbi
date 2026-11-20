@@ -508,9 +508,10 @@ private:
                 juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
                 juce::Time::getCurrentTime(), { x, row }, juce::Time::getCurrentTime(), 1, false);
         };
-        timeline.mouseDown(event(223));
-        timeline.mouseDrag(event(268));
-        timeline.mouseUp(event(268));
+        const float leftHandle = Timeline::headerWidth + 3.0f;
+        timeline.mouseDown(event(leftHandle));
+        timeline.mouseDrag(event(leftHandle + static_cast<float>(timeline.zoom() * 0.5)));
+        timeline.mouseUp(event(leftHandle + static_cast<float>(timeline.zoom() * 0.5)));
         const auto trimmed = controller_.snapshot();
         const auto& clip = trimmed.project->midiClips.at("trim-midi");
         require(clip.position == project::Ticks { 960 } && clip.sourceOffset == project::Ticks { 960 }
@@ -728,10 +729,12 @@ private:
                 0, 0, 0, 0, 0, &timeline, &timeline, now, { down, 20 }, now, 1, x != down);
         };
         controller_.seek(0.5);
-        timeline.mouseDown(event(310, 310));
-        timeline.mouseDrag(event(490, 310));
+        const auto loopStart = static_cast<float>(Timeline::headerWidth + timeline.zoom());
+        const auto loopEnd = static_cast<float>(Timeline::headerWidth + 3.0 * timeline.zoom());
+        timeline.mouseDown(event(loopStart, loopStart));
+        timeline.mouseDrag(event(loopEnd, loopStart));
         require(!controller_.playbackLoop(), "Loop drag preview configured playback before release");
-        timeline.mouseUp(event(490, 310));
+        timeline.mouseUp(event(loopEnd, loopStart));
         const PlaybackLoop expected { { 1920 }, { 5760 }, true };
         require(controller_.playbackLoop() == expected && controller_.snapshot().revision == source.revision
             && std::abs(controller_.positionSeconds() - 0.5) < 0.001, "Loop selection changed the project or playhead");
@@ -878,10 +881,18 @@ private:
         require(controller_.snapshot().revision == revision + 1, "One drag must commit one revision");
         require(controller_.snapshot().project->audioClips.at(clipId).position.value == 1920, "Move drag did not reach the expected tick");
         undo();
-        timeline.mouseDown(event(223, first)); timeline.mouseDrag(event(313, first)); timeline.mouseUp(event(313, first));
+        const float leftHandle = Timeline::headerWidth + 3.0f;
+        const auto pixelsPerSecond = static_cast<float>(timeline.zoom());
+        timeline.mouseDown(event(leftHandle, first));
+        timeline.mouseDrag(event(leftHandle + pixelsPerSecond, first));
+        timeline.mouseUp(event(leftHandle + pixelsPerSecond, first));
         require(controller_.snapshot().project->audioClips.at(clipId).sourceOffset.value == rate, "Left trim did not use source sample units");
         undo();
-        timeline.mouseDown(event(757, first)); timeline.mouseDrag(event(667, first)); timeline.mouseUp(event(667, first));
+        const auto endSeconds = project::audioClipSecondsAtSample(*original.project, clip->second, clip->second.playbackLength().value);
+        const auto rightHandle = static_cast<float>(Timeline::headerWidth + endSeconds * timeline.zoom()) - 3.0f;
+        timeline.mouseDown(event(rightHandle, first));
+        timeline.mouseDrag(event(rightHandle - pixelsPerSecond, first));
+        timeline.mouseUp(event(rightHandle - pixelsPerSecond, first));
         require(controller_.snapshot().project->audioClips.at(clipId).sourceLength.value == static_cast<std::int64_t>(rate) * 5, "Right trim did not retain the source range");
         undo();
         timeline.mouseDown(event(350, first)); timeline.mouseDrag(event(350, second)); timeline.mouseUp(event(350, second));
@@ -919,7 +930,9 @@ private:
         Timeline timeline(controller_);
         timeline.refresh(1100, 520);
         const auto row = [&](std::size_t index) { return static_cast<float>(timeline.trackTop(index) + timeline.trackHeightAt(index) / 2); };
-        const juce::Point<float> ruler { 310, 20 }, emptyLane { 950, row(0) }, midiBody { 260, row(2) };
+        const auto pixelsPerSecond = static_cast<float>(timeline.zoom());
+        const juce::Point<float> ruler { Timeline::headerWidth + pixelsPerSecond, 20 };
+        const juce::Point<float> emptyLane { 950, row(0) }, midiBody { Timeline::headerWidth + 40.0f, row(2) };
         const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
             const auto now = juce::Time::getCurrentTime();
             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
@@ -938,8 +951,8 @@ private:
         click({ 100, 20 });
         require(playheadAt(0), "The track header moved the playhead");
         timeline.mouseDown(event(ruler, ruler));
-        timeline.mouseDrag(event({ 400, 20 }, ruler));
-        timeline.mouseUp(event({ 400, 20 }, ruler));
+        timeline.mouseDrag(event(ruler.translated(pixelsPerSecond, 0), ruler));
+        timeline.mouseUp(event(ruler.translated(pixelsPerSecond, 0), ruler));
         require(playheadAt(0), "A ruler drag moved the playhead");
         click(ruler);
         require(playheadAt(1), "The ruler click did not seek to one second");
@@ -954,7 +967,7 @@ private:
         timeline.mouseDoubleClick(event(midiBody, midiBody));
         require(opened == clipId && playheadAt(1), "Double-click did not open the MIDI clip in the piano roll");
 
-        const juce::Point<float> movedBody { 350, row(3) };
+        const juce::Point<float> movedBody { midiBody.x + pixelsPerSecond, row(3) };
         timeline.mouseDown(event(midiBody, midiBody));
         timeline.mouseDrag(event(movedBody, midiBody));
         require(controller_.snapshot().revision == original.revision, "MIDI clip preview mutated the project");

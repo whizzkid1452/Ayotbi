@@ -139,7 +139,7 @@ private:
 
                         auto& timeline = w.timeline();
                         const auto event = [&](double seconds) {
-                            const juce::Point<float> point { 220.0f + static_cast<float>(seconds * timeline.zoom()), 16.0f };
+                            const juce::Point<float> point { static_cast<float>(Timeline::headerWidth + seconds * timeline.zoom()), 16.0f };
                             const auto now = juce::Time::getCurrentTime();
                             return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point,
                                 juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier),

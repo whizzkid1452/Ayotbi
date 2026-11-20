@@ -97,7 +97,7 @@ std::optional<WorkspaceLayout> decodeWorkspaceLayout(const juce::var& value)
 
     layout.sidebar = static_cast<SidebarView>(sidebar);
     layout.lastSidebar = static_cast<SidebarView>(lastSidebar);
-    layout.sidebarWidth = juce::jlimit(220, 480, static_cast<int>(value.getProperty("sidebarWidth", layout.sidebarWidth)));
+    layout.sidebarWidth = juce::jlimit(minimumSidebarWidth, 480, static_cast<int>(value.getProperty("sidebarWidth", layout.sidebarWidth)));
     layout.detailHeight = juce::jlimit(140, 2160, static_cast<int>(value.getProperty("detailHeight", layout.detailHeight)));
     layout.detailTab = static_cast<int>(value.getProperty("detailTab", 0));
     if (layout.detailTab < 0 || layout.detailTab > static_cast<int>(Workspace::DetailTab::takes)) return std::nullopt;

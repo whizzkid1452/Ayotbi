@@ -83,7 +83,7 @@ juce::String clockTime(double seconds)
 {
     seconds = std::max(0.0, seconds);
     const auto minutes = static_cast<int>(seconds / 60.0);
-    return juce::String(minutes) + ":" + juce::String(seconds - minutes * 60.0, 3).paddedLeft('0', 6);
+    return juce::String(minutes).paddedLeft('0', 2) + ":" + juce::String(seconds - minutes * 60.0, 3).paddedLeft('0', 6);
 }
 
 }
@@ -91,7 +91,7 @@ juce::String clockTime(double seconds)
 ControlBar::ControlBar(DesktopController& controller) : controller_(controller), grid_(controller)
 {
     setTitle(tr("컨트롤 바"));
-    for (auto* component : std::initializer_list<juce::Component*> { &tempo_, &meter_, &click_, &play_, &stop_, &record_,
+    for (auto* component : std::initializer_list<juce::Component*> { &tempo_, &meter_, &click_, &rewind_, &play_, &stop_, &record_,
              &position_, &time_, &loop_, &loopBegin_, &loopEnd_, &punch_, &grid_, &computerKeys_ })
         addAndMakeVisible(component);
 
@@ -117,6 +117,10 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
     };
     click_.setTooltip(tr("메트로놈 · 오른쪽 클릭으로 모드와 녹음 카운트인을 고릅니다."));
     click_.onPopupMenu = [this] { showMetronomeMenu(); };
+
+    rewind_.setTitle(tr("처음으로"));
+    rewind_.setTooltip(tr("곡의 처음으로 이동합니다."));
+    rewind_.onClick = [this] { controller_.seek(0); };
 
     play_.setTitle(tr("재생"));
     stop_.setTitle(tr("정지"));
@@ -144,7 +148,7 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
 
     time_.setFont(juce::Font(numericFont(bodySize)));
     time_.setColour(juce::Label::textColourId, secondary);
-    time_.setJustificationType(juce::Justification::centredLeft);
+    time_.setJustificationType(juce::Justification::centred);
     time_.setTooltip(tr("재생 위치(분:초)"));
 
     loop_.setTooltip(tr("루프 재생 켜기·끄기 · 눈금을 드래그해 구간을 정합니다."));
@@ -209,6 +213,7 @@ void ControlBar::refresh()
 void ControlBar::tick()
 {
     const bool playing = controller_.playing();
+    rewind_.setEnabled(!controller_.inputActive() && !controller_.busy());
     play_.setToggleState(playing, juce::dontSendNotification);
     play_.setTitle(playing ? tr("일시 정지") : tr("재생"));
 
@@ -301,15 +306,17 @@ void ControlBar::paint(juce::Graphics& g)
     g.fillAll(surface);
     g.setColour(separator);
     for (const auto x : dividers_) g.fillRect(x, 10, 1, getHeight() - 20);
-    g.setColour(disabled);
     g.setFont(captionFont());
+    g.setColour(secondary);
+    g.drawText(tr("마디 · 박"), position_.getX(), 5, position_.getWidth(), 16, juce::Justification::centred);
+    g.drawText(tr("재생 위치"), time_.getX(), 5, time_.getWidth(), 16, juce::Justification::centred);
     g.drawText("BPM", tempo_.getRight() + 4, 0, 30, getHeight(), juce::Justification::centredLeft);
 }
 
 void ControlBar::resized()
 {
     dividers_.clear();
-    auto row = getLocalBounds().reduced(12, 6);
+    auto row = getLocalBounds().withSizeKeepingCentre(getWidth() - 20, 30);
     const auto place = [&row](juce::Component& component, int width, int gap = 4) {
         component.setBounds(row.removeFromLeft(width));
         row.removeFromLeft(gap);
@@ -320,16 +327,19 @@ void ControlBar::resized()
         row.removeFromLeft(11);
     };
 
-    place(tempo_, 68, 34);
-    place(meter_, 46);
-    place(click_, 36);
-    divide();
-    place(play_, 36);
-    place(stop_, 36);
-    place(record_, 36);
+    place(rewind_, 32);
+    place(play_, 32);
+    place(stop_, 32);
+    place(record_, 32);
     divide();
     place(position_, 92, 8);
     place(time_, 76);
+    for (auto* field : std::initializer_list<juce::Component*> { &position_, &time_ })
+        field->setTopLeftPosition(field->getX(), 23);
+    divide();
+    place(tempo_, 68, 34);
+    place(meter_, 46);
+    place(click_, 36);
     divide();
     place(loop_, 52);
     place(loopBegin_, 84);

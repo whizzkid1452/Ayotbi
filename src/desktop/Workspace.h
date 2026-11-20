@@ -71,6 +71,7 @@ private:
     void toggleDetail();
     void layoutMenuBar(juce::Rectangle<int>);
     void layoutTransport(juce::Rectangle<int>);
+    void layoutEditActions(juce::Rectangle<int>);
     void layoutDock(juce::Rectangle<int>&);
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
@@ -111,7 +112,7 @@ private:
     ResizeHandle sidebarHandle_ { true }, detailHandle_ { false };
     juce::TooltipWindow tooltips_ { this, 800 };
     SidebarView sidebarView_ = SidebarView::browser, lastSidebarView_ = SidebarView::browser;
-    int sidebarWidth_ = 280, detailHeight_ = 260, dragOrigin_ = 0;
+    int sidebarWidth_ = minimumSidebarWidth, detailHeight_ = 260, dragOrigin_ = 0;
     juce::File loadedVersionFolder_;
     juce::String remoteLinkRequested_;
     std::string remoteCountsKey_;

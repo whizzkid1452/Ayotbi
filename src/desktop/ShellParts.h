@@ -6,10 +6,12 @@ namespace ayotbi::desktop {
 
 enum class SidebarView { none, browser, sourceControl, reviews };
 
+inline constexpr int minimumSidebarWidth = 216;
+
 // VS Code style activity bar: one icon per sidebar view, with an indicator for the open view and a change badge.
 class ActivityBar final : public juce::Component {
 public:
-    static constexpr int width = 44;
+    static constexpr int width = 48;
 
     ActivityBar();
     ~ActivityBar() override;
@@ -46,7 +48,7 @@ private:
 // the control under the mouse (like an info view), and the right side shows audio device information.
 class StatusBar final : public juce::Component {
 public:
-    static constexpr int height = 24;
+    static constexpr int height = 30;
 
     StatusBar();
     ~StatusBar() override;

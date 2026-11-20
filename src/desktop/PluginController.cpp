@@ -31,6 +31,8 @@ bool DesktopController::hasTrackInstrument(const project::Id& trackId, const pro
     const auto track = source.project->tracks.find(trackId);
     if (track == source.project->tracks.end()) return false;
 
+    if (!track->second.drumPads.empty()) return true;
+
     const auto& chain = track->second.pluginChain;
     return std::any_of(chain.begin(), chain.end(), [&](const auto& id) {
         return isInstrumentPlugin(source.project->plugins.at(id));

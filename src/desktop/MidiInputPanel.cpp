@@ -1,4 +1,5 @@
 #include "MidiInputPanel.h"
+#include "BrowserPanel.h"
 #include "InputPanel.h"
 #include "PianoRollPanel.h"
 #include "WorkspaceColours.h"
@@ -22,7 +23,50 @@ constexpr std::array drumPads {
     "Kick", "Stick", "Snare", "Clap", "E-Snare", "Low Tom", "Closed Hat", "Floor Tom",
     "Pedal Hat", "Low Tom", "Open Hat", "Mid Tom", "Hi-Mid Tom", "Crash", "High Tom", "Ride"
 };
-constexpr int firstPadPitch = 36;
+static_assert(drumPads.size() == project::drumPadCount);
+
+class DrumPad final : public juce::TextButton, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget {
+public:
+    std::function<void(const juce::File&)> onAssign;
+    std::function<bool()> canAssign;
+
+    bool isInterestedInDragSource(const SourceDetails& source) override
+    {
+        const auto path = source.description.toString();
+        return canAssign && canAssign() && path.startsWith(BrowserPanel::dragPrefix) && path.endsWithIgnoreCase(".wav");
+    }
+
+    void itemDragEnter(const SourceDetails&) override { highlight(true); }
+    void itemDragExit(const SourceDetails&) override { highlight(false); }
+
+    void itemDropped(const SourceDetails& source) override
+    {
+        highlight(false);
+        if (isInterestedInDragSource(source) && onAssign)
+            onAssign(juce::File(source.description.toString().fromFirstOccurrenceOf(BrowserPanel::dragPrefix, false, false)));
+    }
+
+    bool isInterestedInFileDrag(const juce::StringArray& paths) override
+    {
+        return canAssign && canAssign() && paths.size() == 1 && paths[0].endsWithIgnoreCase(".wav");
+    }
+
+    void fileDragEnter(const juce::StringArray&, int, int) override { highlight(true); }
+    void fileDragExit(const juce::StringArray&) override { highlight(false); }
+
+    void filesDropped(const juce::StringArray& paths, int, int) override
+    {
+        highlight(false);
+        if (isInterestedInFileDrag(paths) && onAssign) onAssign(juce::File(paths[0]));
+    }
+
+private:
+    void highlight(bool over)
+    {
+        if (over) setColour(buttonColourId, workspaceColours::accent);
+        else removeColour(buttonColourId);
+    }
+};
 
 class MidiInputPanel final : public InputPanel, private juce::Timer, private juce::MidiKeyboardState::Listener {
 public:
@@ -72,14 +116,42 @@ public:
         keyboard_.setKeyWidth(24); keyboard_.setOctaveForMiddleC(4);
         for (std::size_t index = 0; index < pads_.size(); ++index) {
             auto& pad = pads_[index];
-            const auto pitch = firstPadPitch + static_cast<int>(index);
+            const auto pitch = project::firstDrumPadNote + static_cast<int>(index);
+            padChoice_.addItem(juce::String(pitch) + " · " + drumPads[index], pitch);
             pad.setButtonText(drumPads[index]);
             pad.setTooltip("MIDI " + juce::String(pitch) + " · " + drumPads[index]);
+            pad.setComponentID("drum-pad-" + juce::String(pitch));
+            pad.canAssign = [this] { return assignPad_.isEnabled(); };
+            pad.onAssign = [this, pitch](const juce::File& file) {
+                padChoice_.setSelectedId(pitch, juce::dontSendNotification);
+                controller_.assignPadSample(file, targetId(), pitch, controller_.snapshot());
+            };
+            pad.onClick = [this, pitch] {
+                if (padChoice_.isEnabled()) padChoice_.setSelectedId(pitch, juce::sendNotificationSync);
+            };
             pad.onStateChange = [this, index, pitch] {
                 controller_.sendKeyboardNote(pitch, 0.8f, pads_[index].isDown(), KeyboardSource::pad);
             };
             addAndMakeVisible(pad);
         }
+        addAndMakeVisible(padChoice_);
+        padChoice_.setTitle(juce::String::fromUTF8("WAV를 배정할 패드"));
+        padChoice_.setSelectedId(project::firstDrumPadNote, juce::dontSendNotification);
+        addAndMakeVisible(assignPad_);
+        addAndMakeVisible(clearPad_);
+        assignPad_.onClick = [this] {
+            const auto source = controller_.snapshot();
+            const auto track = targetId();
+            const auto note = padChoice_.getSelectedId();
+            chooser_ = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("패드에 배정할 WAV"), juce::File {}, "*.wav");
+            chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [safe = juce::Component::SafePointer(this), source, track, note](const juce::FileChooser& chooser) {
+                    if (safe && chooser.getResult().existsAsFile())
+                        safe->controller_.assignPadSample(chooser.getResult(), track, note, source);
+                });
+        };
+        clearPad_.onClick = [this] { controller_.clearPadSample(targetId(), padChoice_.getSelectedId()); };
+
         addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         record_.setColour(juce::TextButton::buttonColourId, workspaceColours::recordColour);
         target_.onChange = [this] {
@@ -111,6 +183,9 @@ public:
         inputGrid_.setBounds(144, 244, 128, 30); overdub_.setBounds(388, 244, 308, 30);
         record_.setBounds(24, 330, 214, 36); listen_.setBounds(252, 330, 214, 36); stop_.setBounds(480, 330, 216, 36);
         keyboard_.setBounds(24, 384, 672, 96);
+        padChoice_.setBounds(269, 486, 180, 28);
+        assignPad_.setBounds(455, 486, 135, 28);
+        clearPad_.setBounds(596, 486, 100, 28);
         for (std::size_t index = 0; index < pads_.size(); ++index)
             pads_[index].setBounds(24 + static_cast<int>(index % 8) * 84, 518 + static_cast<int>(index / 8) * 40, 78, 34);
         export_.setBounds(24, 604, 174, 32); status_.setBounds(212, 592, 484, 64);
@@ -257,7 +332,20 @@ private:
         piano_.setEnabled(available);
         const bool canPlay = controller_.performanceKeyboardAvailable();
         keyboard_.setEnabled(canPlay);
-        for (auto& pad : pads_) pad.setEnabled(canPlay);
+        const auto source = controller_.snapshot();
+        const auto track = source.project->tracks.find(targetId());
+        const auto* kit = track == source.project->tracks.end() ? nullptr : &track->second.drumPads;
+        const bool canEditKit = available && !controller_.editingLocked() && kit && !track->second.frozen;
+        padChoice_.setEnabled(canEditKit);
+        assignPad_.setEnabled(canEditKit);
+        clearPad_.setEnabled(canEditKit && kit->contains(padChoice_.getSelectedId()));
+        for (std::size_t index = 0; index < pads_.size(); ++index) {
+            const auto note = project::firstDrumPadNote + static_cast<int>(index);
+            const auto label = kit && kit->contains(note) ? juce::String::fromUTF8(kit->at(note).name.c_str()) : juce::String(drumPads[index]);
+            pads_[index].setButtonText(label);
+            pads_[index].setTooltip("MIDI " + juce::String(note) + " · " + label);
+            pads_[index].setEnabled(canPlay || canEditKit);
+        }
         if (!canPlay) releaseKeys();
         status_.setText(controller_.status(), juce::dontSendNotification);
     }
@@ -266,9 +354,11 @@ private:
     project::Id lastTrackSelection_;
 
     juce::ComboBox input_, target_, instrument_, inputGrid_, overdub_;
+    juce::ComboBox padChoice_;
+    juce::TextButton assignPad_ { juce::String::fromUTF8("WAV 배정") }, clearPad_ { juce::String::fromUTF8("배정 해제") };
     juce::MidiKeyboardState keys_;
     juce::MidiKeyboardComponent keyboard_;
-    std::array<juce::TextButton, drumPads.size()> pads_;
+    std::array<DrumPad, drumPads.size()> pads_;
     juce::TextButton newTrack_ { juce::String::fromUTF8("트랙 추가") }, connect_ { juce::String::fromUTF8("악기 연결") },
         scan_ { juce::String::fromUTF8("VST3 검사") }, sine_ { juce::String::fromUTF8("기본 사인파 악기 연결") },
         record_ { juce::String::fromUTF8("MIDI 녹음 시작") }, listen_ { juce::String::fromUTF8("MIDI 입력 듣기") }, stop_ { juce::String::fromUTF8("입력·녹음 정지") },

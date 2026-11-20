@@ -88,7 +88,7 @@
 | 6.5 | SMF MIDI 파일 입출력 | MIDI 클립 → 피아노롤 | [SMF 가져오기와 저장](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.6 | 여러 클립 동시 피아노롤 편집 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.7 | 코드·스케일·키 도구 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
-| 6.13 | 화면 건반·패드·컴퓨터 키보드 연주 | MIDI 입력·피아노롤 | [MIDI 입력 선택과 건반·패드 연주](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) |
+| 6.13 | 화면 건반·패드·컴퓨터 키보드 연주 | [MIDI 입력·WAV 패드 배정](https://github.com/whizzkid1452/Ayotbi/pull/154) | [MIDI 입력 선택과 건반·패드 연주](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) |
 | 7.1 | 트랙 음량·팬·뮤트·솔로·활성화 | 하단 믹서·라우팅 | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
 | 7.2 | 트랙·마스터 출력 미터 | 하단 믹서·라우팅 | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
 | 7.3 | 버스·센드·Pre/Post Fader | 하단 믹서·라우팅 | [버스 · 볼륨 전후 센드](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |

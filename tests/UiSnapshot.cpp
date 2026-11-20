@@ -302,6 +302,72 @@ private:
                         w.showBranchPicker();
                     } },
                     { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
+                    { "pad-sampler", [](Workspace& w) {
+                        auto& projectController = w.controller();
+                        projectController.addMidiTrack();
+                        w.timeline().selectTrack(projectController.snapshot().project->trackOrder.back());
+                        const auto menu = w.getMenuForIndex(4, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("미디·악기") && !entry.isTicked && entry.action) entry.action();
+                        }
+                    }, [](Workspace& w) {
+                        for (auto* child : w.getChildren()) {
+                            auto* viewport = dynamic_cast<juce::Viewport*>(child);
+                            if (!viewport || !viewport->isVisible() || !viewport->getViewedComponent()) continue;
+                            for (auto* control : viewport->getViewedComponent()->getChildren()) {
+                                if (control->getTitle() != tr("MIDI 녹음 트랙")) continue;
+
+                                viewport->setViewPositionProportionately(0, 1);
+                                return true;
+                            }
+                        }
+                        return false;
+                    } },
+                    { "pad-sampler-kick", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        juce::ListBox* files = nullptr;
+                        juce::DragAndDropTarget* pad = nullptr;
+                        std::vector<juce::Component*> remaining { &w };
+                        while (!remaining.empty()) {
+                            auto* component = remaining.back();
+                            remaining.pop_back();
+                            if (component->getName() == tr("오디오 파일")) files = dynamic_cast<juce::ListBox*>(component);
+                            if (component->getComponentID() == "drum-pad-36") pad = dynamic_cast<juce::DragAndDropTarget*>(component);
+                            for (auto* child : component->getChildren()) remaining.push_back(child);
+                        }
+                        if (!files || !files->getModel() || !pad) return;
+
+                        for (int i = 0; i < files->getModel()->getNumRows(); ++i) {
+                            juce::SparseSet<int> rows;
+                            rows.addRange({ i, i + 1 });
+                            const auto description = files->getModel()->getDragSourceDescription(rows);
+                            if (!description.toString().endsWith("/Night Kick.wav")) continue;
+
+                            juce::DragAndDropTarget::SourceDetails source(description, files, {});
+                            if (pad->isInterestedInDragSource(source)) pad->itemDropped(source);
+                            break;
+                        }
+                    }, [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        return source.project->tracks.at(w.timeline().selectedTrack()).drumPads.contains(36);
+                    } },
+                    { "pad-sampler-assigned", [this](Workspace& w) {
+                        auto& projectController = w.controller();
+                        projectController.assignPadSample(folder_.getChildFile("samples/Glass Loop.wav"),
+                            w.timeline().selectedTrack(), 38, projectController.snapshot());
+                    }, [](Workspace& w) {
+                        const auto track = w.timeline().selectedTrack();
+                        auto& projectController = w.controller();
+                        const auto source = projectController.snapshot();
+                        const auto& pads = source.project->tracks.at(track).drumPads;
+                        if (pads.size() != 2 || pads.at(36).name != "Night Kick" || pads.at(38).name != "Glass Loop") return false;
+
+                        projectController.clearPadSample(track, 36);
+                        const auto cleared = projectController.snapshot();
+                        return !cleared.project->tracks.at(track).drumPads.contains(36)
+                            && projectController.execute(project::Undo {}) && *projectController.snapshot().project == *source.project;
+                    } },
                     { "vst3-presets", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         auto& projectController = w.controller();

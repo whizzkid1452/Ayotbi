@@ -20,6 +20,16 @@ auto firstTrackClip(const project::Project& project)
     });
 }
 
+juce::TextButton* findButton(juce::Component& parent, const juce::String& label)
+{
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible()) continue;
+        if (auto* button = dynamic_cast<juce::TextButton*>(child); button && button->getButtonText() == label) return button;
+        if (auto* button = findButton(*child, label)) return button;
+    }
+    return nullptr;
+}
+
 class UiSnapshot final : public juce::Timer {
 public:
     UiSnapshot(juce::File output, std::function<void(bool, juce::String)> completion)
@@ -268,7 +278,65 @@ private:
                             w.timeline().selectClip(clip->first);
                         w.openDetail(Workspace::DetailTab::clip);
                     } },
+                    { "warp-marker-editor", [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        const auto clip = firstTrackClip(*source.project);
+                        if (clip == source.project->audioClips.end()) return;
+                        const auto length = clip->second.sourceLength.value;
+                        const auto id = clip->first;
+                        for (int quarter : { 1, 3 }) {
+                            const auto frame = length * quarter / 4;
+                            const auto current = w.controller().snapshot();
+                            const auto seconds = project::audioClipSecondsAtSample(*current.project, current.project->audioClips.at(id), frame);
+                            const auto beat = project::ticksAtSeconds(*current.project, seconds);
+                            if (!beat || !w.controller().applyClipCommands(project::planWarpMarker(*current.project, id,
+                                { clip->second.sourceOffset.value + frame }, beat), current)) {
+                                juce::Logger::writeToLog("Warp pin failed at frame " + juce::String(static_cast<juce::int64>(frame))
+                                    + tr(" · ") + w.controller().status());
+                                return;
+                            }
+                        }
+                        auto* button = findButton(w, tr("Warp 마커…"));
+                        if (!button) { juce::Logger::writeToLog("Cannot find the manual warp button"); return; }
+                        button->onClick();
+                    }, [](Workspace& w) {
+                        auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0));
+                        if (!dialog) return false;
+                        const auto source = w.controller().snapshot();
+                        const auto clip = firstTrackClip(*source.project);
+                        if (clip == source.project->audioClips.end()) return false;
+
+                        const auto frame = clip->second.sourceLength.value / 2;
+                        const auto pos = project::audioClipSecondsAtSample(*source.project, clip->second, frame);
+                        const auto beat = project::ticksAtSeconds(*source.project, pos);
+                        if (!beat) return false;
+
+                        auto* frameField = dialog->getTextEditor("frame");
+                        frameField->grabKeyboardFocus();
+                        frameField->setText(juce::String(static_cast<juce::int64>(clip->second.sourceOffset.value + frame)));
+                        auto* beatField = dialog->getTextEditor("beat");
+                        beatField->grabKeyboardFocus();
+                        beatField->setText(juce::String(1.0 + static_cast<double>(beat->value) / source.project->ticksPerQuarter - 0.125, 6));
+                        return true;
+                    } },
+                    { "manual-warp", [](Workspace&) {
+                        if (auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0)))
+                            dialog->getButton(tr("마커 적용"))->triggerClick();
+                    }, [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        const auto clip = firstTrackClip(*source.project);
+                        if (clip != source.project->audioClips.end() && clip->second.warp.size() == 5) {
+                            const auto& centre = clip->second.warp[2];
+                            const auto unwarped = clip->second.warp.back().beat.value / 2;
+                            if (centre.beat.value == unwarped - source.project->ticksPerQuarter / 8) return true;
+                        }
+                        juce::Logger::writeToLog("Warp marker was not applied in clip " + juce::String(w.timeline().selectedClip())
+                            + " (anchors " + juce::String(clip == source.project->audioClips.end() ? 0 : static_cast<int>(clip->second.warp.size()))
+                            + ") " + w.controller().status());
+                        return false;
+                    } },
                     { "detail-mixer", [](Workspace& w) {
+                        for (int mark = 0; mark < 3; ++mark) w.controller().execute(project::Undo {});
                         w.showSidebar(SidebarView::browser);
                         w.openDetail(Workspace::DetailTab::mixer);
                     }, [](Workspace& w) {
@@ -660,7 +728,13 @@ private:
             return;
         }
 
-        const auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds(), true, 1.0f);
+        auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds(), true, 1.0f);
+        if (shot.name == "warp-marker-editor") {
+            auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0));
+            if (!dialog) { finish(false, "Warp marker editor closed before capture"); return; }
+
+            image = dialog->createComponentSnapshot(dialog->getLocalBounds());
+        }
         const auto file = output_.getChildFile(shot.name + "-" + juce::String(width) + "x" + juce::String(height) + ".png");
         file.deleteFile();
         juce::FileOutputStream stream(file);

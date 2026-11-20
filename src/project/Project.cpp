@@ -273,6 +273,19 @@ ValidationIssues validateProject(const Project& project)
             "unsupported_sample_adjustment", "Sample tempo and pitch require project schema 6 or newer");
         check(!clip.sourceBpm || (*clip.sourceBpm >= minSampleBpm && *clip.sourceBpm <= maxSampleBpm), path + "/sourceBpm",
             "invalid_sample_bpm", "Sample BPM must be between 20 and 300");
+        if (!clip.warp.empty()) {
+            const auto warpedPath = path + "/warp";
+            const auto first = clip.warp.front();
+            check(project.schemaVersion >= manualWarpProjectSchema, warpedPath, "unsupported_warp", "Manual warp requires schema 14 or newer");
+            check(clip.warp.size() >= 2 && first.source.value == 0 && first.beat.value == 0, warpedPath,
+                  "invalid_warp_start", "Warp must map the start and end of the source file");
+            const auto asset = project.assets.find(clip.assetHash);
+            if (asset != project.assets.end())
+                check(clip.warp.back().source == asset->second.length, warpedPath, "invalid_warp_end", "Warp must reach the end of the source file");
+            for (std::size_t i = 1; i < clip.warp.size(); ++i)
+                check(clip.warp[i].source > clip.warp[i - 1].source && clip.warp[i].beat > clip.warp[i - 1].beat, warpedPath,
+                      "crossed_warp_markers", "원본 위치와 곡의 박은 이전 마커보다 뒤에 있어야 합니다.");
+        }
         check(clip.transposeSemitones >= -maxSampleTranspose && clip.transposeSemitones <= maxSampleTranspose, path + "/transposeSemitones",
             "invalid_sample_transpose", "Sample transposition must be between -48 and 48 semitones");
     };

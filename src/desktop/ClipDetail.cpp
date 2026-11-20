@@ -22,7 +22,7 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     getProperties().set("detailFlexible", true);
     getProperties().set("detailMinimumHeight", 160);
     for (auto* component : std::initializer_list<juce::Component*> { &heading_, &info_, &gainLabel_, &fadeInLabel_, &fadeOutLabel_,
-             &hint_, &startLabel_, &endLabel_, &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &chooser_ })
+             &hint_, &startLabel_, &endLabel_, &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &warp_, &chooser_ })
         addChildComponent(component);
 
     heading_.setFont(strongFont(labelSize));
@@ -70,6 +70,8 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     fadeIn_.setTooltip(tr("페이드 인 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
     fadeOut_.setTooltip(tr("페이드 아웃 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
 
+    warp_.onClick = [this] { editWarpMarker(); };
+    warp_.setTooltip(tr("원본 샘플을 곡의 박에 고정하거나 이웃 마커 사이에서 이동합니다."));
     sampleTiming_.onClick = [this] { editSampleAdjustment(); };
     sampleTiming_.setTooltip(tr("원본 BPM을 지정해 곡 템포를 따라가고 반음 단위로 전조합니다."));
     split_.onClick = [this] { timeline_.splitSelected(); };
@@ -125,6 +127,7 @@ void ClipDetail::refresh()
     erase_.setVisible(audio || multiple);
     crossfade_.setVisible(multiple);
     sampleTiming_.setVisible(audio && !linkedAudio);
+    warp_.setVisible(audio && !linkedAudio);
     hint_.setVisible(none);
     chooser_.setVisible(none);
 
@@ -177,6 +180,7 @@ void ClipDetail::refresh()
         + juce::String(asset.sampleRateHz / 1000.0, 1) + " kHz";
     if (clip.sourceBpm) info += tr(" · 원본 ") + juce::String(*clip.sourceBpm) + " BPM";
     if (clip.transposeSemitones != 0) info += tr(" · 전조 ") + juce::String(clip.transposeSemitones) + tr(" 반음");
+    if (!clip.warp.empty()) info += tr(" · Warp 마커 ") + juce::String(static_cast<int>(clip.warp.size() - 2)) + tr("개");
     info_.setText(info, juce::dontSendNotification);
     start_.setValue(start);
     end_.setValue(end);
@@ -184,7 +188,7 @@ void ClipDetail::refresh()
     fadeIn_.setValue((project::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start) * 1000.0);
     const auto fadeOutAt = project::audioClipSecondsAtSample(project, clip, clip.playbackLength().value - clip.fadeOut.value);
     fadeOut_.setValue((end - fadeOutAt) * 1000.0);
-    for (auto* component : std::initializer_list<juce::Component*> { &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_ })
+    for (auto* component : std::initializer_list<juce::Component*> { &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_, &warp_ })
         component->setEnabled(editable);
     resized();
     repaint();
@@ -227,6 +231,8 @@ void ClipDetail::editSampleAdjustment()
     dialog->addTextEditor("bpm", clip.sourceBpm ? juce::String(*clip.sourceBpm) : juce::String(),
         tr("원본 BPM (20~300, 비우면 추종 끄기)"));
     dialog->addTextEditor("transpose", juce::String(clip.transposeSemitones), tr("전조 (-48~48 반음)"));
+    dialog->getTextEditor("bpm")->setEnabled(clip.warp.empty());
+    if (!clip.warp.empty()) dialog->setMessage(tr("수동 Warp 마커가 곡의 박을 결정합니다. 모든 마커를 해제하면 원본 BPM을 바꿀 수 있습니다."));
     dialog->getTextEditor("bpm")->setInputRestrictions(12, "0123456789.");
     dialog->getTextEditor("transpose")->setInputRestrictions(3, "-0123456789");
     const auto applyLabel = tr("적용");
@@ -260,6 +266,113 @@ void ClipDetail::editSampleAdjustment()
             if (!safe || choice != 1) return;
 
             if (const auto edit = read()) safe->controller_.editClip(*edit, source);
+        }), true);
+}
+
+void ClipDetail::editWarpMarker()
+{
+    const auto source = controller_.snapshot();
+    const auto id = timeline_.selectedClip();
+    const auto found = source.project->audioClips.find(id);
+    if (found == source.project->audioClips.end()) return;
+
+    const auto& clip = found->second;
+    const auto& model = *source.project;
+    const auto& asset = model.assets.at(clip.assetHash);
+    const auto firstFrame = clip.sourceOffset.value + (clip.loop ? clip.loop->phase.value : 0);
+    const auto lastFrame = clip.sourceOffset.value + clip.sourceLength.value;
+    const auto cursor = project::audioClipSampleAtSeconds(model, clip, controller_.positionSeconds());
+    const auto localFrame = std::clamp(std::round(cursor), 0.0L, static_cast<long double>(lastFrame - firstFrame));
+    const auto initial = firstFrame + static_cast<std::int64_t>(localFrame);
+    auto* dialog = new juce::AlertWindow(tr("수동 Warp 마커"),
+        tr("양옆 타격을 현재 박에 고정한 뒤 가운데 타격의 대상 박을 바꾸세요. 곡의 첫 4분음표는 1박입니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("frame", juce::String(static_cast<juce::int64>(initial)), tr("원본 샘플 위치 (프레임)"));
+    auto* frameField = dialog->getTextEditor("frame");
+    frameField->setInputRestrictions(19, "0123456789");
+    dialog->addTextEditor("beat", {}, tr("대상 박 (곡 시작 기준, 첫 반복 구간)"));
+    auto* beatField = dialog->getTextEditor("beat");
+    beatField->setInputRestrictions(20, "0123456789.");
+
+    const auto readFrame = [frameField]() -> std::optional<project::Samples> {
+        const auto input = frameField->getText().toStdString();
+        std::int64_t value = 0;
+        const auto result = std::from_chars(input.data(), input.data() + input.size(), value);
+        if (result.ec != std::errc{} || result.ptr != input.data() + input.size()) return {};
+        return project::Samples { value };
+    };
+    const auto readBeat = [beatField, resolution = model.ticksPerQuarter]() -> std::optional<project::Ticks> {
+        const auto input = beatField->getText();
+        if (input.isEmpty() || !input.containsOnly("0123456789.") || input.indexOfChar('.') != input.lastIndexOfChar('.')) return {};
+        const auto ticks = (static_cast<long double>(input.getDoubleValue()) - 1) * resolution;
+        if (!std::isfinite(ticks) || ticks < 0 || ticks >= std::numeric_limits<std::int64_t>::max()) return {};
+        return project::Ticks { static_cast<std::int64_t>(std::round(ticks)) };
+    };
+    const auto currentBeat = [readFrame, source, id, firstFrame]() -> std::optional<project::Ticks> {
+        const auto frame = readFrame();
+        auto firstPass = source.project->audioClips.at(id);
+        if (!frame || frame->value > source.project->assets.at(firstPass.assetHash).length.value) return {};
+
+        firstPass.loop.reset();
+        firstPass.sourceOffset = { firstFrame };
+        const auto time = project::audioClipSecondsAtSample(*source.project, firstPass, frame->value - firstFrame);
+        return project::ticksAtSeconds(*source.project, time);
+    };
+    const auto updateBeat = [currentBeat, beatField, resolution = model.ticksPerQuarter] {
+        if (const auto ticks = currentBeat())
+            beatField->setText(juce::String(1.0 + static_cast<double>(ticks->value) / resolution, 6), false);
+    };
+    const auto markerCount = clip.warp.size();
+    if (markerCount > 2) {
+        juce::StringArray items;
+        for (std::size_t index = 1; index + 1 < markerCount; ++index)
+            items.add(juce::String(static_cast<juce::int64>(clip.warp[index].source.value)) + tr(" 프레임"));
+        dialog->addComboBox("markers", items, tr("기존 마커 선택"));
+        auto* list = dialog->getComboBoxComponent("markers");
+        list->setSelectedItemIndex(-1, juce::dontSendNotification);
+        list->setTextWhenNothingSelected(tr("마커 선택"));
+        list->onChange = [list, frameField, updateBeat, source, id] {
+            const auto index = list->getSelectedItemIndex();
+            if (index < 0) return;
+            const auto frame = source.project->audioClips.at(id).warp.at(static_cast<std::size_t>(index) + 1).source.value;
+            frameField->setText(juce::String(static_cast<juce::int64>(frame)));
+            updateBeat();
+        };
+    }
+    const auto apply = tr("마커 적용"), remove = tr("선택 삭제");
+    const auto pin = tr("현재 박 고정");
+    dialog->addButton(pin, 4);
+    dialog->addButton(apply, 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(remove, 2);
+    dialog->addButton(tr("모두 해제"), 3);
+    dialog->getButton(tr("모두 해제"))->setEnabled(!clip.warp.empty());
+    dialog->addButton(tr("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    const auto update = [dialog, apply, pin, remove, readFrame, readBeat, currentBeat, source, id, length = asset.length] {
+        const auto frame = readFrame();
+        const auto& anchors = source.project->audioClips.at(id).warp;
+        const bool interior = frame && frame->value > 0 && *frame < length;
+        dialog->getButton(pin)->setEnabled(interior && currentBeat().has_value());
+        dialog->getButton(apply)->setEnabled(interior && readBeat().has_value());
+        dialog->getButton(remove)->setEnabled(interior && std::ranges::binary_search(anchors, *frame, {}, &project::WarpAnchor::source));
+    };
+    frameField->onTextChange = update;
+    beatField->onTextChange = update;
+    updateBeat();
+    update();
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), source, id, readFrame, readBeat, currentBeat](int choice) {
+            if (!safe || choice == 0) return;
+            if (choice == 3) {
+                safe->controller_.editClip(project::SetAudioWarpMarkers { id, {} }, source);
+                return;
+            }
+            const auto frame = readFrame();
+            if (!frame) return;
+            auto target = choice == 4 ? currentBeat() : readBeat();
+            if (choice == 2) target.reset();
+            else if (!target) return;
+
+            safe->controller_.applyClipCommands(project::planWarpMarker(*source.project, id, *frame, target), source);
         }), true);
 }
 
@@ -305,9 +418,10 @@ void ClipDetail::resized()
     }
     area.removeFromTop(12);
     auto actions = area.removeFromTop(controlHeight);
-    for (auto* button : { &split_, &crossfade_, &erase_, &sampleTiming_ }) {
+    for (auto* button : { &split_, &crossfade_, &erase_, &sampleTiming_, &warp_ }) {
         if (!button->isVisible()) continue;
-        button->setBounds(actions.removeFromLeft(button == &split_ || button == &sampleTiming_ ? 136 : 96));
+        const int desired = button == &split_ || button == &sampleTiming_ ? 130 : button == &erase_ ? 54 : 94;
+        button->setBounds(actions.removeFromLeft(desired));
         actions.removeFromLeft(6);
     }
 }

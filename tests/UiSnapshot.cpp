@@ -199,7 +199,26 @@ private:
                         if (!source.project->audioClips.empty()) w.timeline().selectClip(source.project->audioClips.begin()->first);
                         w.openDetail(Workspace::DetailTab::clip);
                     } },
-                    { "detail-mixer", [](Workspace& w) { w.openDetail(Workspace::DetailTab::mixer); } },
+                    { "detail-mixer", [](Workspace& w) {
+                        w.showSidebar(SidebarView::browser);
+                        w.openDetail(Workspace::DetailTab::mixer);
+                    }, [](Workspace& w) {
+                        const auto track = w.timeline().selectedTrack();
+                        const auto clips = w.timeline().selectedClips();
+                        const juce::KeyPress sidebar('B', juce::ModifierKeys::commandModifier, 0);
+                        const juce::KeyPress detail('L', juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier, 0);
+                        if (!w.keyPressed(sidebar) || w.sidebarView() != SidebarView::none
+                            || !w.keyPressed(sidebar) || w.sidebarView() != SidebarView::browser
+                            || !w.keyPressed(detail) || !w.keyPressed(detail)) return false;
+
+                        auto viewMenu = w.getMenuForIndex(3, {});
+                        for (juce::PopupMenu::MenuItemIterator entry(viewMenu); entry.next();) {
+                            const auto& item = entry.getItem();
+                            if (item.text == tr("믹서"))
+                                return item.isTicked && w.timeline().selectedTrack() == track && w.timeline().selectedClips() == clips;
+                        }
+                        return false;
+                    } },
                     { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
                     { "multitrack-recording", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);

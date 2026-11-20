@@ -19,6 +19,8 @@
 
 한글 본문은 설치된 Noto Sans KR을, 위치·시간·dB 숫자는 IBM Plex Mono를 우선 사용한다. 해당 서체가 없는 환경에서는 각각 시스템 기본 서체와 고정폭 서체를 사용한다.
 
+[공통 컨트롤 #147](https://github.com/whizzkid1452/Ayotbi/pull/147)에서 편곡·믹서의 공통 색과 글꼴을 대조했다. [편곡 셸 #148](https://github.com/whizzkid1452/Ayotbi/pull/148)에서 1.4와 3.1의 재생 줄·위치 표시·저장 상태를 1100×620과 1440×864에서 확인했다.
+
 | 스펙 | 기능 | 앱 진입점 | Figma 대표 상태 |
 | --- | --- | --- | --- |
 | 1.1 | 프로젝트 생성·열기·저장·최근 목록 | 프로젝트 메뉴 | [프로젝트 메뉴와 최근 프로젝트](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=35-2) |

@@ -15,4 +15,13 @@ struct MissingPluginImpact {
 // Trace the project wiring before a temporary solo selection, retaining ownership even for bypassed or frozen processors.
 [[nodiscard]] MissingPluginImpact missingPluginImpact(const Project&, const std::set<Id>& missingInstances);
 
+// A selected stem uses its normal buses, sends, sidechains and master processing.
+[[nodiscard]] std::set<Id> missingRenderInputs(const Project&, const std::set<Id>& missingInstances,
+    const std::optional<Id>& stem = {});
+
+[[nodiscard]] bool preservesMissingPlugins(const Project& original, const Project& edited, const std::set<Id>& missingInstances);
+
+// Construct the local playback graph. Only the original project is persisted.
+[[nodiscard]] Project availablePluginPlayback(const Project&, const std::set<Id>& missingInstances);
+
 }

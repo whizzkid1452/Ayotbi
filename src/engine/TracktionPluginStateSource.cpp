@@ -21,7 +21,8 @@ bool transportStopped(te::Edit& edit)
 }
 }
 
-TracktionPluginStateSource::TracktionPluginStateSource(te::Edit& edit, bool captureAllowed) : edit_(edit), captureAllowed_(captureAllowed) {}
+TracktionPluginStateSource::TracktionPluginStateSource(te::Edit& edit, bool captureAllowed, std::set<project::Id> preservedPlugins)
+    : edit_(edit), captureAllowed_(captureAllowed), preservedPlugins_(std::move(preservedPlugins)) {}
 
 storage::SnapshotRuntime TracktionPluginStateSource::runtime() const
 {
@@ -33,8 +34,9 @@ storage::SnapshotRuntime TracktionPluginStateSource::runtime() const
         static_cast<project::Revision>(revision) }, transportStopped(edit_) };
 }
 
-storage::PluginSavePolicy TracktionPluginStateSource::savePolicy(const project::Id&) const
+storage::PluginSavePolicy TracktionPluginStateSource::savePolicy(const project::Id& id) const
 {
+    if (captureAllowed_ && preservedPlugins_.contains(id)) return storage::PluginSavePolicy::preserveModelState;
     return storage::PluginSavePolicy::stoppedOnly;
 }
 

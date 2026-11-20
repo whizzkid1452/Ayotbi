@@ -11,7 +11,7 @@ struct SnapshotIdentity {
     bool operator==(const SnapshotIdentity&) const = default;
 };
 
-enum class PluginSavePolicy { stoppedOnly, whileRunning };
+enum class PluginSavePolicy { stoppedOnly, whileRunning, preserveModelState };
 struct SnapshotRuntime {
     SnapshotIdentity identity;
     bool transportStopped = false;
@@ -36,6 +36,7 @@ public:
 struct CapturedProjectSnapshot {
     project::ProjectSnapshot source;
     std::map<project::Id, CapturedPluginState> plugins;
+    std::set<project::Id> preservedPlugins {};
 };
 struct SavedProjectSnapshot {
     std::string documentHash;

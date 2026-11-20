@@ -1,4 +1,6 @@
 #include "RenderJob.h"
+#include "plugins/PluginCatalogue.h"
+#include "project/MissingPlugins.h"
 #include "engine/ProjectEngineBehaviour.h"
 #include "storage/FileIO.h"
 #include <ayotbi/BuildInfo.h>
@@ -46,10 +48,6 @@ public:
             sourceDocumentHash_ = saved.documentHash;
             source_ = saved.project;
             sourceHash_ = textHash(canonicalProject(source_));
-            for (const auto& [id, plugin] : source_.plugins) {
-                (void) id;
-                require(plugin.stateHash.has_value(), "플러그인 전체 상태가 없는 저장본입니다. 프로젝트를 다시 저장해주세요.");
-            }
             require(sourceHash_ == job.at("sourceHash").get<std::string>(), "렌더 원본 해시가 다릅니다.");
             const auto planned = project::planRender(source_, readSettings(job.at("settings")));
             require(std::holds_alternative<project::RenderPlan>(planned), "렌더 범위·설정이 유효하지 않습니다."); plan_ = std::get<project::RenderPlan>(planned);
@@ -58,6 +56,16 @@ public:
                 auto xml = juce::XmlDocument::parse(juce::String(plugin.at("xml").get<std::string>())); juce::PluginDescription description;
                 require(xml && description.loadFromXml(*xml) && description.pluginFormatName == "VST3", "플러그인 설명이 유효하지 않습니다.");
                 require(registry_.emplace(plugin.at("identity").get<std::string>(), std::move(description)).second, "플러그인 식별자가 중복되었습니다.");
+            }
+            missing_ = plugins::missingVst3Instances(source_, registry_);
+            for (const auto& [id, plugin] : source_.plugins)
+                require(missing_.contains(id) || plugin.stateHash.has_value(), "플러그인 전체 상태가 없는 저장본입니다. 프로젝트를 다시 저장해주세요.");
+            for (std::size_t index = 0; index < plan_.settings.outputCount(); ++index) {
+                const auto target = plan_.settings.trackForOutput(index);
+                const auto dependencies = project::missingRenderInputs(source_, missing_, target);
+                if (dependencies.empty()) continue;
+                const auto name = target ? source_.tracks.at(*target).name : std::string("전체 믹스");
+                throw std::runtime_error(name + " 출력에 필요한 VST3가 없습니다: " + source_.plugins.at(*dependencies.begin()).identifier);
             }
             engine_ = std::make_unique<te::Engine>(std::make_unique<Properties>(folder_.getChildFile("worker-cache")), nullptr, std::make_unique<Behaviour>());
             for (const auto& [identity, description] : registry_) { (void) identity; engine_->getPluginManager().knownPluginList.addType(description); }
@@ -79,11 +87,12 @@ private:
     }
     void prepareOutput()
     {
-        auto model = output_ == 0 ? source_ : project::isolateRenderTrack(source_, plan_.settings.stems.at(output_ - 1));
+        const auto target = plan_.settings.trackForOutput(output_);
+        auto model = target ? project::isolateRenderTrack(source_, *target) : source_;
         project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(std::move(model)), "render", 0 };
         const auto& settings = plan_.settings;
         const auto cutoff = settings.tailSeconds > 0 ? std::optional(settings.endSeconds) : std::nullopt;
-        runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_, std::nullopt, cutoff);
+        runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_, std::nullopt, cutoff, missing_);
         auto& edit = runtime_->edit();
         require(engine_->getDeviceManager().deviceManager.getCurrentAudioDevice() == nullptr, "오프라인 렌더에서 장치가 열렸습니다.");
         name_ = outputFileName(settings, output_);
@@ -109,7 +118,7 @@ private:
             if (!task_) prepareOutput();
             const auto status = task_->runJob();
             require(task_->errorMessage.isEmpty(), task_->errorMessage.toRawUTF8());
-            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / (1 + plan_.settings.stems.size()));
+            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / plan_.settings.outputCount());
             if (percent != percent_) {
                 writeRenderProgress(folder_, percent / 100.0);
                 percent_ = percent;
@@ -117,14 +126,21 @@ private:
             if (status == juce::ThreadPoolJob::jobNeedsRunningAgain) { triggerAsyncUpdate(); return; }
             task_.reset(); rendering_.reset(); runtime_.reset();
             outputs_.push_back(inspectAudio(folder_.getChildFile(name_), plan_));
-            if (++output_ <= plan_.settings.stems.size()) { triggerAsyncUpdate(); return; }
+            if (++output_ < plan_.settings.outputCount()) { triggerAsyncUpdate(); return; }
             Json plugins = Json::array();
             for (const auto& [id, plugin] : source_.plugins) {
-                const auto& description = registry_.at(plugin.identifier);
-                plugins.push_back({ { "id", id }, { "identity", plugin.identifier }, { "version", description.version.toStdString() },
-                    { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) }, { "bypassed", plugin.bypassed } });
+                Json entry { { "id", id }, { "identity", plugin.identifier }, { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) },
+                    { "bypassed", plugin.bypassed } };
+                if (missing_.contains(id)) {
+                    entry["unavailable"] = true;
+                    entry["version"] = nullptr;
+                } else {
+                    entry["version"] = registry_.at(plugin.identifier).version.toStdString();
+                }
+                plugins.push_back(std::move(entry));
             }
-            const auto version = plan_.settings.format == project::RenderFormat::wav ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
+            const auto version = !plan_.settings.includeMix || !missing_.empty() ? independentStemPackageVersion
+                : plan_.settings.format == project::RenderFormat::wav ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
             json("render.json", { { "version", version }, { "complete", true },
                 { "sourceHash", sourceHash_ }, { "sourceDocumentHash", sourceDocumentHash_ }, { "settings", settingsJson(plan_.settings) },
                 { "outputs", outputs_ }, { "plugins", plugins }, { "environment", { { "appVersion", build::version }, { "juce", build::juceRevision },
@@ -139,6 +155,7 @@ private:
     project::RenderPlan plan_;
     std::string sourceHash_, sourceDocumentHash_, name_;
     engine::PluginRegistry registry_;
+    std::set<project::Id> missing_;
     std::unique_ptr<storage::ProjectStore> store_;
     std::unique_ptr<te::Engine> engine_;
     std::unique_ptr<engine::TracktionProjectRuntime> runtime_;

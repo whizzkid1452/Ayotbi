@@ -76,10 +76,18 @@ private:
                     controller_->save(); ++phase_; break;
                 case 8: {
                     require(!controller_->dirty(), "Recovered candidate could not be saved"); document_ = folder_.getChildFile("project.json").loadFileAsString(); before_ = controller_->snapshot();
-                    auto broken = *before_.project; project::Plugin unavailable; unavailable.identifier = "VST3:Missing:RecoveryFixture:unknown";
+                    auto broken = *before_.project;
+                    storage::ProjectStore store(folder_.getFullPathName().toStdString());
+                    project::Plugin unavailable;
+                    unavailable.identifier = "VST3:Missing:RecoveryFixture:unknown";
+                    const auto stateHash = stored(store.importPluginState(std::string_view("fx")));
+                    unavailable.stateHash = stateHash;
                     broken.plugins.emplace("missing", unavailable); broken.tracks.at(firstTrack()).pluginChain.push_back("missing");
                     storage::RecoveryRecord invalid; invalid.source = { std::make_shared<const project::Project>(std::move(broken)), "unavailable", 0 };
-                    const auto saved = stored(storage::RecoveryStore(folder_.getFullPathName().toStdString()).save(invalid)); controller_->restoreRecovery(saved.sequence); ++phase_; break;
+                    const auto saved = stored(storage::RecoveryStore(folder_.getFullPathName().toStdString()).save(invalid));
+                    require(juce::File(store.contentPath(storage::ContentKind::pluginState, stateHash).string()).replaceWithText("damaged"),
+                        "Could not prepare a corrupt plugin snapshot");
+                    controller_->restoreRecovery(saved.sequence); ++phase_; break;
                 }
                 case 9: {
                     require(controller_->snapshot().project == before_.project && controller_->snapshot().generation == before_.generation

@@ -1,6 +1,10 @@
 #include "MissingPlugins.h"
+#include "RenderPlan.h"
+#include "RoutingEdit.h"
 
+#include <algorithm>
 #include <deque>
+#include <ranges>
 
 namespace ayotbi::project {
 
@@ -58,6 +62,76 @@ MissingPluginImpact missingPluginImpact(const Project& project, const std::set<I
         }
     }
     return impact;
+}
+
+std::set<Id> missingRenderInputs(const Project& source, const std::set<Id>& missing, const std::optional<Id>& stem)
+{
+    if (missing.empty()) return {};
+    Project graph;
+    graph.tracks = source.tracks;
+    graph.plugins = source.plugins;
+    graph.routes = source.routes;
+    if (stem) isolateRenderRouting(graph, *stem);
+    const auto audible = routingAudibility(graph);
+    std::erase_if(graph.routes, [&](const auto& entry) { return !audible.routes.contains(entry.first); });
+    return missingPluginImpact(graph, missing).masterSignal;
+}
+
+bool preservesMissingPlugins(const Project& original, const Project& edited, const std::set<Id>& missing)
+{
+    if (missing.empty()) return true;
+    std::set<Id> owners;
+    for (const auto& [trackId, track] : original.tracks) {
+        if (std::ranges::none_of(track.pluginChain, [&](const auto& id) { return missing.contains(id); })) continue;
+        const auto found = edited.tracks.find(trackId);
+        if (found == edited.tracks.end() || found->second.pluginChain != track.pluginChain) return false;
+        owners.insert(trackId);
+    }
+    for (const auto& id : missing) {
+        const auto found = edited.plugins.find(id);
+        if (found == edited.plugins.end() || found->second != original.plugins.at(id)) return false;
+    }
+
+    const auto deviceLane = [&](const auto& entry) {
+        return entry.second.target == AutomationTarget::pluginParameter && missing.contains(entry.second.targetId);
+    };
+    const auto deviceRoute = [&](const auto& entry) {
+        const auto& route = entry.second;
+        return owners.contains(route.sourceTrackId) || (route.destinationTrackId && owners.contains(*route.destinationTrackId));
+    };
+    const auto detectorKeys = [&](const Project& project) {
+        std::map<Id, Id> keys;
+        for (const auto& [id, plugin] : project.plugins)
+            if (plugin.sidechainSource && owners.contains(*plugin.sidechainSource)) keys.emplace(id, *plugin.sidechainSource);
+        return keys;
+    };
+    return detectorKeys(original) == detectorKeys(edited)
+        && std::ranges::equal(original.automation | std::views::filter(deviceLane), edited.automation | std::views::filter(deviceLane))
+        && std::ranges::equal(original.routes | std::views::filter(deviceRoute), edited.routes | std::views::filter(deviceRoute));
+}
+
+Project availablePluginPlayback(const Project& original, const std::set<Id>& missingInstances)
+{
+    auto playback = original;
+    for (auto& [trackId, track] : playback.tracks) {
+        (void)trackId;
+        const auto& chain = track.pluginChain;
+        const bool lacksProcessor = std::ranges::any_of(chain, [&](const auto& id) {
+            return missingInstances.contains(id) && !original.plugins.at(id).bypassed;
+        });
+        if (lacksProcessor && !track.frozen) track.enabled = false;
+        std::erase_if(track.pluginChain, [&](const auto& id) { return missingInstances.contains(id); });
+    }
+    for (const auto& id : missingInstances) playback.plugins.erase(id);
+    std::erase_if(playback.automation, [&](const auto& entry) {
+        const auto& lane = entry.second;
+        return lane.target == AutomationTarget::pluginParameter && missingInstances.contains(lane.targetId);
+    });
+    std::erase_if(playback.routes, [&](const auto& entry) {
+        const auto& output = entry.second.instrumentOutput;
+        return output && missingInstances.contains(output->pluginId);
+    });
+    return playback;
 }
 
 }

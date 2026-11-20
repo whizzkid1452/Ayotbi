@@ -56,6 +56,21 @@ void missingPluginSignals()
         require(report.signalsByTrack.at(track).contains("missing"), "Missing device did not propagate to a signal consumer");
     require(!report.signalsByTrack.contains("keys") && report.masterSignal.contains("missing"), "Independent track was marked or master omitted");
 
+    auto changed = project;
+    changed.tracks.at("keys").gainDb = -6.0;
+    require(preservesMissingPlugins(project, changed, { "missing" }), "Independent gain is locked by an unrelated plugin");
+    changed.plugins.at("detector").sidechainSource.reset();
+    require(!preservesMissingPlugins(project, changed, { "missing" }), "Detector wiring from a missing instance was lost");
+    changed = project;
+    changed.routes.at("a-out").destinationTrackId.reset();
+    require(!preservesMissingPlugins(project, changed, { "missing" }), "Missing device output was rewired");
+    require(missingRenderInputs(project, { "missing" }, "keys").empty()
+        && missingRenderInputs(project, { "missing" }, "b").contains("missing"), "Stem eligibility ignored sidechain or independent signal");
+    const auto local = availablePluginPlayback(project, { "missing" });
+    require(validateProject(local).empty() && !local.tracks.at("a").enabled && local.tracks.at("keys").enabled
+        && local.plugins.contains("detector") && !local.plugins.contains("missing")
+        && project == original, "Local playback graph changed the authoritative song");
+
     project.tracks.at("a").muted = true;
     const auto muted = missingPluginImpact(project, { "missing" });
     require(muted.signalsByTrack.contains("b") && muted.signalsByTrack.contains("fx")

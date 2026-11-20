@@ -123,7 +123,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
         src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp
-        src/plugins/PluginCatalogue.cpp src/plugin_probe/ChildRunner.cpp)
+        src/plugins/PluginCatalogue.cpp src/plugins/PluginAvailability.cpp src/plugin_probe/ChildRunner.cpp)
     target_sources(Ayotbi PRIVATE src/render/RenderJob.cpp src/desktop/RenderController.cpp src/desktop/RenderPanel.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/VersionController.cpp src/desktop/VersionPanel.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/BranchController.cpp src/desktop/BranchPanel.cpp src/desktop/VersionReviewController.cpp src/desktop/VersionReviewPanel.cpp)
@@ -189,7 +189,7 @@ if(AYOTBI_BUILD_DESKTOP)
         PRODUCT_NAME "Ayotbi Render Worker" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.render-worker" VERSION "${PROJECT_VERSION}"
         PLIST_TO_MERGE "<plist><dict><key>LSBackgroundOnly</key><true/></dict></plist>")
-    target_sources(AyotbiRenderWorker PRIVATE src/render/WorkerMain.cpp src/render/RenderJob.cpp src/plugin_probe/ChildRunner.cpp
+    target_sources(AyotbiRenderWorker PRIVATE src/render/WorkerMain.cpp src/render/RenderJob.cpp src/plugins/PluginAvailability.cpp src/plugin_probe/ChildRunner.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp
         src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiRenderWorker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -380,6 +380,8 @@ if(BUILD_TESTING)
         add_test(NAME pdc-workflow COMMAND Ayotbi --pdc-workflow-test "${AYOTBI_TEST_DELAY_BUNDLE}")
         set_tests_properties(pdc-workflow PROPERTIES TIMEOUT 45)
         add_test(NAME automation-workflow COMMAND Ayotbi --automation-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
+        add_test(NAME plugin-handoff COMMAND Ayotbi --plugin-handoff-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
+        set_tests_properties(plugin-handoff PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "[0-9]+ missing-plugin handoff checks passed")
         add_test(NAME render-workflow COMMAND Ayotbi --render-workflow-test "${AYOTBI_TEST_GAIN_BUNDLE}")
         add_test(NAME version-workflow COMMAND Ayotbi --version-workflow-test)
         add_test(NAME source-control-workflow COMMAND Ayotbi --source-control-workflow-test)

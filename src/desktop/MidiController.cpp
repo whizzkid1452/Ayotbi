@@ -22,6 +22,11 @@ void DesktopController::registerPlugins(const std::vector<juce::PluginDescriptio
     }
 }
 
+const std::set<project::Id>& DesktopController::missingPluginInstances() const
+{
+    return runtime().missingInstances();
+}
+
 std::vector<juce::PluginDescription> DesktopController::instruments() const
 {
     std::vector<juce::PluginDescription> result;

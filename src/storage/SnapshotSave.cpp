@@ -24,12 +24,13 @@ std::optional<StoreError> validateCapture(const CapturedProjectSnapshot& capture
     const auto& project = *captured.source.project;
     if (auto issues = project::validateProject(project); !issues.empty())
         return StoreError { "invalid_project", "Source project failed validation", std::move(issues) };
-    if (captured.plugins.size() != project.plugins.size())
-        return StoreError { "incomplete_plugin_snapshot", "Every model plugin requires exactly one captured state", {} };
+    if (captured.plugins.size() + captured.preservedPlugins.size() != project.plugins.size())
+        return StoreError { "incomplete_plugin_snapshot", "Every model plugin requires a captured or preserved state", {} };
     std::size_t total = 0;
     for (const auto& [id, plugin] : project.plugins) {
         const auto found = captured.plugins.find(id);
-        if (found == captured.plugins.end())
+        if (captured.preservedPlugins.contains(id) && found == captured.plugins.end()) continue;
+        if (found == captured.plugins.end() || captured.preservedPlugins.contains(id))
             return StoreError { "incomplete_plugin_snapshot", "Missing captured plugin: " + id, {} };
         const auto& state = found->second;
         if (state.format != plugin.format || state.identifier != plugin.identifier)
@@ -61,6 +62,10 @@ StoreResult<CapturedProjectSnapshot> captureProjectSnapshot(const project::Edito
         for (const auto& [id, plugin] : captured.source.project->plugins) {
             (void)plugin;
             const auto policy = source.savePolicy(id);
+            if (policy == PluginSavePolicy::preserveModelState) {
+                captured.preservedPlugins.insert(id);
+                continue;
+            }
             if (policy != PluginSavePolicy::stoppedOnly && policy != PluginSavePolicy::whileRunning)
                 return StoreError { "invalid_capture_policy", "Unknown plugin capture policy", {} };
             const auto check = [&]() -> std::optional<StoreError> {

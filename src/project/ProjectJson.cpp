@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -135,12 +136,15 @@ void to_json(Json& j, const Track& v)
     if (!v.enabled) j["enabled"] = false;
     if (v.colour) j["colour"] = *v.colour;
     if (v.folderId) j["folderId"] = *v.folderId;
+    for (const auto& [note, pad] : v.drumPads)
+        j["drumPads"][std::to_string(note)] = { { "assetHash", pad.assetHash }, { "name", pad.name } };
+
     if (v.frozen) j["frozen"] = { { "assetHash", v.frozen->assetHash }, { "positionTicks", v.frozen->position.value } };
 }
 
 void from_json(const Json& j, Track& v)
 {
-    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour", "folderId", "frozen" });
+    fields(j, { "name", "kind", "gainDb", "pan", "muted", "solo", "pluginChain" }, { "enabled", "colour", "folderId", "frozen", "drumPads" });
     v.name = text(j, "name");
     v.kind = enumValue<TrackKind>(j, "kind", { { "audio", TrackKind::audio }, { "midi", TrackKind::midi }, { "bus", TrackKind::bus } });
     v.gainDb = number(j, "gainDb"); v.pan = number(j, "pan");
@@ -149,6 +153,20 @@ void from_json(const Json& j, Track& v)
     v.enabled = j.value("enabled", true);
     if (j.contains("colour")) v.colour = smallInteger(j, "colour");
     if (j.contains("folderId")) v.folderId = text(j, "folderId");
+    if (j.contains("drumPads")) {
+        const auto& pads = j.at("drumPads");
+        if (!pads.is_object()) throw std::invalid_argument("Expected a drum pad map");
+
+        for (const auto& [key, pad] : pads.items()) {
+            int note = 0;
+            const auto parsed = std::from_chars(key.data(), key.data() + key.size(), note);
+            if (parsed.ec != std::errc {} || std::to_string(note) != key)
+                throw std::invalid_argument("Invalid drum pad note");
+
+            fields(pad, { "assetHash", "name" });
+            v.drumPads.emplace(note, PadSample { text(pad, "assetHash"), text(pad, "name") });
+        }
+    }
     if (j.contains("frozen")) {
         const auto& frozen = j.at("frozen");
         fields(frozen, { "assetHash", "positionTicks" });

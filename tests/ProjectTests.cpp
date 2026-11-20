@@ -74,6 +74,40 @@ Project fixture()
     return p;
 }
 
+void testDrumKit()
+{
+    const auto base = fixture();
+    auto left = base;
+    left.schemaVersion = drumPadProjectSchema;
+    const auto hash = base.assets.begin()->first;
+    left.tracks.at("synth").drumPads[36] = { hash, "킥" };
+    auto right = base;
+    right.schemaVersion = drumPadProjectSchema;
+    right.tracks.at("synth").drumPads[38] = { hash, "스네어" };
+    const auto merged = mergeProjects(base, left, right);
+    require(merged.project && merged.project->tracks.at("synth").drumPads.size() == 2, "Two first pad assignments must merge");
+    require(std::get<Project>(readProjectJson(serialise(*merged.project))) == *merged.project,
+        "Pad notes and referenced assets did not survive reopening");
+
+    auto conflicting = right;
+    conflicting.tracks.at("synth").drumPads[36] = { hash, "클랩" };
+    const auto conflict = mergeProjects(base, left, conflicting);
+    require(!conflict.project && conflict.conflicts.size() == 1 && conflict.conflicts.front().path == "/tracks/synth/drumPads/36",
+        "Assigning the same pad must expose the conflicting note");
+    auto invalid = left;
+    invalid.tracks.at("synth").drumPads[66] = { hash, "밖" };
+    expectIssue(invalid, "invalid_pad_note");
+    invalid = left;
+    invalid.tracks.at("synth").drumPads[36].assetHash = std::string(64, 'f');
+    expectIssue(invalid, "missing_asset");
+    invalid = left;
+    invalid.assets.at(hash).length = { std::numeric_limits<std::int64_t>::max() };
+    expectIssue(invalid, "drum_kit_memory");
+    invalid = left;
+    invalid.schemaVersion = 12;
+    expectIssue(invalid, "invalid_drum_kit");
+}
+
 void testRoundTrip()
 {
     static_assert(!std::is_convertible_v<Ticks, Samples>);
@@ -688,6 +722,7 @@ int main()
 {
     try {
         testRoundTrip();
+        testDrumKit();
         testInvalidState();
         testInvalidJson();
         testMarkers();

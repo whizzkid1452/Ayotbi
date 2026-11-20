@@ -22,7 +22,8 @@ public:
         Workspace::settingsFolder = "Ayotbi UI Snapshot";
         juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support/Ayotbi UI Snapshot").deleteRecursively();
         seedSampleLibrary();
-        workspace_ = std::make_unique<Workspace>(folder_, true);
+        workspace_ = std::make_unique<Workspace>(folder_);
+        shots_ = { { "project-start", [](Workspace&) {} } };
         workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
         workspace_->setTopLeftPosition(40, 40);
         workspace_->setVisible(true);
@@ -70,7 +71,7 @@ private:
         if (!writeSampleLibrary(preferences, metadata)) juce::Logger::writeToLog("Cannot seed snapshot sample metadata");
     }
 
-    enum class Phase { demo, saved, initialised, committed, edited, capturing };
+    enum class Phase { startup, demo, saved, initialised, committed, edited, capturing };
 
     struct Shot {
         juce::String name;
@@ -89,6 +90,15 @@ private:
         if (phase_ != Phase::capturing && controller.busy()) return;
 
         switch (phase_) {
+            case Phase::startup:
+                if (shot_ < shots_.size()) {
+                    capture();
+                    return;
+                }
+                shot_ = 0;
+                controller.createDemo();
+                phase_ = Phase::demo;
+                return;
             case Phase::demo:
                 if (controller.snapshot().project->tracks.empty()) return;
                 controller.save();
@@ -125,6 +135,16 @@ private:
                 if (--waitTicks_ > 0) return;
                 shots_ = {
                     { "arrangement", [](Workspace& w) { w.showSidebar(SidebarView::browser); } },
+                    { "project-recovery", [](Workspace& w) {
+                        auto menu = w.getMenuForIndex(0, {});
+                        for (juce::PopupMenu::MenuItemIterator entry(menu); entry.next();) {
+                            const auto& item = entry.getItem();
+                            if (item.text == tr("자동 저장·복구") && item.action) {
+                                item.action();
+                                break;
+                            }
+                        }
+                    } },
                     { "song-form", [](Workspace& w) {
                         auto& projectController = w.controller();
                         projectController.execute(project::Apply { {
@@ -517,7 +537,7 @@ private:
     std::function<void(bool, juce::String)> completion_;
     juce::File folder_;
     std::unique_ptr<Workspace> workspace_;
-    Phase phase_ = Phase::demo;
+    Phase phase_ = Phase::startup;
     std::vector<Shot> shots_;
     std::size_t shot_ = 0, size_ = 0;
     bool prepared_ = false;

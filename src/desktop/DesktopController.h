@@ -73,6 +73,7 @@ public:
     [[nodiscard]] bool editingLocked() const { return rendering_ || renderListening_ || versionWriting_ || mediaMoving_; }
     [[nodiscard]] bool projectOpeningAvailable() const { return !busy() && !inputActive() && !mediaMoving_; }
     [[nodiscard]] bool renderListening() const { return renderListening_; }
+    [[nodiscard]] juce::File listeningMixFile() const;
     [[nodiscard]] bool rendering() const { return rendering_; }
     [[nodiscard]] float renderProgress() const { return renderProgress_->load(); }
     [[nodiscard]] const juce::String& renderStatus() const { return renderStatus_; }

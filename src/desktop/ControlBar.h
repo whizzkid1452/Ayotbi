@@ -38,7 +38,7 @@ private:
     DragNumberField tempo_ { juce::String::fromUTF8("템포 BPM") };
     juce::TextButton meter_;
     TransportButton click_ { TransportButton::Icon::metronome };
-    TransportButton play_ { TransportButton::Icon::play }, stop_ { TransportButton::Icon::stop },
+    TransportButton rewind_ { TransportButton::Icon::rewind }, play_ { TransportButton::Icon::play }, stop_ { TransportButton::Icon::stop },
         record_ { TransportButton::Icon::record };
     DragNumberField position_ { juce::String::fromUTF8("재생 위치 마디.박.16분") };
     juce::Label time_;

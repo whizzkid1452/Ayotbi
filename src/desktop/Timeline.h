@@ -13,6 +13,8 @@ namespace ayotbi::desktop {
 
 class Timeline final : public juce::Component, public juce::DragAndDropTarget, private juce::ChangeListener {
 public:
+    static constexpr int headerWidth = 196;
+
     explicit Timeline(DesktopController&);
     ~Timeline() override;
     void refresh(int minimumWidth, int minimumHeight);
@@ -165,7 +167,6 @@ private:
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
     std::optional<project::TakeRange> songRange_;
-    static constexpr int headerWidth = 220;
     static constexpr int rulerHeight = 60;
     static constexpr int timeLabelTop = 18;
     static constexpr int timeLabelHeight = 17;

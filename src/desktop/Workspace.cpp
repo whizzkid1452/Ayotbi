@@ -33,8 +33,10 @@ using namespace workspaceColours;
 
 juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
 
-constexpr int menuBarHeight = 28;
-constexpr int transportHeight = 40;
+constexpr int menuBarHeight = 37;
+constexpr int transportHeight = 64;
+constexpr int transportActionsWidth = 220;
+constexpr int fullTransportWidth = 1100 + transportActionsWidth;
 
 }
 
@@ -51,7 +53,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     auto* settings = preferences_.getUserSettings();
     shortcuts_.load(*settings);
     recentProjects_.addLines(settings->getValue("recentProjects"));
-    sidebarWidth_ = juce::jlimit(220, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
+    sidebarWidth_ = juce::jlimit(minimumSidebarWidth, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
     detailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
     const auto storedView = settings->getIntValue("sidebarView", static_cast<int>(SidebarView::browser));
     sidebarView_ = storedView >= 0 && storedView <= static_cast<int>(SidebarView::reviews)
@@ -99,7 +101,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     statusBar_.onSync = sourceControl_.onSync;
     addAndMakeVisible(sidebarHandle_);
     sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
-    sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(220, 480, dragOrigin_ + delta); resized(); };
+    sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(minimumSidebarWidth, 480, dragOrigin_ + delta); resized(); };
     sidebarHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
     addChildComponent(detailHandle_);
     detailHandle_.onDragStart = [this] { dragOrigin_ = detailHeight_; };
@@ -184,9 +186,11 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
             showDetail(clipTab_);
         else if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
     };
+    for (auto* button : { &save_, &undo_, &redo_ })
+        addAndMakeVisible(button);
     addAndMakeVisible(projectTitle_);
     projectTitle_.setFont(strongFont(labelSize));
-    projectTitle_.setJustificationType(juce::Justification::centredRight);
+    projectTitle_.setJustificationType(juce::Justification::centredLeft);
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
@@ -414,8 +418,14 @@ void Workspace::refresh()
     controller_.refreshWorkingChanges();
     if (const auto& repository = controller_.versionRepository(); repository && repository->initialised && !controller_.versionAuthorLoaded())
         controller_.loadVersionAuthor();
-    projectTitle_.setText(juce::String::fromUTF8(source.project->name.c_str())
-        + (controller_.dirty() && !empty ? tr("  •") : ""), juce::dontSendNotification);
+    const auto projectName = juce::String::fromUTF8(source.project->name.c_str());
+    juce::String state;
+    if (controller_.renderListening()) state = tr("읽기 전용 청취");
+    else if (controller_.recording()) state = tr("녹음 중");
+    else if (!controller_.storedDocumentHash()) state = tr("첫 저장 전");
+    else if (controller_.dirty()) state = tr("저장 전");
+    else state = tr("저장됨");
+    projectTitle_.setText(projectName + tr(" · ") + state, juce::dontSendNotification);
     projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다.") : controller_.folder().getFullPathName());
     refreshSourceControlStatus();
     timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
@@ -739,7 +749,7 @@ void Workspace::resized()
     activity_.setBounds(bounds.removeFromLeft(ActivityBar::width));
 
     const bool sidebarOpen = sidebarView_ != SidebarView::none;
-    const auto maximumSidebar = juce::jmax(220, bounds.getWidth() - 480);
+    const auto maximumSidebar = juce::jmax(minimumSidebarWidth, bounds.getWidth() - 480);
     const auto sidebarArea = bounds.removeFromLeft(sidebarOpen ? juce::jmin(sidebarWidth_, maximumSidebar) : 0);
     for (auto* view : std::initializer_list<juce::Component*> { browser_.get(), &sourceControl_, &reviews_ })
         if (view->isVisible()) view->setBounds(sidebarArea.withTrimmedRight(1));
@@ -765,13 +775,29 @@ void Workspace::resized()
 
 void Workspace::layoutMenuBar(juce::Rectangle<int> area)
 {
-    projectTitle_.setBounds(area.removeFromRight(area.getWidth() / 3).reduced(12, 0));
+    area = area.reduced(8, 2);
+    projectTitle_.setBounds(area.removeFromLeft(juce::jmin(260, area.getWidth() / 4)));
+    if (getWidth() < fullTransportWidth)
+        layoutEditActions(area.removeFromRight(transportActionsWidth));
     menuBar_.setBounds(area);
 }
 
 void Workspace::layoutTransport(juce::Rectangle<int> area)
 {
+    if (getWidth() >= fullTransportWidth)
+        layoutEditActions(area.removeFromRight(transportActionsWidth));
+
     controlBar_.setBounds(area.withTrimmedBottom(1));
+}
+
+void Workspace::layoutEditActions(juce::Rectangle<int> area)
+{
+    auto row = area.withSizeKeepingCentre(area.getWidth() - 12, 28);
+    save_.setBounds(row.removeFromRight(56));
+    row.removeFromRight(4);
+    redo_.setBounds(row.removeFromRight(72));
+    row.removeFromRight(4);
+    undo_.setBounds(row);
 }
 
 void Workspace::layoutDock(juce::Rectangle<int>& area)
@@ -781,7 +807,7 @@ void Workspace::layoutDock(juce::Rectangle<int>& area)
     const auto height = juce::jlimit(140, juce::jmax(140, area.getHeight() - 200), detailHeight_);
     auto detail = area.removeFromBottom(height);
     detailHandle_.setBounds(detail.getX(), detail.getY() - 3, detail.getWidth(), 6);
-    auto header = detail.removeFromTop(30).reduced(8, 3);
+    auto header = detail.removeFromTop(38).reduced(8, 3);
     closeTool_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
     for (auto* tab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
         tab->setBounds(header.removeFromLeft(64));

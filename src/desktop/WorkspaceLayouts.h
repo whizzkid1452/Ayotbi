@@ -15,7 +15,7 @@ struct SavedWindowPlacement {
 
 struct WorkspaceLayout {
     SidebarView sidebar = SidebarView::browser, lastSidebar = SidebarView::browser;
-    int sidebarWidth = 280, detailHeight = 260, detailTab = 0;
+    int sidebarWidth = minimumSidebarWidth, detailHeight = 260, detailTab = 0;
     bool detailOpen = false;
     double zoom = 90.0;
     juce::Point<int> timelineScroll;

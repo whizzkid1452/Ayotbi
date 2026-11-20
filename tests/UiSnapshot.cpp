@@ -80,7 +80,7 @@ private:
 
     void timerCallback() override
     {
-        if (juce::Time::getMillisecondCounterHiRes() - start_ > 120000.0) {
+        if (juce::Time::getMillisecondCounterHiRes() - lastCaptureProgressMs_ > 120000.0) {
             finish(false, "UI snapshot timed out in phase " + juce::String(static_cast<int>(phase_)));
             return;
         }
@@ -428,7 +428,10 @@ private:
 
     void capture()
     {
-        static constexpr std::array sizes { std::pair { 1100, 620 }, std::pair { 1460, 760 }, std::pair { 2560, 1440 } };
+        static constexpr std::array sizes {
+            std::pair { 1100, 620 }, std::pair { 1440, 864 }, std::pair { 1460, 760 }, std::pair { 2560, 1440 }
+        };
+
         if (workspace_->controller().busy()) return;
         if (waitTicks_ > 0) { --waitTicks_; return; }
 
@@ -474,6 +477,7 @@ private:
             return;
         }
 
+        lastCaptureProgressMs_ = juce::Time::getMillisecondCounterHiRes();
         if (++size_ == sizes.size()) {
             size_ = 0;
             prepared_ = false;
@@ -499,7 +503,7 @@ private:
     std::size_t shot_ = 0, size_ = 0;
     bool prepared_ = false;
     int waitTicks_ = 0;
-    const double start_ = juce::Time::getMillisecondCounterHiRes();
+    double lastCaptureProgressMs_ = juce::Time::getMillisecondCounterHiRes();
 };
 
 }

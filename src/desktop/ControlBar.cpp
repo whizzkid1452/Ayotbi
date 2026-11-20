@@ -142,7 +142,7 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
         controller_.seek(project::secondsAtTicks(*source.project, { static_cast<std::int64_t>(ticks) }));
     };
 
-    time_.setFont(juce::Font(bodyFont()));
+    time_.setFont(juce::Font(numericFont(bodySize)));
     time_.setColour(juce::Label::textColourId, secondary);
     time_.setJustificationType(juce::Justification::centredLeft);
     time_.setTooltip(tr("재생 위치(분:초)"));
@@ -211,8 +211,11 @@ void ControlBar::tick()
     const bool playing = controller_.playing();
     play_.setToggleState(playing, juce::dontSendNotification);
     play_.setTitle(playing ? tr("일시 정지") : tr("재생"));
-    record_.setToggleState(controller_.recording(), juce::dontSendNotification);
-    record_.setEnabled(controller_.recording() || !controller_.busy());
+
+    const bool recording = controller_.recording();
+    record_.setToggleState(recording, juce::dontSendNotification);
+    record_.setTitle(recording ? tr("녹음 정지") : tr("녹음"));
+    record_.setEnabled(recording || (!controller_.busy() && !controller_.editingLocked()));
 
     const bool canPlayKeys = controller_.performanceKeyboardAvailable();
     computerKeys_.setEnabled(canPlayKeys);

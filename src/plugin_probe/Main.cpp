@@ -1,4 +1,5 @@
 #include "ChildRunner.h"
+#include "ProbeParameter.h"
 #include <ayotbi/BuildInfo.h>
 #if !JUCE_WINDOWS
 #include <csignal>
@@ -60,7 +61,8 @@ Object probeInstance(juce::AudioPluginFormatManager& manager, const juce::Plugin
     first->setNonRealtime(true);
     first->prepareToPlay(48000, 128);
     const auto& parameters = first->getParameters();
-    if (!parameters.isEmpty()) parameters[0]->setValueNotifyingHost(0.25f);
+    if (const auto change = ayotbi::probe::selectProbeParameter(*first))
+        change->parameter->setValueNotifyingHost(change->value);
     double beforePeak = 0;
     const auto processed = process(*first, beforePeak);
     if (processed.failed()) { first->releaseResources(); return error(processed.getErrorMessage()); }
@@ -87,15 +89,31 @@ Object probeInstance(juce::AudioPluginFormatManager& manager, const juce::Plugin
     if (restored.failed()) { second->releaseResources(); return error(restored.getErrorMessage()); }
     const auto& afterParameters = second->getParameters();
     double parameterDifference = 0;
+    int differentParameter = -1;
     if (afterParameters.size() != values.size()) parameterDifference = 1;
     else for (int i = 0; i < values.size(); ++i) {
         const auto restoredValue = afterParameters[i]->getValue();
         if (!std::isfinite(restoredValue)) { second->releaseResources(); return error("Non-finite restored parameter value"); }
-        parameterDifference = juce::jmax(parameterDifference, std::abs(static_cast<double>(values[i] - restoredValue)));
+        const auto difference = std::abs(static_cast<double>(values[i] - restoredValue));
+        if (difference > parameterDifference) {
+            parameterDifference = difference;
+            differentParameter = i;
+        }
     }
     auto result = object();
     result->setProperty("status", parameterDifference <= 0.00001 ? "passed" : "failed");
-    if (parameterDifference > 0.00001) result->setProperty("error", "Parameters differ after full state restoration");
+    if (afterParameters.size() != values.size()) {
+        result->setProperty("error", "Parameter count changed after full state restoration");
+    } else if (parameterDifference > 0.00001) {
+        auto* parameter = afterParameters[differentParameter];
+        result->setProperty("error", "Parameters differ after full state restoration");
+        auto mismatch = object();
+        mismatch->setProperty("name", parameter->getName(128));
+        if (auto* hosted = second->getHostedParameter(differentParameter)) mismatch->setProperty("id", hosted->getParameterID());
+        mismatch->setProperty("captured", values[differentParameter]);
+        mismatch->setProperty("restored", parameter->getValue());
+        result->setProperty("largestParameterMismatch", value(mismatch));
+    }
     result->setProperty("name", description.name);
     result->setProperty("format", description.pluginFormatName);
     auto observedDescription = description;

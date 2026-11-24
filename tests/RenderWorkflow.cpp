@@ -8,6 +8,7 @@
 #include "project/SongForm.h"
 #include "render/RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
+#include "plugin_probe/ProbeParameter.h"
 #include "storage/FileIO.h"
 #include "storage/JuceFilePath.h"
 
@@ -84,6 +85,16 @@ private:
         auto& runtime = dynamic_cast<engine::TracktionProjectRuntime&>(session_->runtime());
         for (auto* track : te::getAudioTracks(runtime.edit())) for (auto* candidate : track->pluginList) if (auto* external = dynamic_cast<te::ExternalPlugin*>(candidate)) {
             auto* processor = external->getAudioPluginInstance();
+            if (handoffOnly_) {
+                const auto change = probe::selectProbeParameter(*processor);
+                require(change.has_value(), "The effect has no editable parameter for the handoff test");
+                restoredParameter_ = change->parameter->getParameterID().toStdString();
+                restoredParameterValue_ = change->value;
+                nativeEditor_ = processor->hasEditor();
+                initialLatency_ = processor->getLatencySamples();
+                continue;
+            }
+
             for (auto* parameter : processor->getParameters()) {
                 if (parameter->getName(100) == "Gain") parameter->setValueNotifyingHost(0.8f);
                 if (parameter->getName(100) == "Automation trim") parameter->setValueNotifyingHost(0.5f);
@@ -902,13 +913,12 @@ private:
         project.tracks.at("b").solo = false;
         auto& plugin = project.plugins.at("gain-plugin");
         require(plugin.stateHash.has_value() && !plugin.parameters.empty(), "Saved fixture lacks a portable VST3 state");
-        restoredParameter_ = plugin.parameters.begin()->first;
-        plugin.parameterOverrides[restoredParameter_] = 0.35;
+        plugin.parameterOverrides[restoredParameter_] = restoredParameterValue_;
         auto& lane = project.automation["shared-parameter"];
         lane.target = project::AutomationTarget::pluginParameter;
         lane.targetId = "gain-plugin";
         lane.parameterId = restoredParameter_;
-        lane.points.emplace("shared-point", project::AutomationPoint { {}, 0.35 });
+        lane.points.emplace("shared-point", project::AutomationPoint { {}, restoredParameterValue_ });
         expectedHandoff_ = project;
         const auto handoffSave = stored(shared.save({ std::make_shared<const project::Project>(project), "collaborator", 0 }, saved.documentHash));
         project::RenderSettings reference;
@@ -917,6 +927,8 @@ private:
         reference.stems = { "a" };
         const auto originalStem = stored(render::exportProject(sharedSong_, handoffSave.documentHash, registry_, reference, root_, {}, progress_));
         restoredStemHash_ = handoffPcmHash(originalStem);
+        const auto repeat = stored(render::exportProject(sharedSong_, handoffSave.documentHash, registry_, reference, root_, {}, progress_));
+        baselineRepeatable_ = handoffPcmHash(repeat) == restoredStemHash_;
 
         session_.reset();
         engine_.reset();
@@ -996,7 +1008,7 @@ private:
         }
         case Handoff::restored: {
             const auto value = controller.pluginParameterValue("gain-plugin", restoredParameter_);
-            require(controller.missingPluginInstances().empty() && *source.project == expectedHandoff_ && value && std::abs(*value - 0.35) < 0.001,
+            require(controller.missingPluginInstances().empty() && *source.project == expectedHandoff_ && value && std::abs(*value - restoredParameterValue_) < 0.001,
                 "Reinstalled VST3 did not restore original parameter override, automation and routing");
             const auto& plugin = expectedHandoff_.plugins.at("gain-plugin");
             for (const auto& [id, captured] : plugin.parameters) {
@@ -1004,6 +1016,11 @@ private:
                 const auto restored = controller.pluginParameterValue("gain-plugin", id);
                 require(restored && std::abs(*restored - expected) < 0.001, "Opaque VST3 capture or saved override was not restored");
             }
+            const auto latency = stored(controller.pluginLatencyStatus());
+            require(latency.plugins.size() == 1 && latency.plugins.front().id == "gain-plugin"
+                && latency.plugins.front().samples == initialLatency_, "Reported VST3 latency changed after reopening");
+            if (nativeEditor_) require(controller.openPluginEditor("gain-plugin", source), "Restored VST3 native editor did not open");
+
             settings.includeMix = false;
             settings.stems = { "a" };
             controller.exportAudio(settings, root_);
@@ -1013,9 +1030,13 @@ private:
         case Handoff::restoredStem: {
             const auto restored = render::verifyPackage(controller.lastRenderFolder());
             require(restored.source == expectedHandoff_, "Reinstalled plugin changed the shared source document");
-            require(handoffPcmHash(restored) == restoredStemHash_, "Reinstalled plugin changed the samples of the affected stem");
+            const auto hostReport = juce::String("; editor ") + (nativeEditor_ ? "opened" : "unavailable")
+                + "; latency samples " + juce::String(initialLatency_);
+            require(baselineRepeatable_, "Two exports of the unchanged installed project produced different PCM" + hostReport.toStdString());
+            require(handoffPcmHash(restored) == restoredStemHash_, "Reinstalled plugin changed the samples of the affected stem" + hostReport.toStdString());
             stopTimer();
-            completion_(true, juce::String(checks) + " missing-plugin handoff checks passed; restored stem PCM SHA-256 " + juce::String(restoredStemHash_));
+            completion_(true, juce::String(checks) + " missing-plugin handoff checks passed; restored stem PCM SHA-256 " + juce::String(restoredStemHash_)
+                + hostReport);
             break;
         }
         }
@@ -1333,6 +1354,10 @@ private:
     std::unique_ptr<DesktopController> handoffController_;
     project::Project expectedHandoff_;
     project::Id restoredParameter_;
+    double restoredParameterValue_ = 0;
+    bool nativeEditor_ = false;
+    bool baselineRepeatable_ = false;
+    int initialLatency_ = 0;
     std::string restoredStemHash_;
     int stage_ = 0; double deadline_ = 0;
 };

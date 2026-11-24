@@ -316,8 +316,50 @@ void DesktopController::recoverMidiPerformance()
     changed(juce::String::fromUTF8("직전 MIDI 연주를 새 클립에 등록하는 중…"));
 }
 
+storage::StoreResult<ImportedRecording> DesktopController::planRecordedMidi(const project::ProjectSnapshot& source,
+    project::Apply commands, const project::MidiCaptureOptions& capture, std::optional<project::PunchRange> punch,
+    std::optional<project::TakeRange> cycle)
+{
+    if (commands.commands.empty()) return ImportedRecording {};
+
+    auto planned = project::planMidiCapture(*source.project, std::move(commands), capture);
+    if (const auto* issues = std::get_if<project::ValidationIssues>(&planned))
+        return storage::StoreError { issues->front().code, issues->front().message, {} };
+
+    auto edit = std::get<project::Apply>(std::move(planned));
+    if (punch && !edit.commands.empty()) {
+        project::Id target;
+        for (const auto& command : edit.commands)
+            if (const auto* clip = std::get_if<project::Put<project::MidiClip>>(&command)) target = clip->value.trackId;
+
+        auto punched = project::planPunchRecording(*source.project, target, *punch, std::move(edit), newId);
+        if (const auto* issues = std::get_if<project::ValidationIssues>(&punched))
+            return storage::StoreError { issues->front().code, issues->front().message, {} };
+
+        edit = std::get<project::Apply>(std::move(punched));
+    }
+    std::vector<RecordedTakeSelection> selections;
+    if (cycle)
+        if (auto take = project::groupMidiCycle(edit, *cycle, newId()); take && take->group)
+            selections.push_back(std::move(*take));
+
+    return ImportedRecording { std::move(edit), std::move(selections) };
+}
+
 void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
 {
+    if (mixedInput_) {
+        if (result.backups.empty()) {
+            auto raw = midiRecorder_->recoveryBackup();
+            if (const auto* error = std::get_if<storage::StoreError>(&raw); error && !result.error) result.error = *error;
+            if (auto* backup = std::get_if<std::optional<engine::MidiBackup>>(&raw); backup && *backup)
+                result.backups.push_back(std::move(**backup));
+        }
+        mixedInput_->midi = std::move(result);
+        finishMixedInput();
+        return;
+    }
+
     monitoringTracks_.clear();
     midiRecorder_->detach();
     keyboardNotes_.fill(0);
@@ -331,36 +373,22 @@ void DesktopController::finishMidiInput(engine::MidiRecordingResult result)
     const bool inPlace = punch || capture.overdubClip;
     if ((!inPlace || (!result.interrupted && !result.error)) && source
         && source->generation == current.generation && source->revision == current.revision && !result.commands.commands.empty()) {
-        auto plan = project::planMidiCapture(*source->project, std::move(result.commands), capture);
-        project::Apply commands;
-        if (const auto* issues = std::get_if<project::ValidationIssues>(&plan))
-            result.error = storage::StoreError { issues->front().code, issues->front().message, {} };
-        else
-            commands = std::get<project::Apply>(std::move(plan));
-
-        if (punch && !commands.commands.empty()) {
-            project::Id target;
-            for (const auto& command : commands.commands)
-                if (const auto* clip = std::get_if<project::Put<project::MidiClip>>(&command)) target = clip->value.trackId;
-            auto punched = project::planPunchRecording(*source->project, target, *punch, std::move(commands), newId);
-            if (const auto* issues = std::get_if<project::ValidationIssues>(&punched)) {
-                result.error = storage::StoreError { issues->front().code, issues->front().message, {} };
-                commands = {};
-            } else {
-                commands = std::get<project::Apply>(std::move(punched));
-            }
-        }
-        if (!commands.commands.empty()) {
-            const auto take = cycle ? project::groupMidiCycle(commands, *cycle, newId()) : std::nullopt;
-            if (execute(std::move(commands))) {
-                if (take && take->group && onTakesCommitted) onTakesCommitted({ *take });
+        auto planned = planRecordedMidi(*source, std::move(result.commands), capture, punch, cycle);
+        if (const auto* error = std::get_if<storage::StoreError>(&planned)) {
+            result.error = *error;
+        } else {
+            auto& recorded = std::get<ImportedRecording>(planned);
+            const auto hasEdit = !recorded.edit.commands.empty();
+            if (hasEdit && execute(std::move(recorded.edit))) {
+                if (onTakesCommitted && !recorded.selections.empty()) onTakesCommitted(recorded.selections);
 
                 message = juce::String::fromUTF8(capture.overdubClip ? "MIDI 덧녹음 등록 완료 · Undo 한 번으로 복원"
                     : punch ? "MIDI 펀치 녹음 등록 완료 · Undo 한 번으로 복원"
                     : cycle ? "MIDI 루프 테이크 등록 완료 · Undo 한 번으로 복원"
                     : "MIDI 노트 등록 완료 · Undo 한 번으로 복원");
-            } else
+            } else if (hasEdit) {
                 message = status_;
+            }
         }
     }
     if (result.interrupted) message += juce::String::fromUTF8(" · 입력 중단 감지");

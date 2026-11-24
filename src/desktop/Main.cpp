@@ -6,6 +6,7 @@
 #if AYOTBI_DESKTOP_TESTING
 #include "DesktopWorkflow.h"
 #include "RecordingWorkflow.h"
+#include "MixedRecordingWorkflow.h"
 #include "MidiWorkflow.h"
 #include "MixerWorkflow.h"
 #include "RoutingWorkflow.h"
@@ -165,6 +166,14 @@ public:
         if (commandLine.trim() == "--midi-workflow-test") {
             workflow_ = desktop::testing::startMidiWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            });
+            return;
+        }
+        if (commandLine.trim() == "--mixed-recording-workflow-test") {
+            workflow_ = desktop::testing::startMixedRecordingWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n';
+                setApplicationReturnValue(passed ? 0 : 1);
+                quit();
             });
             return;
         }

@@ -69,7 +69,7 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
 
 juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id>& targets, const juce::File& destination,
     const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds,
-    std::optional<tracktion::TimeRange> cycle)
+    std::optional<tracktion::TimeRange> cycle, std::function<juce::Result()> attachCompanion)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
     if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
@@ -147,6 +147,11 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
         transport.setLoopRange(*cycle);
         transport.setPosition(cycle->getStart());
     }
+    if (attachCompanion) {
+        const auto attached = attachCompanion();
+        if (attached.failed()) return attached;
+    }
+
     transport.ensureContextAllocated();
     std::size_t assigned = 0;
     for (auto* instance : edit.getAllInputDevices()) {
@@ -200,8 +205,10 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
 
 void AudioRecording::stop()
 {
-    if (!edit_) return;
+    if (!edit_ || stopRequested_) return;
     stopRequested_ = true;
+    if (onStopping) onStopping();
+
     if (pendingStart_) { pendingStart_.reset(); pending_ = AudioRecordingResult {}; startTimerHz(10); }
     edit_->getTransport().stop(false, false);
     if (!recording_) pending_ = AudioRecordingResult {};

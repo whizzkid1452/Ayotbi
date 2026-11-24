@@ -349,9 +349,10 @@ void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int hor
         g.drawText(juce::String(label * labelStep + 1, 0), x + 4, area.getY(), 60, area.getHeight(), juce::Justification::centredLeft);
     }
 }
-void PianoRoll::insertStepNote(int pitch)
+void PianoRoll::insertStepChord(std::span<const MidiStepNote> chord)
 {
-    if (controller_.playing() || controller_.busy() || controller_.automationRecording() || controller_.editingLocked())
+    if (chord.empty() || !stepInput_ || controller_.playing() || controller_.busy()
+        || controller_.inputActive() || controller_.automationRecording() || controller_.editingLocked())
         return;
 
     const auto source = controller_.snapshot();
@@ -370,13 +371,18 @@ void PianoRoll::insertStepNote(int pitch)
     const auto available = std::min(clip.length.value - phase, clip.playbackLength().value - offset);
     const auto step = snapStep(project).value;
     const auto length = std::min(available, step > 0 ? step : std::max(1, project.ticksPerQuarter / 4));
-    const auto id = juce::Uuid().toString().toStdString();
-    const project::Note note { { clip.sourceOffset.value + phase }, { length }, pitch, 100 };
-    if (!controller_.editMidi(project::AddMidiNote { clipId_, id, note }, source)) return;
+    project::AddMidiNotes edit { clipId_, {} };
+    std::set<project::Id> selected;
+    for (const auto& played : chord) {
+        const auto id = juce::Uuid().toString().toStdString();
+        edit.notes.emplace(id, project::Note { { clip.sourceOffset.value + phase }, { length }, played.pitch, played.velocity });
+        selected.insert(id);
+    }
+    if (!controller_.editMidi(std::move(edit), source)) return;
 
     const auto advance = std::min(length, std::numeric_limits<std::int64_t>::max() - at->value);
     controller_.seek(project::secondsAtTicks(project, { at->value + advance }));
-    selectNotes({ id });
+    selectNotes(std::move(selected));
     refresh();
 }
 
@@ -384,8 +390,10 @@ void PianoRoll::mouseDown(const juce::MouseEvent& event)
 {
     if (controller_.inputActive() || event.y < rulerHeight) return;
     if (event.x < keyWidth) {
-        if (stepInput_ && event.mods.isLeftButtonDown())
-            insertStepNote(pitchAtY(event.y));
+        if (stepInput_ && event.mods.isLeftButtonDown()) {
+            const std::array chord { MidiStepNote { pitchAtY(event.y), 100 } };
+            insertStepChord(chord);
+        }
         return;
     }
 

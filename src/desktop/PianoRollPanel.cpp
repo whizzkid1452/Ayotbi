@@ -2,6 +2,8 @@
 #include "GridSelector.h"
 #include "project/TakeEdit.h"
 
+#include <juce_audio_devices/juce_audio_devices.h>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -162,7 +164,7 @@ private:
         apply_ { juce::String::fromUTF8("선택 이벤트 적용") }, erase_ { juce::String::fromUTF8("이벤트 삭제") };
 };
 
-class PianoRollPanel final : public juce::Component, private juce::Timer {
+class PianoRollPanel final : public juce::Component, private juce::Timer, private juce::MidiInputCallback {
 public:
     PianoRollPanel(DesktopController& controller, project::Id clip, std::set<project::Id> comparison = {})
         : controller_(controller), roll_(controller), comparison_(std::move(comparison))
@@ -182,8 +184,22 @@ public:
         addAndMakeVisible(musicalKey_);
         addAndMakeVisible(fold_);
         addAndMakeVisible(stepInput_);
-        stepInput_.setTooltip(juce::String::fromUTF8("정지 상태에서 왼쪽 음이름을 클릭해 현재 위치에 노트를 넣고 다음 격자로 이동합니다."));
-        stepInput_.onClick = [this] { roll_.setStepInput(stepInput_.getToggleState()); };
+        stepInput_.setTooltip(juce::String::fromUTF8("정지 상태에서 음이름을 클릭하거나 MIDI 건반을 눌렀다 놓으면 다음 격자로 이동합니다."));
+        stepInput_.onClick = [this] {
+            roll_.setStepInput(stepInput_.getToggleState());
+            stepStatus_.clear();
+            timerCallback();
+        };
+        addAndMakeVisible(stepDevice_);
+        stepDevice_.setTitle(juce::String::fromUTF8("스텝 입력 MIDI 건반"));
+        stepDevice_.setTextWhenNothingSelected(juce::String::fromUTF8("MIDI 건반 선택"));
+        stepDevice_.setTextWhenNoChoicesAvailable(juce::String::fromUTF8("연결된 MIDI 건반 없음"));
+        stepDevice_.onChange = [this] {
+            stepStatus_.clear();
+            timerCallback();
+        };
+        refreshStepDevices();
+        stepDeviceChanges_ = juce::MidiDeviceListConnection::make([this] { refreshStepDevices(); });
         musicalKey_.setTooltip(juce::String::fromUTF8("프로젝트에 저장할 기준음과 음계를 고릅니다."));
         fold_.setTooltip(juce::String::fromUTF8("음계와 클립에서 사용 중인 음높이만 표시합니다."));
         musicalKey_.onClick = [this] { showMusicalKey(); };
@@ -234,7 +250,14 @@ public:
     }
     void focusGained(FocusChangeType) override { roll_.grabKeyboardFocus(); }
 
-    ~PianoRollPanel() override { stopTimer(); roll_.onSelection = {}; viewport_.setViewedComponent(nullptr, false); }
+    ~PianoRollPanel() override
+    {
+        stopTimer();
+        stepDeviceChanges_.reset();
+        closeStepInput();
+        roll_.onSelection = {};
+        viewport_.setViewedComponent(nullptr, false);
+    }
     void paint(juce::Graphics& g) override
     {
         g.fillAll(workspaceColours::surface);
@@ -254,7 +277,7 @@ public:
             { &exportMidi0_, 90 }, { &exportMidi1_, 90 } });
         area.removeFromTop(6);
         auto scale = area.removeFromTop(workspaceColours::controlHeight);
-        row(scale, { { &musicalKey_, 185 }, { &fold_, 75 }, { &stepInput_, 114 } });
+        row(scale, { { &musicalKey_, 185 }, { &fold_, 75 }, { &stepInput_, 114 }, { &stepDevice_, 184 } });
         shared_.setBounds(scale);
         area.removeFromTop(6);
 
@@ -432,6 +455,84 @@ private:
             : controller_.editMidi(project::ReplaceMidiNotes { roll_.clipId(), { { id, note } } }, source);
         if (accepted) { roll_.selectNotes({ id }); roll_.refresh(); refreshInspector(); }
     }
+    void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message) override
+    {
+        stepCapture_.push(message);
+    }
+
+    [[nodiscard]] juce::String selectedStepDevice() const
+    {
+        const auto index = stepDevice_.getSelectedItemIndex();
+        return juce::isPositiveAndBelow(index, stepDevices_.size()) ? stepDevices_[index].identifier : juce::String {};
+    }
+
+    void refreshStepDevices()
+    {
+        const auto previous = selectedStepDevice();
+        stepDevices_ = juce::MidiInput::getAvailableDevices();
+        stepDevice_.clear(juce::dontSendNotification);
+        for (int index = 0; index < stepDevices_.size(); ++index) {
+            stepDevice_.addItem(stepDevices_[index].name, index + 1);
+            if (previous == stepDevices_[index].identifier)
+                stepDevice_.setSelectedId(index + 1, juce::dontSendNotification);
+        }
+        if (previous.isNotEmpty() && selectedStepDevice() != previous) {
+            closeStepInput();
+            stepStatus_ = juce::String::fromUTF8("MIDI 건반 연결이 끊겼습니다.");
+        }
+    }
+
+    struct StepContext {
+        project::Id generation, clip;
+        project::Revision revision;
+        std::optional<project::Ticks> cursor;
+        bool operator==(const StepContext&) const = default;
+    };
+
+    StepContext stepContext() const
+    {
+        const auto source = controller_.snapshot();
+        return { source.generation, roll_.clipId(), source.revision,
+            project::ticksAtSeconds(*source.project, controller_.positionSeconds()) };
+    }
+
+    void closeStepInput()
+    {
+        if (stepPort_) stepPort_->stop();
+        stepPort_.reset();
+        stepCapture_.discard();
+        stepContext_.reset();
+    }
+
+    void readStepInput(bool enabled)
+    {
+        const auto selected = enabled ? selectedStepDevice() : juce::String {};
+        const auto connected = stepPort_ ? stepPort_->getIdentifier() : juce::String {};
+        if (selected != connected) {
+            closeStepInput();
+            if (selected.isNotEmpty()) {
+                stepPort_ = juce::MidiInput::openDevice(selected, this);
+                if (stepPort_) {
+                    stepPort_->start();
+                } else {
+                    stepStatus_ = juce::String::fromUTF8("MIDI 건반을 열지 못했습니다. 연결을 확인하고 다시 선택하세요.");
+                    stepDevice_.setSelectedId(0, juce::dontSendNotification);
+                }
+            }
+        }
+        if (!stepPort_) return;
+
+        const auto current = stepContext();
+        if (stepContext_ && *stepContext_ != current) stepCapture_.discard();
+
+        const bool read = stepCapture_.readChords([this](std::span<const MidiStepNote> chord) {
+            stepStatus_.clear();
+            roll_.insertStepChord(chord);
+        });
+        if (!read) stepStatus_ = juce::String::fromUTF8("MIDI 입력이 한꺼번에 들어왔습니다. 건반을 놓고 다시 연주하세요.");
+        stepContext_ = stepContext();
+    }
+
     void timerCallback() override
     {
         refreshLists(false); grid_.refresh(); roll_.refresh(); refreshInspector();
@@ -457,7 +558,10 @@ private:
         exportMidi1_.setEnabled(exportMidi0_.isEnabled());
         controls_.refresh(source, roll_.clipId(), available);
         const bool hasClip = source.project->midiClips.contains(roll_.clipId());
-        stepInput_.setEnabled(available && hasClip && !controller_.playing() && !controller_.automationRecording());
+        const auto stepAvailable = available && hasClip && !controller_.playing() && !controller_.automationRecording();
+        stepInput_.setEnabled(stepAvailable);
+        stepDevice_.setEnabled(stepAvailable && stepInput_.getToggleState() && !stepDevices_.isEmpty());
+        readStepInput(stepAvailable && stepInput_.getToggleState() && isShowing());
         track_.setEnabled(available);
         newClip_.setEnabled(available && !isComparing(*source.project));
         for (auto* button : { &add_, &all_ }) button->setEnabled(available && hasClip);
@@ -468,7 +572,11 @@ private:
         undo_.setEnabled(!controller_.inputActive() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && controller_.canRedo());
         roll_.setEnabled(!controller_.inputActive());
         play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
-        if (observedStatus_ != controller_.status()) { observedStatus_ = controller_.status(); status_.setText(observedStatus_, juce::dontSendNotification); }
+        const auto visibleStatus = stepStatus_.isEmpty() ? controller_.status() : stepStatus_;
+        if (observedStatus_ != visibleStatus) {
+            observedStatus_ = visibleStatus;
+            status_.setText(visibleStatus, juce::dontSendNotification);
+        }
     }
     DesktopController& controller_;
     PianoRoll roll_;
@@ -476,7 +584,13 @@ private:
     juce::Rectangle<int> ruler_;
     MidiControlEditor controls_ { controller_ };
     NoteViewport viewport_;
-    juce::ComboBox target_, clips_;
+    juce::ComboBox target_, clips_, stepDevice_;
+    MidiStepCapture stepCapture_;
+    juce::Array<juce::MidiDeviceInfo> stepDevices_;
+    juce::MidiDeviceListConnection stepDeviceChanges_;
+    std::unique_ptr<juce::MidiInput> stepPort_;
+    std::optional<StepContext> stepContext_;
+    juce::String stepStatus_;
     GridSelector grid_ { controller_ };
     juce::TextButton musicalKey_ { juce::String::fromUTF8("프로젝트 조성…") };
     juce::ToggleButton fold_ { "Fold" }, stepInput_ { juce::String::fromUTF8("스텝 입력") };

@@ -63,7 +63,8 @@ public:
         std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {});
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const std::vector<project::Id>& targets,
         const juce::File& destination, const AudioDeviceConfiguration&, bool record, bool monitor, RecordingCountIn = RecordingCountIn::off,
-        std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {});
+        std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {},
+        std::function<juce::Result()> attachCompanion = {});
     void stop();
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }

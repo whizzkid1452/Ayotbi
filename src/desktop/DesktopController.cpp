@@ -1019,21 +1019,23 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     }
     applyMetronome();
     const auto stopAt = punch && !cycle ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
-    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_, stopAt, cycle);
-    if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
+    std::function<juce::Result()> attachMidi;
     if (midi) {
-        const auto attached = midiRecorder_->attachToRecording(runtime().edit(), source, midi->device, midi->track, cycle,
-            [this] { recorder_->stop(); });
-        if (attached.failed()) {
-            recorder_->detach();
-            const auto closeError = closeInputDevice();
-            applyPlaybackLoop();
-            changed(attached.getErrorMessage() + " " + closeError);
-            return;
-        }
-
-        mixedInput_.emplace();
+        attachMidi = [this, &source, &midi, cycle] {
+            return midiRecorder_->attachToRecording(runtime().edit(), source, midi->device, midi->track, cycle,
+                [this] { recorder_->stop(); });
+        };
     }
+    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_,
+        stopAt, cycle, std::move(attachMidi));
+    if (started.failed()) {
+        recorder_->detach();
+        const auto closeError = closeInputDevice();
+        applyPlaybackLoop();
+        changed(started.getErrorMessage() + " " + closeError);
+        return;
+    }
+    if (midi) mixedInput_.emplace();
 
     monitoringTracks_.clear();
     if (monitor) monitoringTracks_.insert(targets.begin(), targets.end());

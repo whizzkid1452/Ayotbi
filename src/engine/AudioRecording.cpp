@@ -69,7 +69,7 @@ juce::Result AudioRecording::start(te::Edit& edit, const project::Id& target, co
 
 juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id>& targets, const juce::File& destination,
     const AudioDeviceConfiguration& configuration, bool record, bool monitor, RecordingCountIn countIn, std::optional<double> stopAtSeconds,
-    std::optional<tracktion::TimeRange> cycle)
+    std::optional<tracktion::TimeRange> cycle, std::function<juce::Result()> attachCompanion)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 입력 모니터링 또는 녹음 중입니다."));
     if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
@@ -180,6 +180,14 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
     initialXruns_ = device->getXRunCount(); audioDeviceName_ = device->getName(); sampleRate_ = device->getCurrentSampleRate();
     stopAtSeconds_ = stopAtSeconds;
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
+    if (attachCompanion) {
+        const auto attached = attachCompanion();
+        if (attached.failed()) {
+            detach();
+            return attached;
+        }
+    }
+
     pendingStart_ = std::make_shared<PendingStart>(PendingStart { record });
     // InputDeviceInstance posts its routing/arming update before this message.
     // Start after that update, then synchronously consume its graph restart.

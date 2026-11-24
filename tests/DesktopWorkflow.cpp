@@ -149,6 +149,12 @@ private:
                         "Dropped sample, destination track or snapped beat differs from the preview");
                     require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeDrop_.project,
                         "Undo did not restore the project before sample placement");
+                    controller_.save();
+                    ++phase_;
+                    break;
+                }
+                case 9: {
+                    require(!controller_.dirty(), "Cannot save after the sample drop test");
 
                     foreignSong_ = saveMissingPluginSong(folder_.getChildFile("shared-song"));
                     generation_ = current.generation;
@@ -161,7 +167,7 @@ private:
                     ++phase_;
                     break;
                 }
-                case 9: {
+                case 10: {
                     const auto read = storage::ProjectStore(storage::filePath(folder_.getChildFile("shared-song"))).load();
                     const auto* stored = std::get_if<storage::StoredProject>(&read);
                     require(missingReported_ && current.generation == generation_ && stored && stored->project == foreignSong_.project

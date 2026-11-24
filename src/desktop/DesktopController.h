@@ -25,7 +25,7 @@
 
 namespace ayotbi::desktop {
 
-namespace testing { struct AutomationWorkflowAccess; }
+namespace testing { struct AutomationWorkflowAccess; struct MixedRecordingWorkflowAccess; }
 
 enum class KeyboardSource : unsigned { screen = 1, pad = 2, computer = 4 };
 struct SampleMetadata;
@@ -354,6 +354,7 @@ private:
     std::optional<CycleCapture> recordingCycle_;
 
     friend struct testing::AutomationWorkflowAccess;
+    friend struct testing::MixedRecordingWorkflowAccess;
 
     struct AutomationArm {
         project::Id generation;

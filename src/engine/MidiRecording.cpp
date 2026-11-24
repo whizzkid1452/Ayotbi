@@ -156,7 +156,8 @@ juce::Result MidiRecording::attachToRecording(te::Edit& edit, const project::Pro
     const juce::String& inputId, const project::Id& trackId, std::optional<tracktion::TimeRange> cycle,
     std::function<void()> stopTransport)
 {
-    jassert(stopTransport);
+    if (!stopTransport) return juce::Result::fail(juce::String::fromUTF8("공유 녹음의 정지 경로가 연결되지 않았습니다."));
+
     return begin(edit, source, inputId, trackId, true, RecordingCountIn::off, {}, cycle, std::move(stopTransport));
 }
 

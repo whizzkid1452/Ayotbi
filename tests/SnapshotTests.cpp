@@ -69,7 +69,10 @@ public:
     }
 
     SnapshotRuntime runtime() const override { return current; }
-    PluginSavePolicy savePolicy(const Id&) const override { return policy; }
+    PluginSavePolicy savePolicy(const Id& id) const override
+    {
+        return unavailable.contains(id) ? PluginSavePolicy::preserveModelState : policy;
+    }
     StoreResult<CapturedPluginState> capture(const Id& id) override
     {
         ++calls;
@@ -79,6 +82,7 @@ public:
         return states.at(id);
     }
 
+    std::set<Id> unavailable;
     SnapshotRuntime current;
     PluginSavePolicy policy = PluginSavePolicy::stoppedOnly;
     std::map<Id, CapturedPluginState> states;
@@ -128,6 +132,33 @@ void testCompleteSnapshotAndHistory()
     Editor reopened(loaded.project, "activation-b");
     expectError(saveProjectSnapshot(captured, reopened.snapshot(), store, saved.documentHash), "stale_snapshot");
     require(!saved.matches(reopened.snapshot()), "Save completion cannot target another activation");
+}
+
+void testInstalledAndMissingPlugins()
+{
+    TempDirectory directory;
+    ProjectStore store(directory.path);
+    auto project = fixture();
+    auto missing = project.plugins.at("fx");
+    missing.identifier = "collaborator.delay";
+    missing.stateHash = success(store.importPluginState(std::string_view("x\0y", 3)));
+    missing.parameterOverrides["gain"] = 0.5;
+    project.plugins.emplace("delay", missing);
+    project.tracks.at("audio").pluginChain.push_back("delay");
+    Editor editor(project, "away");
+    Source source(editor);
+    source.unavailable.insert("delay");
+    auto captured = success(captureProjectSnapshot(editor, source));
+    require(source.calls == 1 && captured.plugins.contains("fx") && captured.preservedPlugins == source.unavailable,
+        "Only installed plugins must be queried at save");
+    success(saveProjectSnapshot(captured, editor.snapshot(), store, std::nullopt));
+    const auto loaded = success(store.load());
+    require(loaded.project.plugins.at("delay") == missing && loaded.project.plugins.at("fx").parameters.at("gain") == 0.25,
+        "Saving installed plugin changes must preserve the absent device exactly");
+    require(read(store.contentPath(ContentKind::pluginState, *missing.stateHash)) == std::string("x\0y", 3),
+        "Missing plugin's binary snapshot changed");
+    captured.preservedPlugins = { "fx" };
+    expectError(saveProjectSnapshot(captured, editor.snapshot(), store, loaded.documentHash), "incomplete_plugin_snapshot");
 }
 
 void testCaptureBoundaries()
@@ -236,6 +267,7 @@ int main()
 {
     try {
         testCompleteSnapshotAndHistory();
+        testInstalledAndMissingPlugins();
         testCaptureBoundaries();
         testInvalidOrFailedCaptures();
         testIncompleteAndConcurrentSave();

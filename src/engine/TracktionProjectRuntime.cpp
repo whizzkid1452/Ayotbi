@@ -1,4 +1,5 @@
 #include "TracktionProjectRuntime.h"
+#include "project/MissingPlugins.h"
 #include "PluginParameter.h"
 #include "WarpAudio.h"
 #include "project/TimeGrid.h"
@@ -306,15 +307,24 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
     return edit;
 }
 
+model::ProjectSnapshot playbackSnapshot(const model::ProjectSnapshot& source, const std::optional<model::Project>& rendered,
+    const std::set<model::Id>& missing)
+{
+    if (rendered) return { std::make_shared<const model::Project>(*rendered), source.generation, source.revision };
+    if (missing.empty()) return source;
+    auto local = model::availablePluginPlayback(*source.project, missing);
+    return { std::make_shared<const model::Project>(std::move(local)), source.generation, source.revision };
+}
+
 }
 
 TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engine,
     const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry,
-    const std::optional<project::Project>& renderedPlayback, std::optional<double> renderSourceEnd)
+    const std::optional<project::Project>& renderedPlayback, std::optional<double> renderSourceEnd, std::set<project::Id> missingInstances)
     : source_(snapshot), audibility_(project::routingAudibility(*snapshot.project)),
-      edit_(prepareEdit(engine, renderedPlayback ? project::ProjectSnapshot {
-          std::make_shared<const project::Project>(*renderedPlayback), snapshot.generation, snapshot.revision } : snapshot,
-          store, registry, renderSourceEnd, warpSources_)), snapshots_(*edit_, !renderedPlayback.has_value()), renderedPlayback_(renderedPlayback.has_value()) {}
+      edit_(prepareEdit(engine, playbackSnapshot(snapshot, renderedPlayback, missingInstances), store, registry, renderSourceEnd, warpSources_)),
+      snapshots_(*edit_, !renderedPlayback.has_value(), missingInstances), renderedPlayback_(renderedPlayback.has_value()),
+      missingInstances_(std::move(missingInstances)) {}
 
 storage::PluginSnapshotSource& TracktionProjectRuntime::pluginSnapshots() { return snapshots_; }
 tracktion::engine::Edit& TracktionProjectRuntime::edit() { return *edit_; }

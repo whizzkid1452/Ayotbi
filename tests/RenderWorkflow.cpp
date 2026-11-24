@@ -44,8 +44,9 @@ private:
 };
 class Workflow final : public juce::Timer {
 public:
-    Workflow(juce::File plugin, std::function<void(bool, juce::String)> completion) : plugin_(plugin), completion_(std::move(completion)) { startTimerHz(50); }
-    ~Workflow() override { stopTimer(); workspace_.reset(); session_.reset(); engine_.reset(); root_.deleteRecursively(); }
+    Workflow(juce::File plugin, std::function<void(bool, juce::String)> completion, bool handoffOnly = false)
+        : plugin_(plugin), completion_(std::move(completion)), handoffOnly_(handoffOnly) { startTimerHz(50); }
+    ~Workflow() override { stopTimer(); handoffController_.reset(); workspace_.reset(); session_.reset(); engine_.reset(); root_.deleteRecursively(); }
 private:
     void prepare()
     {
@@ -598,7 +599,7 @@ private:
             losslessPackages_.push_back(result.folder);
             const auto ext = format == project::RenderFormat::aiff ? "aiff" : "flac";
             const auto manifest = nlohmann::json::parse(result.folder.getChildFile("render.json").loadFileAsString().toStdString());
-            require(manifest.at("version") == render::multiFormatRenderPackageVersion && result.mixFile().hasFileExtension(ext)
+            require(manifest.at("version") == render::multiFormatRenderPackageVersion && result.listeningFile().hasFileExtension(ext)
                 && !result.folder.getChildFile("mix.wav").exists()
                 && render::verifyPackage(result.folder).plan.settings.format == format
                 && result.sourceDocumentHash == documentHash_, "Lossless format version, name, or provenance differs");
@@ -615,10 +616,10 @@ private:
                     require(std::abs(audio.getRMSLevel(channel, 0, audio.getNumSamples()) - level) < 0.001,
                         "Lossless render samples differ");
             };
-            verifySamples(result.mixFile(), 0.25);
+            verifySamples(result.listeningFile(), 0.25);
             verifySamples(result.folder.getChildFile("stem-a." + juce::String(ext)), 0.1);
             const auto hash = stored(render::importForListening(result, cache));
-            require(hash != result.mixHash, "Listening cache was not converted to canonical WAV");
+            require(hash != result.listeningHash, "Listening cache was not converted to canonical WAV");
             sample(juce::File(cache.contentPath(storage::ContentKind::audio, hash).string()), 0.25);
 
             const project::ProjectSnapshot source { std::make_shared<const project::Project>(result.source), "lossless-listening", 0 };
@@ -664,7 +665,7 @@ private:
         const double preFaderReturn = 0.1 * minusSixDb * 0.4 * minusSixDb;
         const auto manifest = nlohmann::json::parse(rendered.folder.getChildFile("render.json").loadFileAsString().toStdString());
         require(rendered.source == model && rendered.plan.firstFrame == 6000 && rendered.plan.frames == 48000
-            && rendered.mixFile().getFileName() == "processed-a.wav"
+            && rendered.listeningFile().getFileName() == "processed-a.wav"
             && manifest.at("version") == render::mixingStemsRenderPackageVersion && manifest.at("outputs").size() == 3,
             "Mixing stem manifest, source or alignment differs");
         sample(rendered.folder.getChildFile("dry-a.wav"), 0.25, 0.5);
@@ -719,7 +720,7 @@ private:
             storage::ProjectStore cache(root_.getChildFile("listening").getFullPathName().toStdString());
             stored(cache.importContent(storage::ContentKind::audio, full_.folder.getChildFile("mix.wav").getFullPathName().toStdString()));
             project::ProjectSnapshot source { std::make_shared<const project::Project>(source_), "render-listening", 0 };
-            engine::TracktionProjectRuntime listening(*engine_, source, cache, {}, render::playbackModel(full_, full_.mixHash));
+            engine::TracktionProjectRuntime listening(*engine_, source, cache, {}, render::playbackModel(full_, full_.listeningHash));
             require(listening.pluginSnapshots().runtime().identity.projectId == source_.id
                 && std::holds_alternative<storage::StoreError>(listening.pluginSnapshots().capture("gain-plugin")), "Listening lost identity or captured absent plugin");
             auto& edit = listening.edit(); te::Renderer::Parameters parameters(edit); const auto output = root_.getChildFile("listening.wav");
@@ -746,7 +747,12 @@ private:
         }
         settings = {}; settings.endSeconds = 2;
         require(std::holds_alternative<storage::StoreError>(render::exportProject(song_, "stale", registry_, settings, root_, {}, progress_)), "Stale document rendered");
-        require(std::holds_alternative<storage::StoreError>(render::exportProject(song_, documentHash_, {}, settings, root_, {}, progress_)), "Missing plugin silently rendered");
+        const auto soloed = stored(render::exportProject(song_, documentHash_, {}, settings, root_, {}, progress_));
+        sample(soloed.listeningFile(), 0.25);
+        settings.stems = { "a" };
+        require(std::holds_alternative<storage::StoreError>(render::exportProject(song_, documentHash_, {}, settings, root_, {}, progress_)),
+            "Stem using a missing plugin silently rendered");
+        settings.stems.clear();
         progress_.store(0); settings.endSeconds = 600;
         const auto cancelled = render::exportProject(song_, documentHash_, registry_, settings, root_, [&] { return progress_.load() > 0; }, progress_);
         require(std::holds_alternative<storage::StoreError>(cancelled), "Cancellation published output");
@@ -870,11 +876,167 @@ private:
         }
     }
 
+    enum class Handoff { openMissing, saveHealthyEdit, rejectMix, rejectAffectedStem, exportHealthyStem, reopenInstalled, restored, restoredStem };
+
+    std::string handoffPcmHash(const render::VerifiedRender& package)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(package.listeningFile().createInputStream().release(), true));
+        require(reader && reader->numChannels == 2 && reader->sampleRate == 48000 && reader->lengthInSamples == 96000,
+            "Handoff stem changed its channels, sample rate or duration");
+
+        const auto frames = static_cast<int>(reader->lengthInSamples);
+        std::vector<int> pcm(2 * frames);
+        int* channels[] = { pcm.data(), pcm.data() + frames };
+        require(reader->read(channels, 2, 0, frames, false), "Cannot decode the complete handoff stem");
+        return juce::SHA256(pcm.data(), pcm.size() * sizeof(int)).toHexString().toStdString();
+    }
+
+    void beginHandoff()
+    {
+        storage::ProjectStore original(storage::filePath(song_));
+        stored(original.pack(storage::filePath(sharedSong_), documentHash_));
+        storage::ProjectStore shared(storage::filePath(sharedSong_));
+        const auto saved = stored(shared.load());
+        auto project = saved.project;
+        project.tracks.at("b").solo = false;
+        auto& plugin = project.plugins.at("gain-plugin");
+        require(plugin.stateHash.has_value() && !plugin.parameters.empty(), "Saved fixture lacks a portable VST3 state");
+        restoredParameter_ = plugin.parameters.begin()->first;
+        plugin.parameterOverrides[restoredParameter_] = 0.35;
+        auto& lane = project.automation["shared-parameter"];
+        lane.target = project::AutomationTarget::pluginParameter;
+        lane.targetId = "gain-plugin";
+        lane.parameterId = restoredParameter_;
+        lane.points.emplace("shared-point", project::AutomationPoint { {}, 0.35 });
+        expectedHandoff_ = project;
+        const auto handoffSave = stored(shared.save({ std::make_shared<const project::Project>(project), "collaborator", 0 }, saved.documentHash));
+        project::RenderSettings reference;
+        reference.endSeconds = 2;
+        reference.includeMix = false;
+        reference.stems = { "a" };
+        const auto originalStem = stored(render::exportProject(sharedSong_, handoffSave.documentHash, registry_, reference, root_, {}, progress_));
+        restoredStemHash_ = handoffPcmHash(originalStem);
+
+        session_.reset();
+        engine_.reset();
+        handoffController_ = std::make_unique<DesktopController>(root_.getChildFile("away"), root_.getChildFile("empty-catalogue.xml"));
+        handoffController_->open(sharedSong_);
+        handoff_ = Handoff::openMissing;
+        deadline_ = juce::Time::getMillisecondCounterHiRes() + 35000;
+    }
+
+    void advanceHandoff()
+    {
+        auto& controller = *handoffController_;
+        if (controller.busy() || controller.recoveryWriting()) return;
+        const auto source = controller.snapshot();
+        project::RenderSettings settings;
+        settings.endSeconds = 2.0;
+        switch (*handoff_) {
+        case Handoff::openMissing:
+            require(controller.folder() == sharedSong_ && *source.project == expectedHandoff_ && !controller.editingLocked()
+                && controller.missingPluginInstances() == std::set<project::Id> { "gain-plugin" }, "Collaborator could not open a partially available song");
+            {
+                auto device = source.project->plugins.at("gain-plugin");
+                device.bypassed = true;
+                require(!controller.execute(project::Apply { { project::Put<project::Plugin> { "gain-plugin", device } } })
+                    && *controller.snapshot().project == expectedHandoff_, "An edit replaced a missing plugin's preserved state");
+            }
+            require(controller.editMixer("b", { -6.0 }, source), "Independent track could not be edited");
+            expectedHandoff_.tracks.at("b").gainDb = -6.0;
+            require(*controller.snapshot().project == expectedHandoff_, "Independent edit changed another track");
+            controller.save();
+            handoff_ = Handoff::saveHealthyEdit;
+            break;
+        case Handoff::saveHealthyEdit: {
+            storage::ProjectStore shared(storage::filePath(sharedSong_));
+            const auto saved = stored(shared.load());
+            require(!controller.dirty() && saved.project == expectedHandoff_
+                && std::holds_alternative<std::monostate>(shared.validateContent(saved.project)), "Saving without a plugin lost its state, overrides, automation or wiring");
+            controller.exportAudio(settings, root_);
+            handoff_ = Handoff::rejectMix;
+            break;
+        }
+        case Handoff::rejectMix:
+            require(!controller.lastRenderFolder().isDirectory() && controller.renderStatus().contains("VST3"), "Incomplete master mix was accepted");
+            settings.includeMix = false;
+            settings.stems = { "bus" };
+            controller.exportAudio(settings, root_);
+            handoff_ = Handoff::rejectAffectedStem;
+            break;
+        case Handoff::rejectAffectedStem:
+            require(!controller.lastRenderFolder().isDirectory() && controller.renderStatus().contains("VST3"), "Affected bus stem was accepted");
+            settings.includeMix = false;
+            settings.stems = { "b" };
+            controller.exportAudio(settings, root_);
+            handoff_ = Handoff::exportHealthyStem;
+            break;
+        case Handoff::exportHealthyStem: {
+            const auto package = controller.lastRenderFolder();
+            require(package.isDirectory(), "Independent stem export failed: " + controller.renderStatus().toStdString());
+            const auto verified = render::verifyPackage(package);
+            require(verified.source == expectedHandoff_ && !verified.plan.settings.includeMix && verified.plan.settings.stems == std::vector<project::Id> { "b" }
+                && !package.getChildFile("mix.wav").exists() && !package.getChildFile("stem-a.wav").exists(), "Independent package included incomplete output");
+            sample(package.getChildFile("stem-b.wav"), 0.25 * std::pow(10.0, -6.0 / 20.0));
+            controller.openRenderedProject(package);
+            handoff_ = Handoff::reopenInstalled;
+            break;
+        }
+        case Handoff::reopenInstalled: {
+            require(controller.renderListening() && controller.listeningMixFile().existsAsFile(), "Healthy stem is not available for listening");
+            sample(controller.listeningMixFile(), 0.25 * std::pow(10.0, -6.0 / 20.0));
+            const auto catalogue = root_.getChildFile("restored-catalogue.xml");
+            stored(plugins::saveCatalogue(catalogue, { registry_.at(source_.plugins.at("gain-plugin").identifier) }));
+            handoffController_.reset();
+            handoffController_ = std::make_unique<DesktopController>(root_.getChildFile("studio"), catalogue);
+            handoffController_->open(sharedSong_);
+            handoff_ = Handoff::restored;
+            break;
+        }
+        case Handoff::restored: {
+            const auto value = controller.pluginParameterValue("gain-plugin", restoredParameter_);
+            require(controller.missingPluginInstances().empty() && *source.project == expectedHandoff_ && value && std::abs(*value - 0.35) < 0.001,
+                "Reinstalled VST3 did not restore original parameter override, automation and routing");
+            const auto& plugin = expectedHandoff_.plugins.at("gain-plugin");
+            for (const auto& [id, captured] : plugin.parameters) {
+                const auto expected = plugin.parameterOverrides.contains(id) ? plugin.parameterOverrides.at(id) : captured;
+                const auto restored = controller.pluginParameterValue("gain-plugin", id);
+                require(restored && std::abs(*restored - expected) < 0.001, "Opaque VST3 capture or saved override was not restored");
+            }
+            settings.includeMix = false;
+            settings.stems = { "a" };
+            controller.exportAudio(settings, root_);
+            handoff_ = Handoff::restoredStem;
+            break;
+        }
+        case Handoff::restoredStem: {
+            const auto restored = render::verifyPackage(controller.lastRenderFolder());
+            require(restored.source == expectedHandoff_, "Reinstalled plugin changed the shared source document");
+            require(handoffPcmHash(restored) == restoredStemHash_, "Reinstalled plugin changed the samples of the affected stem");
+            stopTimer();
+            completion_(true, juce::String(checks) + " missing-plugin handoff checks passed; restored stem PCM SHA-256 " + juce::String(restoredStemHash_));
+            break;
+        }
+        }
+    }
+
     void timerCallback() override
     {
         try {
-            if (stage_ == 0) { ++stage_; exports(); deadline_ = juce::Time::getMillisecondCounterHiRes() + 15000; return; }
+            if (stage_ == 0) {
+                ++stage_;
+                if (handoffOnly_) {
+                    prepare();
+                    beginHandoff();
+                    return;
+                }
+                exports();
+                deadline_ = juce::Time::getMillisecondCounterHiRes() + 15000;
+                return;
+            }
             require(juce::Time::getMillisecondCounterHiRes() < deadline_, "Render controller workflow timed out");
+            if (handoff_) { advanceHandoff(); return; }
             if (controller_->busy()) return;
             if (stage_ == 1) {
                 require(controller_->renderListening() && *controller_->snapshot().project == source_ && !controller_->dirty(), "Render listening changed original model or failed activation: " + controller_->status().toStdString());
@@ -911,6 +1073,8 @@ private:
                     return;
                 }
                 require(returnedLossless_ == 2, "Missing lossless package for return-to-edit checks");
+                require(controller_->renderStatus().isEmpty() && !controller_->lastRenderFolder().isDirectory(),
+                    "Editing a different song retained listening status or the previous output folder");
                 if (!beforeCorrupt_) {
                     beforeCorrupt_ = controller_->snapshot();
                     const auto manifest = losslessPackages_.back().getChildFile("render.json");
@@ -1145,7 +1309,7 @@ private:
                 "Template did not open as an independent saved project");
             require(!templateCopy.getChildFile(".git").exists(), "Template copied Git history");
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, mixing delivery stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, packing, media relink, reusable project templates, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render, mixing delivery, and media recovery checks passed");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;
@@ -1163,9 +1327,21 @@ private:
     std::vector<juce::File> losslessPackages_;
     std::size_t nextLossless_ = 0, returnedLossless_ = 0;
     std::optional<project::ProjectSnapshot> beforeCorrupt_;
+    juce::File sharedSong_ = root_.getChildFile("handoff-song");
+    bool handoffOnly_ = false;
+    std::optional<Handoff> handoff_;
+    std::unique_ptr<DesktopController> handoffController_;
+    project::Project expectedHandoff_;
+    project::Id restoredParameter_;
+    std::string restoredStemHash_;
     int stage_ = 0; double deadline_ = 0;
 };
 }
+std::unique_ptr<juce::Timer> startPluginHandoffWorkflow(juce::File plugin, std::function<void(bool, juce::String)> completion)
+{
+    return std::make_unique<Workflow>(plugin, std::move(completion), true);
+}
+
 std::unique_ptr<juce::Timer> startRenderWorkflow(juce::File plugin, std::function<void(bool, juce::String)> completion)
 {
     return std::make_unique<Workflow>(plugin, std::move(completion));

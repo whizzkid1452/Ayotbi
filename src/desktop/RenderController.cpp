@@ -56,10 +56,10 @@ storage::StoreResult<std::string> renderGeneratedAudio(const project::Project& m
     const auto imported = destination.importContent(storage::ContentKind::audio,
         storage::filePath(verified.folder.getChildFile("mix.wav")), cancelled);
     if (const auto* error = std::get_if<storage::StoreError>(&imported)) return *error;
-    if (std::get<std::string>(imported) != verified.mixHash)
+    if (std::get<std::string>(imported) != verified.listeningHash)
         return storage::StoreError { "generated_audio_result", "생성한 WAV의 해시를 검증할 수 없습니다.", {} };
 
-    return verified.mixHash;
+    return verified.listeningHash;
 }
 
 }
@@ -431,7 +431,7 @@ void DesktopController::previewRender(const juce::File& folder)
             }
 
             const auto& verified = std::get<render::VerifiedRender>(result);
-            self.previewAudio(verified.mixFile(), verified.mixHash);
+            self.previewAudio(verified.listeningFile(), verified.listeningHash);
         });
     });
 }

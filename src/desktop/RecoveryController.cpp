@@ -13,7 +13,17 @@ storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController
 storage::StoreResult<std::unique_ptr<session::ProjectRuntime>> DesktopController::prepareRuntime(const project::ProjectSnapshot& source,
     const storage::ProjectStore& store, const std::optional<project::Project>& playback)
 {
-    try { return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(*engine_, source, store, plugins_, playback)); }
+    try {
+        if (session_) {
+            const auto active = snapshot();
+            if (active.generation == source.generation
+                && !project::preservesMissingPlugins(*active.project, *source.project, runtime().missingInstances()))
+                return storage::StoreError { "missing_plugin_edit", "누락 VST3의 장치·자동화·배선을 수정하려면 먼저 장치를 복원해주세요.", {} };
+        }
+        const auto missing = playback ? std::set<project::Id> {} : plugins::missingVst3Instances(*source.project, plugins_);
+        return std::unique_ptr<session::ProjectRuntime>(std::make_unique<engine::TracktionProjectRuntime>(
+            *engine_, source, store, plugins_, playback, std::nullopt, missing));
+    }
     catch (const std::exception& error) { return storage::StoreError { "engine_prepare", error.what(), {} }; }
 }
 void DesktopController::timerCallback()

@@ -53,6 +53,7 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
         reject("dither", "디더는 정수 PCM 출력에서만 사용할 수 있습니다.");
     if (input.timeoutSeconds < 1 || input.timeoutSeconds > 21600)
         reject("timeoutSeconds", "작업 제한 시간은 1초부터 6시간까지 설정할 수 있습니다.");
+    if (!input.includeMix && input.stems.empty()) reject("stems", "내보낼 독립 스템을 선택해주세요.");
     if (input.stems.size() > 64) reject("stems", "한 번에 최대 64개 트랙을 렌더할 수 있습니다.");
     std::set<Id> tracks;
     for (const auto& id : input.stems)
@@ -84,10 +85,9 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     return result;
 }
 
-Project isolateRenderTrack(const Project& model, const Id& id)
+void isolateRenderRouting(Project& isolated, const Id& id)
 {
-    if (!model.tracks.contains(id)) throw std::invalid_argument("렌더할 트랙이 없습니다.");
-    auto isolated = model;
+    if (!isolated.tracks.contains(id)) throw std::invalid_argument("렌더할 트랙이 없습니다.");
     for (auto& [trackId, track] : isolated.tracks) track.solo = trackId == id;
 
     // The instrument stem carries its main output. Auxiliary stems are selected by their bus tracks.
@@ -95,6 +95,12 @@ Project isolateRenderTrack(const Project& model, const Id& id)
         const auto& route = entry.second;
         return route.sourceTrackId == id && route.instrumentOutput.has_value();
     });
+}
+
+Project isolateRenderTrack(const Project& model, const Id& id)
+{
+    auto isolated = model;
+    isolateRenderRouting(isolated, id);
     return isolated;
 }
 

@@ -91,6 +91,8 @@ private:
 storage::StoreResult<std::unique_ptr<session::PreparedRuntimeUpdate>> TracktionProjectRuntime::prepareUpdate(const project::ProjectSnapshot& target)
 {
     if (renderedPlayback_) return storage::StoreError { "render_read_only", "렌더 청취 상태는 편집할 수 없습니다.", {} };
+    // Partial playback has different routing and plugin membership than the editable document.
+    if (!missingInstances_.empty()) return std::unique_ptr<session::PreparedRuntimeUpdate> {};
     if ((target.generation != source_.generation && (target.project != source_.project || target.revision != 0))
         || !onlyControlsChanged(*source_.project, *target.project))
         return std::unique_ptr<session::PreparedRuntimeUpdate> {};

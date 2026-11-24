@@ -21,9 +21,16 @@ struct RenderSettings {
     bool normalisePeak = false;
     bool dither = false;
     RenderFormat format = RenderFormat::wav;
+    bool includeMix = true;
     std::optional<MixingStems> mixingStems {};
+    [[nodiscard]] std::optional<Id> trackForOutput(std::size_t index) const
+    {
+        if (mixingStems) return index == 2 ? mixingStems->returnBusId : mixingStems->sourceTrackId;
+        if (includeMix && index == 0) return {};
+        return stems.at(index - (includeMix ? 1 : 0));
+    }
     bool operator==(const RenderSettings&) const = default;
-    [[nodiscard]] std::size_t outputCount() const { return mixingStems ? 3 : 1 + stems.size(); }
+    [[nodiscard]] std::size_t outputCount() const { return mixingStems ? 3 : stems.size() + (includeMix ? 1 : 0); }
 };
 
 struct RenderPlan {
@@ -34,6 +41,7 @@ struct RenderPlan {
 
 [[nodiscard]] double projectEndSeconds(const Project&);
 [[nodiscard]] std::variant<RenderPlan, ValidationIssues> planRender(const Project&, const RenderSettings&);
+void isolateRenderRouting(Project&, const Id&);
 [[nodiscard]] Project isolateRenderTrack(const Project&, const Id&);
 [[nodiscard]] Project isolateMixingStem(const Project&, const Id&);
 

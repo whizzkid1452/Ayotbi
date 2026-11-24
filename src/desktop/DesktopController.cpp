@@ -412,6 +412,11 @@ void DesktopController::activateProject(std::unique_ptr<session::ProjectSession>
     std::shared_ptr<storage::ProjectStore> store, juce::File folder, std::optional<std::string> hash)
 {
     stop();
+    if (folder != folder_ || renderListening_) {
+        lastRenderFolder_ = juce::File {};
+        renderStatus_.clear();
+        renderProgress_->store(0);
+    }
     session_ = std::move(session);
     store_ = std::move(store);
     automationArm_.reset();
@@ -561,15 +566,6 @@ void DesktopController::open(const juce::File& folder)
                 return;
             }
             auto& loaded = std::get<storage::StoredProject>(result);
-            const auto missingPlugins = plugins::missingVst3Instances(loaded.project, self.plugins_);
-            if (!missingPlugins.empty()) {
-                const auto impact = model::missingPluginImpact(loaded.project, missingPlugins);
-                self.busy_ = false;
-                self.changed(juce::String::fromUTF8("이 곡을 열려면 VST3 ") + juce::String(static_cast<int>(impact.ownerByInstance.size()))
-                    + juce::String::fromUTF8("개를 다시 연결해야 합니다."));
-                if (self.onMissingPlugins) self.onMissingPlugins(loaded.project, impact);
-                return;
-            }
             try {
                 juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
                 auto candidate = std::make_unique<session::ProjectSession>(std::move(loaded.project), newId(),
@@ -582,6 +578,15 @@ void DesktopController::open(const juce::File& folder)
             }
             self.busy_ = false;
             self.refreshRecoveries();
+            const auto& missingPlugins = self.missingPluginInstances();
+            if (!missingPlugins.empty()) {
+                const auto currentSong = self.snapshot();
+                const auto impact = model::missingPluginImpact(*currentSong.project, missingPlugins);
+                self.changed(juce::String::fromUTF8("누락된 VST3 ") + juce::String(static_cast<int>(missingPlugins.size()))
+                    + juce::String::fromUTF8("개 · 정상 트랙을 편집하고 저장할 수 있습니다."));
+                if (self.onMissingPlugins) self.onMissingPlugins(*currentSong.project, impact);
+                return;
+            }
             self.changed(loaded.recovered ? juce::String::fromUTF8("이전 정상 저장에서 복구했습니다.") : juce::String::fromUTF8("프로젝트 열기 완료"));
         });
     });

@@ -112,10 +112,11 @@ public:
             });
             return;
         }
-        if (commandLine.startsWith("--render-workflow-test ")) {
+        if (commandLine.startsWith("--render-workflow-test ") || commandLine.startsWith("--plugin-handoff-workflow-test ")) {
             const auto arguments = juce::StringArray::fromTokens(commandLine, true);
             if (arguments.size() != 2) { setApplicationReturnValue(2); quit(); return; }
-            workflow_ = desktop::testing::startRenderWorkflow(juce::File(arguments[1].unquoted()), [this](bool passed, juce::String report) {
+            const auto start = arguments[0] == "--plugin-handoff-workflow-test" ? desktop::testing::startPluginHandoffWorkflow : desktop::testing::startRenderWorkflow;
+            workflow_ = start(juce::File(arguments[1].unquoted()), [this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
             }); return;
         }

@@ -227,13 +227,17 @@ private:
         project::RenderSettings settings;
         settings.format = selectedFormat();
         const auto& model = *controller_.snapshot().project;
-        if (stems_.getSelectedId() == 2) {
+        if (stems_.getSelectedId() == independentStemsId) {
+            settings.includeMix = false;
+            settings.stems = independentTracks_;
+        } else if (stems_.getSelectedId() == 2) {
             for (const auto& id : model.trackOrder)
                 if (model.tracks.at(id).kind != project::TrackKind::bus) settings.stems.push_back(id);
         } else if (mixingStemsSelected()) {
             settings.mixingStems = project::MixingStems { selectedTrack(mixingSource_, mixingSourceOptions_),
                 selectedTrack(mixingReturn_, mixingReturnOptions_) };
         } else if (stems_.getSelectedId() >= firstTrackOption) {
+            settings.includeMix = !partialProject_;
             settings.stems.push_back(trackOptions_.at(static_cast<std::size_t>(stems_.getSelectedId() - firstTrackOption)));
         }
         return settings;
@@ -257,11 +261,11 @@ private:
             return;
         }
 
-        juce::StringArray names { juce::String(render::outputFileName(settings, 0)) + tr(" · 전체 믹스") };
-        for (std::size_t i = 0; i < settings.stems.size(); ++i) {
-            const auto track = model.tracks.find(settings.stems[i]);
-            if (track != model.tracks.end())
-                names.add(juce::String(render::outputFileName(settings, i + 1)) + tr(" · ") + juce::String(track->second.name));
+        juce::StringArray names;
+        for (std::size_t i = 0; i < settings.outputCount(); ++i) {
+            const auto track = settings.trackForOutput(i);
+            names.add(juce::String(render::outputFileName(settings, i)) + tr(" · ")
+                + (track ? juce::String::fromUTF8(model.tracks.at(*track).name.c_str()) : tr("전체 믹스")));
         }
         files_.setText(names.joinIntoString("\n"), false);
     }
@@ -271,7 +275,7 @@ private:
         if (shownProject_ == source.project) return;
         shownProject_ = source.project;
         const auto selected = stems_.getSelectedId();
-        const auto previousTrack = selected >= firstTrackOption
+        const auto previousTrack = selected >= firstTrackOption && selected != independentStemsId
             ? trackOptions_.at(static_cast<std::size_t>(selected - firstTrackOption)) : project::Id {};
         const auto previousSource = selectedTrack(mixingSource_, mixingSourceOptions_);
         const auto previousReturn = selectedTrack(mixingReturn_, mixingReturnOptions_);
@@ -284,22 +288,36 @@ private:
         mixingSourceOptions_.clear();
         mixingReturnOptions_.clear();
         trackOptions_ = source.project->trackOrder;
+        const auto& missing = controller_.missingPluginInstances();
+        partialProject_ = !missing.empty();
+        independentTracks_.clear();
         int next = selected >= 1 && selected < firstTrackOption ? selected : 1;
         for (std::size_t i = 0; i < trackOptions_.size(); ++i) {
             const auto& id = trackOptions_[i];
             const auto& track = source.project->tracks.at(id);
             const auto index = static_cast<int>(i) + firstTrackOption;
-            stems_.addItem(tr("개별: ") + juce::String(track.name), index);
-            if (id == previousTrack) next = index;
+            const auto dependencies = project::missingRenderInputs(*source.project, missing, id);
+            const auto name = juce::String::fromUTF8(track.name.c_str());
+            const auto label = partialProject_ ? tr("스템만 · ") : tr("개별: ");
+            stems_.addItem(label + name + (dependencies.empty() ? juce::String {} : tr(" · VST3 필요")), index);
+            stems_.setItemEnabled(index, dependencies.empty());
+            if (id == previousTrack && dependencies.empty()) next = index;
+            if (partialProject_ && dependencies.empty()) independentTracks_.push_back(id);
 
             const bool bus = track.kind == project::TrackKind::bus;
             auto& box = bus ? mixingReturn_ : mixingSource_;
             auto& ids = bus ? mixingReturnOptions_ : mixingSourceOptions_;
             ids.push_back(id);
             const auto optionId = static_cast<int>(ids.size());
-            box.addItem(juce::String(track.name), optionId);
-            if (id == (bus ? previousReturn : previousSource))
+            const bool available = project::missingMixingStemInputs(*source.project, missing, id).empty();
+            box.addItem(name + (available ? juce::String {} : tr(" · VST3 필요")), optionId);
+            box.setItemEnabled(optionId, available);
+            if (available && id == (bus ? previousReturn : previousSource))
                 box.setSelectedId(optionId, juce::dontSendNotification);
+        }
+        if (!independentTracks_.empty()) {
+            stems_.addItem(tr("정상 스템만 (전체 믹스 제외)"), independentStemsId);
+            if (selected == independentStemsId || selected == 0) next = independentStemsId;
         }
         stems_.setSelectedId(next, juce::dontSendNotification);
         updateFileList();
@@ -410,6 +428,9 @@ private:
     juce::TextEditor files_;
     juce::TextEditor begin_, end_, tail_, timeout_, parent_, package_;
     juce::ToggleButton normalise_ { tr("피크 -1 dBFS 노멀라이즈") }, dither_ { tr("PCM 디더") };
+    static constexpr int independentStemsId = std::numeric_limits<int>::max();
+    std::vector<project::Id> independentTracks_;
+    bool partialProject_ = false;
     juce::ComboBox format_, rate_, depth_, channels_, block_, stems_, mixingSource_, mixingReturn_;
     juce::TextButton save_ { tr("프로젝트 저장") }, export_ { tr("WAV 내보내기") }, cancel_ { tr("렌더 취소") },
         listen_ { tr("렌더 청취로 열기") }, preview_ { tr("현재 곡에서 출력 듣기") }, play_ { tr("재생") }, stop_ { tr("정지") }, rewind_ { tr("처음으로") }, chooseParent_ { tr("폴더 선택") }, choosePackage_ { tr("폴더 선택") };

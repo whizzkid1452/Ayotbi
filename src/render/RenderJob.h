@@ -10,14 +10,15 @@ namespace ayotbi::render {
 inline constexpr int wavRenderPackageVersion = 2;
 inline constexpr int multiFormatRenderPackageVersion = 3;
 inline constexpr int mixingStemsRenderPackageVersion = 4;
+inline constexpr int independentStemPackageVersion = 5;
 
 struct VerifiedRender {
     project::Project source;
     project::RenderPlan plan;
-    std::string sourceHash, mixHash;
+    std::string sourceHash, listeningHash;
     std::optional<std::string> sourceDocumentHash;
     juce::File folder;
-    [[nodiscard]] juce::File mixFile() const;
+    [[nodiscard]] juce::File listeningFile() const;
 };
 
 [[nodiscard]] std::string canonicalProject(const project::Project&);

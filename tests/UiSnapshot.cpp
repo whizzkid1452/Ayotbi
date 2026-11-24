@@ -702,6 +702,22 @@ private:
                         saveMissingPluginSong(shared);
                         w.controller().open(shared);
                     } },
+                    { "independent-stems", [](Workspace& w) {
+                        const auto menu = w.getMenuForIndex(0, {});
+                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                            const auto& entry = item.getItem();
+                            if (entry.text == tr("오디오 내보내기·청취") && entry.action) entry.action();
+                        }
+                        const auto chooseStems = [](auto&& self, juce::Component& parent) -> void {
+                            if (auto* box = dynamic_cast<juce::ComboBox*>(&parent); box && box->getTitle() == tr("트랙별 파일 선택")) {
+                                for (int i = 0; i < box->getNumItems(); ++i)
+                                    if (box->getItemText(i).startsWith(tr("정상 스템만")))
+                                        box->setSelectedId(box->getItemId(i), juce::sendNotificationSync);
+                            }
+                            for (auto* child : parent.getChildren()) self(self, *child);
+                        };
+                        chooseStems(chooseStems, w);
+                    } },
 
                 };
                 phase_ = Phase::capturing;

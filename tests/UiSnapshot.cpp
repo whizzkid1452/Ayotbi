@@ -487,7 +487,43 @@ private:
                         w.showSidebar(SidebarView::sourceControl);
                         w.showBranchPicker();
                     } },
-                    { "command-palette", [](Workspace& w) { w.showCommandPalette(); } },
+                    { "midi-loop-takes", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        const project::Id track = "snapshot-midi-cycle-track";
+                        auto order = source.project->trackOrder;
+                        order.push_back(track);
+                        project::Track midi;
+                        midi.kind = project::TrackKind::midi;
+                        midi.name = "루프 미디";
+                        project::Apply edit { {
+                            project::Put<project::Track> { track, midi },
+                            project::Put<project::Route> { "snapshot-midi-cycle-output", { track, {} } },
+                            project::SetTrackOrder { std::move(order) }
+                        } };
+                        for (int pass = 0; pass < 3; ++pass) {
+                            const auto suffix = std::to_string(pass + 1);
+                            const project::Ticks length { pass == 2 ? 960 : 3840 };
+                            const auto patternId = "snapshot-midi-pass-" + suffix;
+                            project::Pattern pattern { length, { { "snapshot-pass-note-" + suffix, { { 240 }, { 360 }, 52 + pass, 90 } } } };
+                            edit.commands.emplace_back(project::Put<project::Pattern> { patternId, std::move(pattern) });
+                            edit.commands.emplace_back(project::Put<project::MidiClip> {
+                                "snapshot-recorded-pass-" + suffix, { track, patternId, {}, {}, length } });
+                        }
+                        const auto selection = project::groupMidiCycle(edit, { {}, { 3840 } }, "snapshot-midi-cycle");
+                        if (selection && controller.execute(std::move(edit)) && controller.onTakesCommitted)
+                            controller.onTakesCommitted({ *selection });
+                    }, [](Workspace& w) {
+                        const auto& groups = w.controller().snapshot().project->takeGroups;
+                        const auto group = groups.find("snapshot-midi-cycle");
+                        return group != groups.end() && group->second.takeOrder.size() == 3
+                            && group->second.sections.front().takeId == group->second.takeOrder[1];
+                    } },
+                    { "command-palette", [](Workspace& w) {
+                        if (w.controller().snapshot().project->takeGroups.contains("snapshot-midi-cycle"))
+                            w.controller().execute(project::Undo {});
+                        w.showCommandPalette();
+                    } },
                     { "pad-sampler", [](Workspace& w) {
                         auto& projectController = w.controller();
                         projectController.addMidiTrack();

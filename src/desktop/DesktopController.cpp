@@ -1091,7 +1091,7 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
             }
             auto& capture = std::get<ImportedRecording>(result);
             if (self.execute(std::move(capture.edit))) {
-                if (self.onAudioTakesCommitted) self.onAudioTakesCommitted(capture.selections);
+                if (self.onTakesCommitted) self.onTakesCommitted(capture.selections);
                 const auto message = juce::String::fromUTF8(options.cycle ? "루프 녹음 등록 완료 · Undo 한 번으로 복원 "
                     : options.punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 " : "녹음 등록 완료 · Undo 한 번으로 복원 ");
                 self.changed(message + warning + " " + closeError);

@@ -22,7 +22,7 @@ public:
     ~MidiRecording() override;
     [[nodiscard]] juce::Result start(tracktion::engine::Edit&, const project::ProjectSnapshot&,
         const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn = RecordingCountIn::off,
-        std::optional<double> stopAtSeconds = {});
+        std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {});
     [[nodiscard]] bool canRecoverPerformance() const;
     [[nodiscard]] juce::Result recoverPerformance(const project::ProjectSnapshot&);
     void stop();
@@ -54,6 +54,8 @@ private:
     bool record_ = false, captureStarted_ = false, stopRequested_ = false;
     double startedMs_ = 0;
     std::optional<double> stopAtSeconds_;
+    std::optional<tracktion::TimeRange> cycle_;
+    std::optional<double> cycleStop_;
     std::optional<MidiRecordingResult> pending_;
     std::vector<tracktion::engine::Clip::Ptr> captured_;
     struct PendingStart {};

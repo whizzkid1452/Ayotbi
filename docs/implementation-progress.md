@@ -1,6 +1,30 @@
 # 첫 출시 구현 진행 기록
 
-기준 계획은 [36개 구현 PR 계획](https://github.com/whizzkid1452/Ayotbi/blob/5a3f05c1493adebe112523c6e0c14869ba85638d/docs/implementation-plan.md)이다. 사용자 요청에 따라 남은 구현을 선행 브랜치 위의 Draft PR로 이어간다. PR 병합·외부 배포·사용권 구매는 수행하지 않는다. 실장치·출시 검증은 [검증 투두](validation-todo.md)에 유지한다.
+최신 디자인·기능 로드맵의 진행 상황과 기존 36개 구현 PR의 기록을 담는다. 이전 기록의 기준은 [36개 구현 PR 계획](https://github.com/whizzkid1452/Ayotbi/blob/5a3f05c1493adebe112523c6e0c14869ba85638d/docs/implementation-plan.md)이다. 실장치·출시 검증은 [검증 투두](validation-todo.md)에 유지한다.
+
+## 2026-11-24 디자인·기능 로드맵
+
+[기능 통합 main `d95d3a8`](https://github.com/whizzkid1452/Ayotbi/tree/d95d3a81555c18b2ee33e3429a614bf210437fbe)에 로드맵 기능 PR 23개를 병합했다. 첫 마일스톤의 구현 PR 10개를 모두 반영했다. 요구사항별 상태는 [Notion 기능 스펙](https://app.notion.com/p/41c73b56612a818aaec8e42f75739f8d)에 기록한다.
+
+| 계획 | main 반영 범위 | PR |
+| --- | --- | --- |
+| 01-03 | 공통 디자인·편곡 셸·프로젝트 시작과 복구 | [#147](https://github.com/whizzkid1452/Ayotbi/pull/147) · [#148](https://github.com/whizzkid1452/Ayotbi/pull/148) · [#149](https://github.com/whizzkid1452/Ayotbi/pull/149) |
+| 04-05 | 저장된 샘플 검색·드롭 위치, 연결 클립 트림·페이드 | [#150](https://github.com/whizzkid1452/Ayotbi/pull/150) · [#152](https://github.com/whizzkid1452/Ayotbi/pull/152) |
+| 06-10 | 입력 설정·펀치·테이크, WAV 드럼 키트, 수동 Warp, 출력·청취와 키보드 인수 흐름 | [#153](https://github.com/whizzkid1452/Ayotbi/pull/153) · [#154](https://github.com/whizzkid1452/Ayotbi/pull/154) · [#155](https://github.com/whizzkid1452/Ayotbi/pull/155) · [#151](https://github.com/whizzkid1452/Ayotbi/pull/151) · [#156](https://github.com/whizzkid1452/Ayotbi/pull/156) |
+| C1-C3 | 누락 VST3 영향과 정상 트랙 편집·저장·복원, 원음·처리음·리턴 스템 | [#157](https://github.com/whizzkid1452/Ayotbi/pull/157) · [#158](https://github.com/whizzkid1452/Ayotbi/pull/158) · [#161](https://github.com/whizzkid1452/Ayotbi/pull/161) |
+| H1 | 타사 VST3 검사 오류 수정과 네이티브 창·상태 검증 | [#159](https://github.com/whizzkid1452/Ayotbi/pull/159) |
+| R1-R4 | 오디오·MIDI 동시 녹음, 완주·부분 루프 테이크, 직전 연주 복원, 외부 건반 스텝 입력 | [#166](https://github.com/whizzkid1452/Ayotbi/pull/166) · [#162](https://github.com/whizzkid1452/Ayotbi/pull/162) · [#160](https://github.com/whizzkid1452/Ayotbi/pull/160) · [#167](https://github.com/whizzkid1452/Ayotbi/pull/167) |
+| A1 | 로컬 앱 제어 CLI 1차와 편집·Undo·요청 결과 조회 | [#163](https://github.com/whizzkid1452/Ayotbi/pull/163) |
+| U4·U6·U7 | 믹서·라우팅·장치, 자동화 상세, 트랙 고정·바운스 | [#168](https://github.com/whizzkid1452/Ayotbi/pull/168) · [#169](https://github.com/whizzkid1452/Ayotbi/pull/169) · [#164](https://github.com/whizzkid1452/Ayotbi/pull/164) · [#170](https://github.com/whizzkid1452/Ayotbi/pull/170) |
+
+### 최종 코드 검증
+
+- [x] macOS Debug CTest 46/46과 헤드리스 Debug CTest 21/21을 통과했다. 병합 단계마다 원격 `main`의 소스 트리를 검증한 통합본과 대조했다.
+- [x] 가상 오디오·MIDI로 샘플 배치, 드럼·오디오 녹음, 한 박 보정, 재열기, WAV·스템 출력과 청취 후 편집 복귀를 검증했다. 동시 녹음과 MIDI 루프·스텝 입력, 누락 VST3 경로도 회귀 검사에 포함했다.
+- [x] 최종 앱에서 1100×620, 1440×864, 1460×760, 2560×1440의 UI 스냅샷을 생성했다.
+- [ ] 실물 마이크·MIDI 건반과 VoiceOver, 두 PC의 누락 VST3 복원, Windows·WASAPI와 배포 서명·공증 검증이 남아 있다. [검증 투두](validation-todo.md)
+
+A1의 저장·렌더·협업 명령 이식과 자연어 패널은 후속 범위다. GitHub Native 워크플로가 비활성 상태여서 위 검사 수치는 로컬 실행 결과를 기록했다.
 
 ## 공개한 구현
 

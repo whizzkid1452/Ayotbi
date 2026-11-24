@@ -3,6 +3,9 @@
 #include "storage/FileIO.h"
 #include <ayotbi/BuildInfo.h>
 
+#include <algorithm>
+#include <set>
+
 namespace ayotbi::render {
 namespace {
 namespace te = tracktion::engine;
@@ -77,10 +80,42 @@ private:
         try { json("error.json", { { "error", message } }); } catch (const std::exception& error) { juce::Logger::writeToLog(juce::String::fromUTF8(error.what())); }
         setApplicationReturnValue(1); quit();
     }
+    project::Project outputModel() const
+    {
+        const auto& settings = plan_.settings;
+        if (!settings.mixingStems) {
+            return output_ == 0 ? source_ : project::isolateRenderTrack(source_, settings.stems.at(output_ - 1));
+        }
+
+        const auto& selection = *settings.mixingStems;
+        const auto& trackId = output_ == 2 ? selection.returnBusId : selection.sourceTrackId;
+        auto model = project::isolateMixingStem(source_, trackId);
+        if (output_ != 0) return model;
+
+        auto& track = model.tracks.at(trackId);
+        track.frozen.reset();
+        track.gainDb = 0.0;
+        track.pan = 0.0;
+        std::set<project::Id> removedEffects;
+        std::erase_if(track.pluginChain, [&](const auto& pluginId) {
+            const auto& plugin = model.plugins.at(pluginId);
+            if (track.kind == project::TrackKind::midi && registry_.at(plugin.identifier).isInstrument) return false;
+
+            removedEffects.insert(pluginId);
+            model.plugins.erase(pluginId);
+            return true;
+        });
+        std::erase_if(model.automation, [&](const auto& entry) {
+            const auto& lane = entry.second;
+            return lane.target == project::AutomationTarget::pluginParameter ? removedEffects.contains(lane.targetId)
+                : lane.targetId == trackId;
+        });
+        return model;
+    }
+
     void prepareOutput()
     {
-        auto model = output_ == 0 ? source_ : project::isolateRenderTrack(source_, plan_.settings.stems.at(output_ - 1));
-        project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(std::move(model)), "render", 0 };
+        project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(outputModel()), "render", 0 };
         const auto& settings = plan_.settings;
         const auto cutoff = settings.tailSeconds > 0 ? std::optional(settings.endSeconds) : std::nullopt;
         runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_, std::nullopt, cutoff);
@@ -97,7 +132,9 @@ private:
         parameters.shouldNormalise = settings.normalisePeak;
         parameters.normaliseToLevelDb = -1.0f;
         parameters.ditheringEnabled = settings.dither;
-        parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit)); parameters.usePlugins = true; parameters.useMasterPlugins = true;
+        parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit));
+        parameters.usePlugins = true;
+        parameters.useMasterPlugins = !settings.mixingStems;
         parameters.canRenderInMono = settings.channels == 1; parameters.mustRenderInMono = settings.channels == 1;
         parameters.checkNodesForAudio = false;
         rendering_ = std::make_unique<te::Edit::ScopedRenderStatus>(edit, true);
@@ -109,7 +146,8 @@ private:
             if (!task_) prepareOutput();
             const auto status = task_->runJob();
             require(task_->errorMessage.isEmpty(), task_->errorMessage.toRawUTF8());
-            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / (1 + plan_.settings.stems.size()));
+            const auto outputCount = plan_.settings.outputCount();
+            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / outputCount);
             if (percent != percent_) {
                 writeRenderProgress(folder_, percent / 100.0);
                 percent_ = percent;
@@ -117,14 +155,17 @@ private:
             if (status == juce::ThreadPoolJob::jobNeedsRunningAgain) { triggerAsyncUpdate(); return; }
             task_.reset(); rendering_.reset(); runtime_.reset();
             outputs_.push_back(inspectAudio(folder_.getChildFile(name_), plan_));
-            if (++output_ <= plan_.settings.stems.size()) { triggerAsyncUpdate(); return; }
+            if (++output_ < outputCount) { triggerAsyncUpdate(); return; }
             Json plugins = Json::array();
             for (const auto& [id, plugin] : source_.plugins) {
                 const auto& description = registry_.at(plugin.identifier);
                 plugins.push_back({ { "id", id }, { "identity", plugin.identifier }, { "version", description.version.toStdString() },
                     { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) }, { "bypassed", plugin.bypassed } });
             }
-            const auto version = plan_.settings.format == project::RenderFormat::wav ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
+            const auto& settings = plan_.settings;
+            const auto standardVersion = settings.format == project::RenderFormat::wav
+                ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
+            const auto version = settings.mixingStems ? mixingStemsRenderPackageVersion : standardVersion;
             json("render.json", { { "version", version }, { "complete", true },
                 { "sourceHash", sourceHash_ }, { "sourceDocumentHash", sourceDocumentHash_ }, { "settings", settingsJson(plan_.settings) },
                 { "outputs", outputs_ }, { "plugins", plugins }, { "environment", { { "appVersion", build::version }, { "juce", build::juceRevision },

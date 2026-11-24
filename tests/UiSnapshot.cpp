@@ -571,6 +571,31 @@ private:
                         };
                         selectFlac(selectFlac, w);
                     } },
+                    { "mixing-delivery-stems", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        controller.editRouting(project::CreateBus { "mixing-fixture-return", "mixing-fixture-out",
+                            "리버브 리턴" }, controller.snapshot());
+                    }, [](Workspace& w) {
+                        if (w.controller().busy()
+                            || !w.controller().snapshot().project->tracks.contains("mixing-fixture-return")) return false;
+
+                        const auto select = [](const auto& self, juce::Component& component, const char* title, int id) -> bool {
+                            if (auto* choice = dynamic_cast<juce::ComboBox*>(&component);
+                                choice && choice->getTitle() == tr(title)) {
+                                if (choice->getNumItems() < id) return false;
+                                choice->setSelectedId(id, juce::sendNotificationSync);
+                                return true;
+                            }
+
+                            for (auto* child : component.getChildren()) {
+                                if (self(self, *child, title, id)) return true;
+                            }
+                            return false;
+                        };
+                        return select(select, w, "트랙별 파일 선택", 3)
+                            && select(select, w, "원음·처리음 트랙", 1)
+                            && select(select, w, "리턴 버스", 1);
+                    } },
                     { "render-listening", [this](Workspace& w) {
                         originalSong_ = w.controller().folder();
                         project::RenderSettings settings;

@@ -4,6 +4,7 @@
 #include "storage/FileIO.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 
@@ -110,6 +111,13 @@ std::string_view formatExtension(project::RenderFormat format)
 
 std::string outputFileName(const project::RenderSettings& settings, std::size_t output)
 {
+    if (settings.mixingStems) {
+        const std::array names { "dry-", "processed-", "return-" };
+        const auto& stem = *settings.mixingStems;
+        const auto& trackId = output == 2 ? stem.returnBusId : stem.sourceTrackId;
+        return names.at(output) + trackId + "." + std::string(formatExtension(settings.format));
+    }
+
     auto name = output == 0 ? "mix" : "stem-" + settings.stems.at(output - 1);
     name += '.';
     name += formatExtension(settings.format);
@@ -118,7 +126,7 @@ std::string outputFileName(const project::RenderSettings& settings, std::size_t 
 
 juce::File VerifiedRender::mixFile() const
 {
-    return folder.getChildFile(outputFileName(plan.settings, 0));
+    return folder.getChildFile(outputFileName(plan.settings, plan.settings.mixingStems ? 1 : 0));
 }
 
 std::unique_ptr<juce::AudioFormat> outputFormat(project::RenderFormat format)
@@ -140,6 +148,10 @@ nlohmann::json settingsJson(const project::RenderSettings& value)
     if (value.normalisePeak) result["normalisePeak"] = true;
     if (value.dither) result["dither"] = true;
     if (value.format != project::RenderFormat::wav) result["format"] = formatExtension(value.format);
+    if (value.mixingStems) {
+        result["mixingStems"] = { { "sourceTrackId", value.mixingStems->sourceTrackId },
+            { "returnBusId", value.mixingStems->returnBusId } };
+    }
     return result;
 }
 project::RenderSettings readSettings(const Json& json)
@@ -156,6 +168,11 @@ project::RenderSettings readSettings(const Json& json)
     if (format == "aiff") value.format = project::RenderFormat::aiff;
     else if (format == "flac") value.format = project::RenderFormat::flac;
     else require(format == "wav", "내보내기 포맷이 유효하지 않습니다.");
+    if (json.contains("mixingStems")) {
+        const auto& stems = json.at("mixingStems");
+        value.mixingStems = project::MixingStems { stems.at("sourceTrackId").get<project::Id>(),
+            stems.at("returnBusId").get<project::Id>() };
+    }
 
     return value;
 }
@@ -192,7 +209,8 @@ VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool(
     storage::detail::rejectSymlink(path(folder));
     const auto manifest = readJson(folder.getChildFile("render.json"));
     const auto& version = manifest.at("version");
-    require(version.is_number_integer() && (version == 1 || version == wavRenderPackageVersion || version == multiFormatRenderPackageVersion)
+    require(version.is_number_integer() && (version == 1 || version == wavRenderPackageVersion || version == multiFormatRenderPackageVersion
+        || version == mixingStemsRenderPackageVersion)
         && manifest.at("complete") == true, "완성된 렌더 패키지가 아닙니다.");
 
     const auto sourceBytes = storage::detail::readText(path(folder.getChildFile("source.json")));
@@ -214,18 +232,22 @@ VerifiedRender verifyPackage(const juce::File& folder, const std::function<bool(
     const auto planned = project::planRender(result.source, readSettings(manifest.at("settings")));
     require(std::holds_alternative<project::RenderPlan>(planned), "렌더 설정이 유효하지 않습니다.");
     result.plan = std::get<project::RenderPlan>(planned);
-    require(result.plan.settings.format == project::RenderFormat::wav || version == multiFormatRenderPackageVersion,
+    require(result.plan.settings.mixingStems.has_value() == (version == mixingStemsRenderPackageVersion),
+        "패키지 버전과 믹싱 전달용 스템 설정이 다릅니다.");
+    require(result.plan.settings.format == project::RenderFormat::wav || version == multiFormatRenderPackageVersion
+        || version == mixingStemsRenderPackageVersion,
         "이 렌더 패키지 버전은 WAV만 지원합니다.");
     require(manifest.at("settings") == settingsJson(result.plan.settings), "렌더 설정이 샘플 단위로 정규화되지 않았습니다.");
 
     const auto& outputs = manifest.at("outputs");
-    require(outputs.is_array() && outputs.size() == 1 + result.plan.settings.stems.size(), "렌더 파일 목록이 다릅니다.");
+    require(outputs.is_array() && outputs.size() == result.plan.settings.outputCount(), "렌더 파일 목록이 다릅니다.");
+    const auto listeningIndex = result.plan.settings.mixingStems ? std::size_t { 1 } : std::size_t { 0 };
     for (std::size_t index = 0; index < outputs.size(); ++index) {
         const auto name = outputFileName(result.plan.settings, index);
         require(outputs[index].at("file") == name, "렌더 파일 이름이 유효하지 않습니다.");
         const auto actual = inspectAudio(folder.getChildFile(name), result.plan, cancelled);
         require(actual == outputs[index], "렌더 파일이 기록된 해시·크기·피크와 다릅니다.");
-        if (index == 0) result.mixHash = actual.at("sha256").get<std::string>();
+        if (index == listeningIndex) result.mixHash = actual.at("sha256").get<std::string>();
     }
     return result;
 }

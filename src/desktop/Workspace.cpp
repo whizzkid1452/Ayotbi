@@ -181,6 +181,12 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     bindTool(markers_, [this] { return createMarkerPanel(controller_); });
     bindTool(takes_, [this] { return createTakePanel(controller_, timeline_); });
     bindTool(render_, [this] { return createRenderPanel(controller_); });
+    bindTool(trackRender_, [this, trackSelection] {
+        return createTrackRenderPanel(controller_, trackSelection, [this](project::Id clip) {
+            timeline_.selectClip(std::move(clip));
+            openDetail(DetailTab::clip);
+        });
+    });
     bindTool(recovery_, [this] { return createRecoveryPanel(controller_); });
     bindTool(clipTab_, [this] { return std::make_unique<ClipDetail>(controller_, timeline_); });
     for (auto* tab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
@@ -464,7 +470,7 @@ void Workspace::refresh()
     const bool available = !controller_.busy() && !inputActive;
     import_.setEnabled(available && !editingLocked);
     save_.setEnabled(available && !editingLocked);
-    for (auto* button : { &mixer_, &piano_, &plugins_, &automation_, &routing_, &render_, &markers_, &takes_ })
+    for (auto* button : { &mixer_, &piano_, &plugins_, &automation_, &routing_, &render_, &trackRender_, &markers_, &takes_ })
         button->setEnabled(!editingLocked);
     undo_.setEnabled(controller_.canUndo() && !editingLocked);
     redo_.setEnabled(controller_.canRedo() && !editingLocked);
@@ -1103,6 +1109,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                     w.controller_.bounceTracks(group, true, selectBouncedClip);
                 }, available);
             }
+            addButton(trackRender_, activeTab_ == &trackRender_);
             menu.addSeparator();
             addButton(input_, activeTab_ == &input_);
             addButton(midi_, activeTab_ == &midi_);

@@ -149,6 +149,7 @@ private:
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
 
     juce::TextButton render_ { juce::String::fromUTF8("오디오 내보내기·청취") };
+    juce::TextButton trackRender_ { juce::String::fromUTF8("트랙 고정·바운스") };
     juce::TextButton recovery_ { juce::String::fromUTF8("자동 저장·복구") };
     juce::TextButton plugins_ { juce::String::fromUTF8("장치") };
     juce::TextButton automation_ { juce::String::fromUTF8("자동화") };

@@ -1,8 +1,11 @@
 #include "RenderPanel.h"
 #include "WorkspaceColours.h"
 #include "render/RenderJob.h"
+#include "project/TrackFolderEdit.h"
 
+#include <algorithm>
 #include <cmath>
+#include <ranges>
 
 namespace ayotbi::desktop {
 namespace {
@@ -422,11 +425,277 @@ private:
     juce::String shownStatus_;
 };
 
+
+class TrackRenderPanel final : public juce::Component, private juce::Timer, private juce::ChangeListener {
+public:
+    TrackRenderPanel(DesktopController& controller, TrackSelection selection, std::function<void(project::Id)> showClip)
+        : controller_(controller), selection_(std::move(selection)), showClip_(std::move(showClip))
+    {
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", 330);
+        getProperties().set("detailStackedWidth", 700);
+        getProperties().set("detailStackedHeight", 495);
+
+        for (auto* label : { &previewLabel_, &trackStatus_, &result_, &renderStatus_ }) {
+            addAndMakeVisible(label);
+            label->setColour(juce::Label::textColourId, workspaceColours::secondary);
+        }
+        trackStatus_.setFont(workspaceColours::strongFont());
+        tracks_.setTitle(tr("고정하거나 바운스할 트랙"));
+        addAndMakeVisible(tracks_);
+        tracks_.onChange = [this] {
+            if (selection_.select && !selectedTrack().empty()) selection_.select(selectedTrack());
+            refresh();
+        };
+
+        for (auto* button : { &freeze_, &bounce_, &folderBounce_, &cancel_, &reveal_ })
+            addAndMakeVisible(button);
+        freeze_.onClick = [this] {
+            if (!trackSelectionCurrent()) {
+                refresh();
+                return;
+            }
+
+            const auto source = controller_.snapshot();
+            const auto track = source.project->tracks.find(selectedTrack());
+            if (track != source.project->tracks.end())
+                controller_.setTrackFrozen(track->first, !track->second.frozen.has_value());
+            refresh();
+        };
+        bounce_.onClick = [this] { bounce({ selectedTrack() }, false); };
+        folderBounce_.onClick = [this] {
+            const auto source = controller_.snapshot();
+            const auto& project = *source.project;
+            const auto track = project.tracks.find(selectedTrack());
+            if (track != project.tracks.end() && track->second.folderId)
+                bounce(project::tracksInFolder(project, *track->second.folderId), true);
+        };
+        cancel_.onClick = [this] { controller_.cancelRender(); };
+        reveal_.onClick = [this] {
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<TrackRenderPanel>(this)] {
+                if (!safe || !safe->showClip_
+                    || !safe->controller_.snapshot().project->audioClips.contains(safe->resultClip_)) return;
+
+                auto revealClip = safe->showClip_;
+                revealClip(safe->resultClip_);
+            });
+        };
+
+        formats_.registerBasicFormats();
+        waveform_.addChangeListener(this);
+        setSize(960, 330);
+        refresh();
+        startTimerHz(10);
+    }
+
+    ~TrackRenderPanel() override
+    {
+        stopTimer();
+        waveform_.removeChangeListener(this);
+    }
+
+    void paint(juce::Graphics& graphics) override
+    {
+        graphics.fillAll(workspaceColours::surface);
+        graphics.setColour(workspaceColours::separator);
+        graphics.drawRect(previewSection_);
+        graphics.drawRect(actionsSection_);
+        graphics.setColour(workspaceColours::background);
+        graphics.fillRect(waveBounds_);
+
+        const auto length = waveform_.getTotalLength();
+        if (length > 0) {
+            graphics.setColour(workspaceColours::noteFill);
+            waveform_.drawChannels(graphics, waveBounds_.reduced(4), 0.0, length, 1.0f);
+        } else {
+            graphics.setColour(workspaceColours::secondary);
+            graphics.setFont(workspaceColours::captionFont());
+            graphics.drawFittedText(tr("표시할 오디오 파형이 없습니다."), waveBounds_.reduced(8), juce::Justification::centred, 2);
+        }
+    }
+
+    void resized() override
+    {
+        constexpr int gap = 8;
+        constexpr int row = workspaceColours::controlHeight;
+        auto area = getLocalBounds().reduced(12, 8);
+        tracks_.setBounds(area.removeFromTop(row));
+        area.removeFromTop(gap);
+        renderStatus_.setBounds(area.removeFromBottom(38));
+        area.removeFromBottom(gap);
+
+        const bool stacked = getWidth() < 700;
+        previewSection_ = stacked ? area.removeFromTop(185) : area.removeFromLeft(area.getWidth() / 2);
+        if (stacked) area.removeFromTop(gap);
+        else area.removeFromLeft(gap);
+        actionsSection_ = area;
+
+        auto preview = previewSection_.reduced(gap);
+        previewLabel_.setBounds(preview.removeFromTop(row));
+        preview.removeFromTop(gap);
+        waveBounds_ = preview;
+
+        auto actions = actionsSection_.reduced(gap);
+        trackStatus_.setBounds(actions.removeFromTop(row));
+        result_.setBounds(actions.removeFromTop(38));
+        actions.removeFromTop(gap);
+        for (auto* button : { &freeze_, &bounce_, &folderBounce_ }) {
+            button->setBounds(actions.removeFromTop(row));
+            actions.removeFromTop(gap);
+        }
+        auto footer = actions.removeFromTop(row);
+        cancel_.setBounds(footer.removeFromLeft(footer.getWidth() / 2).withTrimmedRight(gap));
+        reveal_.setBounds(footer);
+    }
+
+private:
+    project::Id selectedTrack() const
+    {
+        const int index = tracks_.getSelectedItemIndex();
+        return juce::isPositiveAndBelow(index, static_cast<int>(tracksIds_.size()))
+            ? tracksIds_[static_cast<std::size_t>(index)] : project::Id {};
+    }
+
+    bool trackSelectionCurrent() const
+    {
+        const auto shared = selection_.track();
+        return shared.empty() || shared == selectedTrack();
+    }
+
+    void updateTracks(const project::ProjectSnapshot& source, const project::Id& shared)
+    {
+        const auto selected = shared.empty() ? selectedTrack() : shared;
+        tracksIds_ = source.project->trackOrder;
+        tracks_.clear(juce::dontSendNotification);
+        int selectedItem = 0;
+        for (std::size_t index = 0; index < tracksIds_.size(); ++index) {
+            const auto item = static_cast<int>(index) + 1;
+            const auto& id = tracksIds_[index];
+            tracks_.addItem(juce::String(source.project->tracks.at(id).name), item);
+            if (id == selected) selectedItem = item;
+        }
+        if (selectedItem == 0 && !tracksIds_.empty()) selectedItem = 1;
+        tracks_.setSelectedId(selectedItem, juce::dontSendNotification);
+    }
+
+    void refresh()
+    {
+        const auto source = controller_.snapshot();
+        const auto shared = selection_.track();
+        if (!observed_.project || source.generation != observed_.generation
+            || source.revision != observed_.revision || shared != lastSelection_) {
+            updateTracks(source, shared);
+            observed_ = source;
+            lastSelection_ = shared;
+        }
+
+        const auto& project = *source.project;
+        const auto track = project.tracks.find(selectedTrack());
+        const bool hasTrack = track != project.tracks.end();
+        const bool arrangementTrack = hasTrack && track->second.kind != project::TrackKind::bus;
+        const bool frozen = arrangementTrack && track->second.frozen.has_value();
+        const bool canEdit = !controller_.busy() && !controller_.editingLocked()
+            && !controller_.inputActive() && !controller_.automationRecording();
+        freeze_.setEnabled(canEdit && arrangementTrack);
+        freeze_.setButtonText(frozen ? tr("트랙 고정 해제") : tr("트랙 고정"));
+        bounce_.setEnabled(canEdit && arrangementTrack && !frozen);
+        folderBounce_.setEnabled(canEdit && hasTrack && track->second.folderId.has_value());
+        cancel_.setEnabled(controller_.rendering());
+
+        const auto output = project.audioClips.find(resultClip_);
+        const bool hasOutput = output != project.audioClips.end() && resultTrack_ == selectedTrack();
+        reveal_.setEnabled(hasOutput && static_cast<bool>(showClip_));
+        if (frozen) trackStatus_.setText(tr("고정됨 · 원본 클립과 장치를 보존했습니다"), juce::dontSendNotification);
+        else if (hasOutput) trackStatus_.setText(tr("바운스 완료 · Undo로 원본 복원"), juce::dontSendNotification);
+        else trackStatus_.setText(arrangementTrack ? tr("편집 가능") : tr("오디오 또는 MIDI 트랙을 선택하세요"), juce::dontSendNotification);
+
+        const auto renderStatus = controller_.rendering()
+            ? controller_.renderStatus() + " " + juce::String(static_cast<int>(controller_.renderProgress() * 100)) + "%"
+            : controller_.status();
+        renderStatus_.setText(renderStatus, juce::dontSendNotification);
+        if (frozen) showWave(tr("고정 WAV"), track->second.frozen->assetHash, project);
+        else if (hasOutput) showWave(tr("바운스 결과 · ") + juce::String(project.tracks.at(output->second.trackId).name),
+            output->second.assetHash, project);
+        else {
+            const auto id = selectedTrack();
+            auto originalClips = project.audioClips | std::views::filter([&id](const auto& clip) {
+                return clip.second.trackId == id;
+            });
+            const auto original = std::ranges::min_element(originalClips, {}, [](const auto& clip) { return clip.second.position; });
+            if (original != originalClips.end()) showWave(tr("첫 클립의 원본 오디오"), original->second.assetHash, project);
+            else showWave(tr("트랙 오디오"), {}, project);
+        }
+    }
+
+    void showWave(juce::String name, const std::string& hash, const project::Project& project)
+    {
+        previewLabel_.setText(std::move(name), juce::dontSendNotification);
+        const auto asset = project.assets.find(hash);
+        if (asset != project.assets.end()) {
+            const auto& info = asset->second;
+            result_.setText(juce::String(info.sampleRateHz) + " Hz / " + juce::String(info.channels)
+                + tr(" 채널 / ") + juce::String(static_cast<double>(info.length.value) / info.sampleRateHz, 2) + tr("초"),
+                juce::dontSendNotification);
+        } else {
+            result_.setText({}, juce::dontSendNotification);
+        }
+
+        if (waveHash_ == hash) return;
+        waveHash_ = hash;
+        if (hash.empty()) waveform_.clear();
+        else waveform_.setSource(new juce::FileInputSource(controller_.audioFile(hash)));
+        repaint(waveBounds_);
+    }
+
+    void bounce(std::vector<project::Id> tracks, bool group)
+    {
+        if (!trackSelectionCurrent()) {
+            refresh();
+            return;
+        }
+
+        controller_.bounceTracks(std::move(tracks), group,
+            [safe = juce::Component::SafePointer<TrackRenderPanel>(this), track = selectedTrack()](project::Id clip) {
+                if (!safe) return;
+
+                safe->resultClip_ = std::move(clip);
+                safe->resultTrack_ = track;
+                safe->refresh();
+            });
+        refresh();
+    }
+
+    void timerCallback() override { refresh(); }
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { repaint(waveBounds_); }
+
+    DesktopController& controller_;
+    TrackSelection selection_;
+    std::function<void(project::Id)> showClip_;
+    project::ProjectSnapshot observed_;
+    project::Id lastSelection_, resultClip_, resultTrack_;
+    std::vector<project::Id> tracksIds_;
+    std::string waveHash_;
+    juce::ComboBox tracks_;
+    juce::Label previewLabel_, trackStatus_, result_, renderStatus_;
+    juce::TextButton freeze_ { tr("트랙 고정") }, bounce_ { tr("제자리 바운스") }, folderBounce_ { tr("폴더 트랙 바운스") },
+        cancel_ { tr("렌더 취소") }, reveal_ { tr("결과 클립 열기") };
+    juce::Rectangle<int> previewSection_, actionsSection_, waveBounds_;
+    juce::AudioFormatManager formats_;
+    juce::AudioThumbnailCache cache_ { 8 };
+    juce::AudioThumbnail waveform_ { 512, formats_, cache_ };
+};
+
 }
 
 std::unique_ptr<juce::Component> createRenderPanel(DesktopController& controller)
 {
     return std::make_unique<RenderPanel>(controller);
+}
+
+std::unique_ptr<juce::Component> createTrackRenderPanel(DesktopController& controller, TrackSelection selection,
+    std::function<void(project::Id)> showClip)
+{
+    return std::make_unique<TrackRenderPanel>(controller, std::move(selection), std::move(showClip));
 }
 
 }

@@ -113,12 +113,19 @@ void AutomationCurveView::paint(juce::Graphics& g)
         g.setColour(workspaceColours::separator); g.drawVerticalLine(static_cast<int>(x), top, static_cast<float>(getHeight()) - bottom);
         g.setColour(workspaceColours::secondary); g.drawText(juce::String(static_cast<double>(duration() * column / 8 / source_.project->ticksPerQuarter + 1), 1), static_cast<int>(x) - 22, 3, 44, 18, juce::Justification::centred);
     }
-    if (!lane() || lane()->points.empty()) {
+    const auto* selectedLane = lane();
+    if (!selectedLane || selectedLane->points.empty()) {
+        const auto* help = "대상을 고르고 레인을 만드세요.";
+        if (selectedLane)
+            help = isEnabled() ? "빈 곳을 두 번 클릭해 포인트를 추가하세요." : "이 레인에는 아직 포인트가 없습니다.";
+
         g.setColour(workspaceColours::secondary);
-        g.drawText(juce::String::fromUTF8("빈 곳을 두 번 클릭해 포인트를 추가하세요."), g.getClipBounds(), juce::Justification::centred);
+        g.drawFittedText(juce::String::fromUTF8(help), getLocalBounds().reduced(12), juce::Justification::centred, 2);
         return;
     }
-    auto points = lane()->points; if (gesture_) points.at(gesture_->point) = gesture_->preview;
+
+    auto points = selectedLane->points;
+    if (gesture_) points.at(gesture_->point) = gesture_->preview;
     std::vector<project::AutomationPoint> ordered; for (const auto& [id, point] : points) { (void)id; ordered.push_back(point); }
     std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
     juce::Path curve; curve.startNewSubPath(startX, position(ordered.front()).y); curve.lineTo(position(ordered.front()));

@@ -358,6 +358,23 @@ private:
                         return false;
                     } },
                     { "detail-device", [](Workspace& w) { w.openDetail(Workspace::DetailTab::device); } },
+                    { "detail-automation-empty", [](Workspace& w) {
+                        w.openDetail(Workspace::DetailTab::automation);
+                    } },
+                    { "detail-automation-lane", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        const auto source = controller.snapshot();
+                        if (source.project->trackOrder.empty()) return;
+
+                        const auto track = source.project->trackOrder.front();
+                        controller.editAutomation(project::CreateAutomationLane {
+                            "snapshot-volume", { project::AutomationTarget::trackGain, track, {} },
+                            { { "first", { {}, -6.0 } }, { "middle", { { 1920 }, -2.0 } }, { "last", { { 3840 }, -8.0 } } }
+                        }, source);
+                    }, [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        return source.project->automation.contains("snapshot-volume");
+                    } },
                     { "multitrack-recording", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         const auto source = w.controller().snapshot();
@@ -695,6 +712,18 @@ private:
         }
     }
 
+    void resizeDetail(int delta)
+    {
+        for (auto* component : workspace_->getChildren()) {
+            auto* handle = dynamic_cast<ResizeHandle*>(component);
+            if (!handle || !handle->isVisible() || handle->getHeight() != 6) continue;
+
+            handle->onDragStart();
+            handle->onDrag(delta);
+            break;
+        }
+    }
+
     void capture()
     {
         static constexpr std::array sizes {
@@ -713,6 +742,7 @@ private:
         if (size_ == 0 && !prepared_) {
             QuickPick::closeAll(*workspace_);
             shot.prepare(*workspace_);
+            if (shot.name == "detail-automation-empty") resizeDetail(-260);
             prepared_ = true;
             workspace_->setSize(sizes[0].first, sizes[0].second);
             waitTicks_ = 15;
@@ -754,6 +784,11 @@ private:
 
         lastCaptureProgressMs_ = juce::Time::getMillisecondCounterHiRes();
         if (++size_ == sizes.size()) {
+            if (shot.name == "detail-automation-lane") {
+                resizeDetail(260);
+                workspace_->openDetail(Workspace::DetailTab::device);
+                workspace_->controller().execute(project::Undo {});
+            }
             size_ = 0;
             prepared_ = false;
             ++shot_;

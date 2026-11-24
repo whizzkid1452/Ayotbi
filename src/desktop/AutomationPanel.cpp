@@ -1,8 +1,10 @@
 #include "AutomationPanel.h"
+
 #include "AutomationCurveView.h"
+#include "WorkspaceColours.h"
+
 #include <cmath>
 #include <limits>
-#include "WorkspaceColours.h"
 
 namespace ayotbi::desktop {
 namespace {
@@ -16,12 +18,27 @@ std::optional<double> number(const juce::TextEditor& field)
 project::Id newId() { return juce::Uuid().toString().toStdString(); }
 class AutomationPanel final : public juce::Component, private juce::Timer {
 public:
+    static constexpr int stackedWidth = 740;
+    static constexpr int wideHeight = 504;
+    static constexpr int stackedHeight = 840;
+
     explicit AutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane = {})
         : controller_(controller), curve_(controller), showLane_(std::move(showLane))
     {
-        setSize(1000, 680); addAndMakeVisible(curve_);
+        getProperties().set("detailFlexible", true);
+        getProperties().set("detailMinimumHeight", wideHeight);
+        getProperties().set("detailStackedWidth", stackedWidth);
+        getProperties().set("detailStackedHeight", stackedHeight);
+        addAndMakeVisible(curve_);
         for (auto* combo : { &targets_, &lanes_, &points_, &mode_ }) addAndMakeVisible(combo);
         mode_.setTitle(text("오토메이션 기록 모드"));
+        start_.setTitle(text("오토메이션 기록 시작 또는 준비"));
+        finish_.setTitle(text("오토메이션 기록 완료 또는 준비 해제"));
+        cancel_.setTitle(text("오토메이션 기록 취소"));
+        targets_.setTextWhenNothingSelected(text("편집할 대상 선택"));
+        targets_.setTextWhenNoChoicesAvailable(text("먼저 트랙을 추가하세요"));
+        lanes_.setTextWhenNothingSelected(text("선택한 대상의 레인이 없습니다"));
+        points_.setTextWhenNothingSelected(text("곡선에서 포인트 선택"));
         mode_.addItem("Read", static_cast<int>(AutomationRecordMode::read));
         mode_.addItem("Touch", static_cast<int>(AutomationRecordMode::touch));
         mode_.addItem("Latch", static_cast<int>(AutomationRecordMode::latch));
@@ -79,44 +96,119 @@ public:
             const auto current = controller_.snapshot();
             if (current.generation != observed_.generation || current.revision != observed_.revision) refresh(); else refreshInspector();
         };
-        refresh(); startTimerHz(10);
+        for (auto* label : { &panelTitle_, &laneTitle_, &editorTitle_, &recordTitle_, &modeHelp_, &recordState_, &pointTitle_, &rangeTitle_ }) {
+            addAndMakeVisible(*label);
+            label->setColour(juce::Label::textColourId, workspaceColours::text);
+        }
+        panelTitle_.setText(text("오토메이션"), juce::dontSendNotification);
+        panelTitle_.setFont(workspaceColours::titleFont());
+        laneTitle_.setText(text("대상과 레인"), juce::dontSendNotification);
+        recordTitle_.setText(text("기록 모드"), juce::dontSendNotification);
+        pointTitle_.setText(text("포인트 편집"), juce::dontSendNotification);
+        rangeTitle_.setText(text("범위 편집"), juce::dontSendNotification);
+        position_.setFont(workspaceColours::numericFont(workspaceColours::bodySize));
+        modeHelp_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+
+        setSize(1000, wideHeight);
+        refresh();
+        startTimerHz(10);
     }
     ~AutomationPanel() override { stopTimer(); curve_.onSelection = {}; }
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(22.0f));
-        g.drawText(text("오토메이션 · 편집과 기록"), 24, 12, 550, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(12.0f)); g.setColour(workspaceColours::secondary);
-        g.drawText(text("두 번 클릭: 포인트 추가 · 드래그: 위치·값 편집 · Esc: 조절 취소 · 박은 1부터 표시"), 24, 154, 952, 22, juce::Justification::centredLeft);
-        g.drawText(text("범위 시작과 끝을 포함해 교체 · 고정 값은 위의 포인트 값 사용"), 24, 498, 940, 22, juce::Justification::centredLeft);
-        const char* help = "Read · 기존 레인을 재생합니다.";
-        switch (mode()) {
-        case AutomationRecordMode::read: break;
-        case AutomationRecordMode::touch: help = "Touch · 조절하는 동안 기록하고 놓으면 구간을 적용합니다."; break;
-        case AutomationRecordMode::latch: help = "Latch · 첫 조절부터 정지할 때까지 마지막 값을 유지합니다."; break;
-        case AutomationRecordMode::write: help = "Write · 시작부터 정지까지 현재 값을 기록합니다."; break;
-        }
-        g.drawText(text(help), 24, 578, 940, 22, juce::Justification::centredLeft);
+        g.fillAll(workspaceColours::background);
+        g.setColour(workspaceColours::surface);
+        g.fillRoundedRectangle(laneArea_.toFloat(), 5.0f);
+        g.fillRoundedRectangle(editorArea_.toFloat(), 5.0f);
     }
+
     void resized() override
     {
-        undo_.setBounds(600, 16, 112, 30); redo_.setBounds(724, 16, 112, 30); play_.setBounds(848, 16, 128, 30);
-        mode_.setBounds(310, 16, 112, 30);
-        position_.setBounds(440, 18, 144, 28);
-        targets_.setBounds(24, 64, 682, 30); create_.setBounds(720, 64, 256, 30);
-        lanes_.setBounds(24, 110, 360, 30); points_.setBounds(398, 110, 384, 30); eraseLane_.setBounds(796, 110, 180, 30);
-        curve_.setBounds(0, 182, 1000, 244);
-        labels_[0].setBounds(24, 434, 166, 22); fields_[0].setBounds(24, 460, 166, 30);
-        labels_[1].setBounds(206, 434, 166, 22); fields_[1].setBounds(206, 460, 166, 30);
-        add_.setBounds(398, 460, 180, 30); apply_.setBounds(592, 460, 180, 30); erase_.setBounds(786, 460, 190, 30);
-        labels_[2].setBounds(24, 520, 166, 22); fields_[2].setBounds(24, 544, 166, 28);
-        labels_[3].setBounds(206, 520, 166, 22); fields_[3].setBounds(206, 544, 166, 28);
-        replace_.setBounds(398, 544, 180, 28); clear_.setBounds(592, 544, 180, 28);
-        rewind_.setBounds(786, 544, 190, 28);
-        recordValue_.setBounds(24, 610, 440, 32); start_.setBounds(484, 610, 144, 32); finish_.setBounds(642, 610, 144, 32); cancel_.setBounds(800, 610, 176, 32);
-        status_.setBounds(20, 648, 956, 26);
+        constexpr int padding = 12;
+        constexpr int gap = 8;
+        auto area = getLocalBounds().reduced(padding);
+        auto transport = area.removeFromTop(28);
+        const auto buttonWidth = juce::jmin(74, transport.getWidth() / 6);
+        for (auto* button : { &play_, &redo_, &undo_, &rewind_ }) {
+            button->setBounds(transport.removeFromRight(buttonWidth));
+            transport.removeFromRight(gap);
+        }
+        position_.setBounds(transport.removeFromRight(84));
+        panelTitle_.setBounds(transport);
+        status_.setBounds(area.removeFromTop(24));
+        area.removeFromTop(gap);
+
+        if (getWidth() >= stackedWidth) {
+            laneArea_ = area.removeFromLeft(juce::jlimit(268, 336, area.getWidth() / 3));
+            area.removeFromLeft(gap);
+        } else {
+            laneArea_ = area.removeFromTop(320);
+            area.removeFromTop(gap);
+        }
+        editorArea_ = area;
+
+        auto lane = laneArea_.reduced(padding);
+        laneTitle_.setBounds(lane.removeFromTop(24));
+        targets_.setBounds(lane.removeFromTop(28));
+        lane.removeFromTop(gap);
+        lanes_.setBounds(lane.removeFromTop(28));
+        lane.removeFromTop(gap);
+        placeRow(lane.removeFromTop(28), { &create_, &eraseLane_ });
+        lane.removeFromTop(14);
+        auto modeHeader = lane.removeFromTop(24);
+        recordState_.setBounds(modeHeader.removeFromRight(100));
+        recordTitle_.setBounds(modeHeader);
+        mode_.setBounds(lane.removeFromTop(28));
+        modeHelp_.setBounds(lane.removeFromTop(38));
+        recordValue_.setBounds(lane.removeFromTop(30));
+        lane.removeFromTop(gap);
+        placeRow(lane.removeFromTop(28), { &start_, &finish_, &cancel_ });
+
+        auto editor = editorArea_.reduced(padding);
+        auto selection = editor.removeFromTop(28);
+        points_.setBounds(selection.removeFromRight(selection.getWidth() / 2));
+        editorTitle_.setBounds(selection);
+        editor.removeFromTop(gap);
+        auto inspector = editor.removeFromBottom(184);
+        curve_.setBounds(editor.withTrimmedBottom(gap));
+
+        pointTitle_.setBounds(inspector.removeFromTop(18));
+        placeRow(inspector.removeFromTop(16), { &labels_[0], &labels_[1] });
+        placeRow(inspector.removeFromTop(26), { &fields_[0], &fields_[1] });
+        inspector.removeFromTop(4);
+        placeRow(inspector.removeFromTop(26), { &add_, &apply_, &erase_ });
+        inspector.removeFromTop(6);
+        rangeTitle_.setBounds(inspector.removeFromTop(18));
+        placeRow(inspector.removeFromTop(16), { &labels_[2], &labels_[3] });
+        placeRow(inspector.removeFromTop(26), { &fields_[2], &fields_[3] });
+        inspector.removeFromTop(4);
+        placeRow(inspector.removeFromTop(24), { &replace_, &clear_ });
     }
+
 private:
+    static void placeRow(juce::Rectangle<int> row, std::initializer_list<juce::Component*> controls)
+    {
+        constexpr int gap = 6;
+        auto remaining = static_cast<int>(controls.size());
+        for (auto* control : controls) {
+            const auto width = (row.getWidth() - gap * (remaining - 1)) / remaining;
+            control->setBounds(row.removeFromLeft(width));
+            row.removeFromLeft(gap);
+            --remaining;
+        }
+    }
+
+    juce::String modeHelp() const
+    {
+        switch (mode()) {
+        case AutomationRecordMode::read: return text("기존 레인을 재생합니다.");
+        case AutomationRecordMode::touch: return text("조절하는 동안만 기록합니다.");
+        case AutomationRecordMode::latch: return text("정지할 때까지 마지막 값을 유지합니다.");
+        case AutomationRecordMode::write: return text("시작부터 정지까지 현재 값을 기록합니다.");
+        }
+        return {};
+    }
+
     AutomationRecordMode mode() const { return static_cast<AutomationRecordMode>(mode_.getSelectedId()); }
 
     std::optional<project::AutomationAddress> target() const
@@ -230,26 +322,47 @@ private:
     void invalid() { validationError_ = text("박은 1 이상, 값은 유한한 숫자로 입력해주세요."); updateAvailability(); }
     void updateAvailability()
     {
-        const bool available = !controller_.busy() && !controller_.inputActive(); const bool hasLane = observed_.project->automation.contains(laneId());
-        create_.setEnabled(available && target().has_value() && !hasLane); eraseLane_.setEnabled(available && hasLane);
-        for (auto* component : std::vector<juce::Component*> { &targets_, &lanes_, &points_, &curve_, &fields_[0], &fields_[1], &fields_[2], &fields_[3] }) component->setEnabled(available);
-        add_.setEnabled(available && hasLane); apply_.setEnabled(available && hasLane && !curve_.selectedPoint().empty()); erase_.setEnabled(apply_.isEnabled());
-        replace_.setEnabled(available && hasLane); clear_.setEnabled(available && hasLane); undo_.setEnabled(available && controller_.canUndo()); redo_.setEnabled(available && controller_.canRedo());
+        const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
+        const bool hasLane = observed_.project->automation.contains(laneId());
         const bool armed = controller_.automationArmed();
         const bool hasRecording = controller_.automationRecording();
+        const bool canEdit = available && !armed && !hasRecording;
         const bool canArm = available && mode() != AutomationRecordMode::read && target().has_value();
-        targets_.setEnabled(available && !armed);
-        lanes_.setEnabled(available && !armed);
-        mode_.setEnabled(!hasRecording && !controller_.inputActive());
+        const bool canEditLane = canEdit && hasLane;
+
+        create_.setEnabled(canEdit && target().has_value() && !hasLane);
+        eraseLane_.setEnabled(canEditLane);
+        targets_.setEnabled(canEdit && !addresses_.empty());
+        lanes_.setEnabled(canEdit && !laneIds_.empty());
+        points_.setEnabled(canEditLane && !pointIds_.empty());
+        curve_.setEnabled(canEditLane);
+        for (auto& field : fields_) field.setEnabled(canEditLane);
+        add_.setEnabled(canEditLane);
+        apply_.setEnabled(canEditLane && !curve_.selectedPoint().empty());
+        erase_.setEnabled(apply_.isEnabled());
+        replace_.setEnabled(canEditLane);
+        clear_.setEnabled(canEditLane);
+        undo_.setEnabled(canEdit && controller_.canUndo());
+        redo_.setEnabled(canEdit && controller_.canRedo());
+
+        mode_.setEnabled(available && !hasRecording);
+        modeHelp_.setText(modeHelp(), juce::dontSendNotification);
+        recordState_.setText(hasRecording ? text("기록 중") : armed ? text("기록 준비") : text("대기"), juce::dontSendNotification);
+        recordState_.setColour(juce::Label::textColourId, hasRecording ? workspaceColours::recordColour
+            : armed ? workspaceColours::accent : workspaceColours::secondary);
         recordValue_.setEnabled(canArm || controller_.automationWriting());
-        start_.setButtonText(mode() == AutomationRecordMode::write ? text("기록 시작") : text("기록 준비"));
+        start_.setButtonText(mode() == AutomationRecordMode::write ? text("시작") : text("준비"));
         start_.setEnabled(canArm && !armed && controller_.playing());
-        finish_.setButtonText(armed && !hasRecording ? text("준비 해제") : text("기록 완료"));
+        finish_.setButtonText(armed && !hasRecording ? text("해제") : text("완료"));
         finish_.setEnabled(armed || hasRecording);
         cancel_.setEnabled(armed || hasRecording);
-        rewind_.setEnabled(available);
+        rewind_.setEnabled(canEdit);
+        play_.setEnabled(available || controller_.playing());
         play_.setButtonText(controller_.playing() ? text("정지") : text("재생"));
+
+        editorTitle_.setText(hasLane ? lanes_.getText() : text("편집할 레인 없음"), juce::dontSendNotification);
         position_.setText(juce::String(controller_.positionSeconds(), 3) + text("초"), juce::dontSendNotification);
+        status_.setColour(juce::Label::textColourId, validationError_.isEmpty() ? workspaceColours::secondary : workspaceColours::warningColour);
         status_.setText(validationError_.isEmpty() ? controller_.status() : validationError_, juce::dontSendNotification);
     }
     void timerCallback() override
@@ -269,9 +382,14 @@ private:
     std::vector<project::Id> laneIds_, pointIds_;
     project::Id preferredLane_, shownId_;
     std::optional<project::AutomationPoint> shown_;
-    juce::TextEditor fields_[4]; juce::Label labels_[4], status_, position_; juce::Slider recordValue_; juce::String validationError_;
-    juce::TextButton create_ { text("선택 대상 레인 만들기") }, eraseLane_ { text("레인 삭제") }, add_ { text("포인트 추가") }, apply_ { text("선택 포인트 적용") }, erase_ { text("선택 포인트 삭제") },
-        replace_ { text("범위 값을 고정") }, clear_ { text("범위 지우기") }, start_ { text("기록 시작") }, finish_ { text("기록 완료") }, cancel_ { text("기록 취소") },
+    juce::Rectangle<int> laneArea_, editorArea_;
+    juce::TextEditor fields_[4];
+    juce::Label labels_[4], status_, position_, panelTitle_, laneTitle_, editorTitle_;
+    juce::Label recordTitle_, modeHelp_, recordState_, pointTitle_, rangeTitle_;
+    juce::Slider recordValue_;
+    juce::String validationError_;
+    juce::TextButton create_ { text("레인 만들기") }, eraseLane_ { text("레인 삭제") }, add_ { text("포인트 추가") }, apply_ { text("선택 포인트 적용") }, erase_ { text("선택 포인트 삭제") },
+        replace_ { text("범위 값을 고정") }, clear_ { text("범위 지우기") }, start_ { text("준비") }, finish_ { text("완료") }, cancel_ { text("취소") },
         undo_ { text("실행 취소") }, redo_ { text("다시 실행") }, play_ { text("재생") }, rewind_ { text("처음으로") };
 };
 class AutomationWindow final : public juce::DialogWindow {

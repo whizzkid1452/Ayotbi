@@ -1,5 +1,6 @@
 #include "MidiWorkflow.h"
 #include "project/PunchEdit.h"
+#include "project/TakeEdit.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
 #include "render/RenderJob.h"
@@ -126,7 +127,9 @@ private:
         edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
         const auto countIn = phase_ == 0 ? engine::RecordingCountIn::twoBars : engine::RecordingCountIn::off;
         const auto stopAt = phase_ == 5 ? std::optional(0.4) : std::nullopt;
-        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn, stopAt);
+        const auto cycle = phase_ == loopPhase ? std::optional(tracktion::TimeRange {
+            tracktion::TimePosition::fromSeconds(0), tracktion::TimePosition::fromSeconds(2) }) : std::nullopt;
+        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn, stopAt, cycle);
         require(started.wasOk(), started.getErrorMessage().toStdString());
         if (phase_ == 0) require(edit().getNumCountInBeats() == 8, "MIDI recording did not configure two count-in bars");
     }
@@ -182,7 +185,7 @@ private:
     void timerCallback() override
     {
         try {
-            require(juce::Time::getMillisecondCounterHiRes() - began_ < 25000, "MIDI workflow exceeded deadline");
+            require(juce::Time::getMillisecondCounterHiRes() - began_ < 32000, "MIDI workflow exceeded deadline");
             if (phase_ == 3) {
                 if (blocks_.load() - stoppedAt_ < 20) return;
                 require(lastPeak_.load() < 0.00001f, "Held MIDI note remained audible after disconnect/panic");
@@ -192,14 +195,15 @@ private:
             if (phase_ == 0 && transport.isPlaying() && transport.getPosition().inSeconds() < 0.0)
                 observedCountIn_ = true;
             if (injection_.load() == -1 && transport.isPlaying() && (phase_ != 0 || transport.getPosition().inSeconds() >= 0.0)) {
-                if (phase_ == 7) {
+                if (phase_ == retrospectivePhase) {
                     require(recorder_->canRecoverPerformance(), "Monitoring is not ready for retrospective input");
                     require(recorder_->recoverPerformance(session_->editor().snapshot()).failed() && recorder_->canRecoverPerformance(),
                         "An empty monitoring session inherited a previous take or stopped the input");
                 }
                 injection_.store(phase_);
             }
-            if (phase_ != 5 && !stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
+            const int stopFrame = phase_ == loopPhase ? 825 : phase_ == 2 ? 50 : 100;
+            if (phase_ != 5 && !stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= stopFrame) {
                 if (phase_ == 0 || phase_ == 1) {
                     const auto progress = stored(recorder_->recoveryBackup()); require(progress.has_value(), "Ongoing MIDI recovery is missing");
                     storage::RecoveryRecord checkpoint; checkpoint.source = session_->editor().snapshot(); checkpoint.kind = storage::RecoveryKind::midiTake;
@@ -218,7 +222,7 @@ private:
                     require(note && (phase_ == 0 || (pedal && sysex)), "Ongoing MIDI recovery dropped note/CC/SysEx input");
                 }
                 stopped_ = true;
-                if (phase_ == 7) {
+                if (phase_ == retrospectivePhase) {
                     const auto current = session_->editor().snapshot();
                     auto otherSong = current;
                     otherSong.generation = "previous-song";
@@ -229,6 +233,7 @@ private:
                     engine_->getDeviceManager().findMidiInputDeviceForID(inputId_)->setEnabled(false);
                 } else {
                     recorder_->stop();
+                    if (phase_ == loopPhase) recorder_->stop();
                 }
             }
             if (!result_) return;
@@ -263,10 +268,10 @@ private:
                 return;
             } else if (phase_ == 5) {
                 verifyPunch(result);
-                phase_ = 7;
+                phase_ = retrospectivePhase;
                 startTake(false);
                 return;
-            } else if (phase_ == 7) {
+            } else if (phase_ == retrospectivePhase) {
                 stopAudio();
                 verifyRecoveredPerformance(result);
                 prepareDrumKit();
@@ -287,8 +292,67 @@ private:
                 verifyPackedPadRecording(beat);
                 require(session_->execute({ "undo-beat", "pad-input", 1, project::Undo {} }).accepted
                     && session_->editor().snapshot().project->midiClips.empty(), "One undo did not restore the empty drum track");
+                phase_ = loopPhase;
+                stopping_.store(false);
+                prepareNextAudio();
+                startTake(true);
+                return;
+            } else if (phase_ == loopPhase) {
+                require(!result.error && !result.interrupted && result.commands.commands.size() == 6 && result.backups.size() == 1,
+                    result.error ? result.error->message : "Loop did not retain three ordered MIDI passes");
+                for (std::size_t pass = 0; pass < 3; ++pass) {
+                    const auto& pattern = std::get<project::Put<project::Pattern>>(result.commands.commands[2 * pass]).value;
+                    const auto& clip = std::get<project::Put<project::MidiClip>>(result.commands.commands[2 * pass + 1]).value;
+                    const int pitch = 36 + static_cast<int>(pass) * 2;
+                    require(pattern.notes.size() == 1 && pattern.notes.begin()->second.pitch == pitch && clip.position.value == 0
+                        && clip.length == pattern.length, "MIDI note was assigned to the wrong loop pass");
+                    require(pass < 2 ? clip.length.value == 3840 : clip.length.value > 400 && clip.length.value < 1400,
+                        "A complete or partial MIDI pass has the wrong duration");
+                }
+                stopAudio();
+                auto commands = result.commands;
+                const auto take = project::groupMidiCycle(commands, { {}, { 3840 } }, "cycle-group");
+                const auto before = session_->editor().snapshot();
+                require(take && take->group && session_->execute({
+                    "capture-cycle", before.generation, before.revision, std::move(commands) }).accepted,
+                    "Three MIDI passes did not produce one take group");
+                const auto recorded = session_->editor().snapshot();
+                const auto& group = recorded.project->takeGroups.at("cycle-group");
+                require(group.takeOrder.size() == 3 && group.sections.front().takeId == group.takeOrder[1],
+                    "The default MIDI comp did not select the last complete pass");
+                const auto selected = project::planTakeEdit(*recorded.project,
+                    project::UseWholeTake { "cycle-group", group.takeOrder[0] });
+                require(std::holds_alternative<project::Apply>(selected) && session_->execute({
+                    "other-cycle-pass", recorded.generation, recorded.revision, std::get<project::Apply>(selected) }).accepted,
+                    "An original MIDI recording pass could not be selected");
+
+                const auto chosen = session_->editor().snapshot();
+                const auto active = chosen.project->takeGroups.at("cycle-group").sections.front().takeId;
+                require(active == group.takeOrder[0], "The chosen recording pass was not activated");
+                const auto saved = stored(store_.save(chosen, stored(store_.load()).documentHash));
+                const auto reopened = stored(store_.load());
+                require(reopened.documentHash == saved.documentHash && reopened.project == *chosen.project,
+                    "Reopening lost the selected pass, partial take, or MIDI events");
+                const auto& clip = group.midiTakes.at(active);
+                const auto note = recorded.project->patterns.at(clip.patternId).notes.begin()->second;
+                const auto noteFrame = static_cast<int>(std::llround(project::secondsAtTicks(reopened.project, note.position) * 48000));
+                project::RenderSettings settings;
+                settings.endSeconds = 2.0;
+                std::atomic<float> progress { 0 };
+                const auto output = stored(ayotbi::render::exportProject(folder_.getChildFile("song"), saved.documentHash,
+                    {}, settings, folder_, {}, progress));
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(output.listeningFile().createInputStream().release(), true));
+                juce::AudioBuffer<float> heard(2, 96000);
+                require(reader && reader->read(&heard, 0, heard.getNumSamples(), 0, true, true),
+                    "Cannot read the selected MIDI pass audio");
+                require(noteFrame >= 0 && noteFrame + 3000 < heard.getNumSamples()
+                    && heard.findMinMax(0, noteFrame, 3000).getEnd() > 0.05f, "The selected raw kick pass was not audible");
+                require(session_->execute({ "undo-pass-select", chosen.generation, chosen.revision, project::Undo {} }).accepted
+                    && session_->execute({ "undo-cycle", chosen.generation, chosen.revision + 1, project::Undo {} }).accepted
+                    && *session_->editor().snapshot().project == *before.project, "The MIDI take group was not an atomic undo step");
                 stopTimer();
-                completion_(true, "MIDI recording, recovery, hosted punch, retrospective performance and two-pad drum performance passed");
+                completion_(true, "MIDI recording, recovery, hosted punch, retrospective performance, two-pad drum performance, and three loop passes passed");
                 return;
             } else {
                 require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
@@ -419,7 +483,13 @@ private:
             while (!stopping_.load()) {
                 const int injection = injection_.load(); if (injection != observed) { observed = injection; frame = 0; }
                 audio.clear(); midi.clear();
-                if (injection == 6) {
+                if (injection == loopPhase) {
+                    const auto pass = frame / 375;
+                    const auto offset = frame % 375;
+                    const auto pitch = 36 + pass * 2;
+                    if (offset == 30) midi.addEvent(juce::MidiMessage::noteOn(1, pitch, static_cast<juce::uint8>(104)), 19);
+                    if (offset == 40) midi.addEvent(juce::MidiMessage::noteOff(1, pitch), 26);
+                } else if (injection == 6) {
                     if (frame == 16) midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(120)), 0);
                     if (frame == 20) midi.addEvent(juce::MidiMessage::noteOff(1, 36), 0);
                     if (frame == 60) midi.addEvent(juce::MidiMessage::noteOn(1, 38, static_cast<juce::uint8>(120)), 0);
@@ -427,8 +497,8 @@ private:
                 } else if (injection >= 0) {
                     if (injection == 5 && frame == 4) midi.addEvent(juce::MidiMessage::noteOn(1, 65, static_cast<juce::uint8>(70)), 0);
                     if (injection == 5 && frame == 12) midi.addEvent(juce::MidiMessage::noteOff(1, 65), 0);
-                    if (injection == 7 && frame == 40) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 96);
-                    if (injection == 7 && frame == 80) midi.addEvent(juce::MidiMessage::noteOn(1, 66, static_cast<juce::uint8>(71)), 16);
+                    if (injection == retrospectivePhase && frame == 40) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 96);
+                    if (injection == retrospectivePhase && frame == 80) midi.addEvent(juce::MidiMessage::noteOn(1, 66, static_cast<juce::uint8>(71)), 16);
                     if (frame == 30) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(83)), 37);
                     if (frame == 12 && injection == 0) midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 20);
                     if (frame == 25 && injection == 0) midi.addEvent(juce::MidiMessage::pitchWheel(1, 12000), 60);
@@ -459,6 +529,8 @@ private:
     std::atomic<int> injection_ { -1 }, observedInjection_ { -1 }, frame_ { 0 }, blocks_ { 0 };
     std::atomic<float> outputPeak_ { 0 }, lastPeak_ { 0 };
     double began_ = juce::Time::getMillisecondCounterHiRes();
+    static constexpr int retrospectivePhase = 7;
+    static constexpr int loopPhase = 8;
     int phase_ = 0, stoppedAt_ = 0;
     bool observedCountIn_ = false;
     bool stopped_ = false;

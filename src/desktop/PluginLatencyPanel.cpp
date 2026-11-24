@@ -1,7 +1,11 @@
 #include "PluginLatencyPanel.h"
-#include <algorithm>
-#include <cmath>
+
 #include "WorkspaceColours.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
 
 namespace ayotbi::desktop {
 namespace {
@@ -10,14 +14,16 @@ class PluginRow final : public juce::Component {
 public:
     PluginRow(DesktopController& controller, project::Id id) : controller_(controller), id_(std::move(id))
     {
-        setSize(940, 64); addAndMakeVisible(bypass_); bypass_.setButtonText(text("우회"));
-        for (auto* button : { &editor_, &parameters_, &preset_, &sidechain_, &outputs_, &earlier_, &later_, &replace_, &remove_ }) addAndMakeVisible(button);
+        addAndMakeVisible(bypass_);
+        bypass_.setButtonText(text("우회"));
+        for (auto* button : { &editor_, &parameters_, &preset_, &earlier_, &later_, &replace_, &remove_ })
+            addAndMakeVisible(button);
+        addChildComponent(sidechain_);
 
         editor_.onClick = [this] { controller_.openPluginEditor(id_, source_); };
         parameters_.onClick = [this] { chooseParameter(); };
         preset_.onClick = [this] { choosePresetAction(); };
         sidechain_.onClick = [this] { chooseSidechainSource(); };
-        outputs_.onClick = [this] { chooseInstrumentOutputs(); };
         bypass_.onClick = [this] { controller_.setPluginBypassed(id_, bypass_.getToggleState(), source_); };
         earlier_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::earlier, source_); };
         later_.onClick = [this] { controller_.movePlugin(trackId_, id_, project::PluginChainDirection::later, source_); };
@@ -39,7 +45,8 @@ public:
         delay_ = juce::String(latency.samples) + text(" 샘플");
         if (latency.sampleRateHz > 0) delay_ += text(" · ") + juce::String(latency.samples * 1000.0 / latency.sampleRateHz, 3) + " ms";
         else delay_ += text(" · 재생 준비 전 보고값");
-        const auto& plugin = source.project->plugins.at(id_);
+        const auto& project = *source.project;
+        const auto& plugin = project.plugins.at(id_);
         bypass_.setTitle(name_ + text(" 우회"));
         bypass_.setToggleState(plugin.bypassed, juce::dontSendNotification);
         const bool available = !controller_.busy() && !controller_.inputActive()
@@ -51,28 +58,16 @@ public:
         preset_.setEnabled(available && !controller_.playing() && !controller_.editingLocked()
             && plugin.format == project::PluginFormat::vst3);
 
-        const bool hasKeyInput = plugin.sidechainSource.has_value() || controller_.hasPluginSidechainInput(id_);
-        sidechain_.setVisible(hasKeyInput);
-        sidechain_.setEnabled(available && !controller_.playing() && !controller_.editingLocked());
+        const bool canRoute = available && !controller_.playing() && !controller_.editingLocked();
+        sidechainAvailable_ = controller_.hasPluginSidechainInput(id_);
+        sidechain_.setVisible(sidechainAvailable_ || plugin.sidechainSource.has_value());
+        sidechain_.setEnabled(canRoute);
         sidechain_.setTitle(name_ + text(" 사이드체인 입력 선택"));
-        if (plugin.sidechainSource) {
-            const auto& key = source.project->tracks.at(*plugin.sidechainSource);
-            sidechain_.setButtonText(text("키 · ") + juce::String::fromUTF8(key.name.c_str()));
-        } else {
-            sidechain_.setButtonText(text("사이드체인"));
-        }
+        sidechain_.setButtonText(plugin.sidechainSource
+            ? juce::String(project.tracks.at(*plugin.sidechainSource).name) : text("연결 없음"));
         sidechain_.setTooltip(sidechain_.getButtonText());
+        syncInstrumentOutputs(project, canRoute);
 
-        const auto outputBuses = controller_.instrumentOutputs(id_);
-        const auto connectedOutputs = std::ranges::count_if(source.project->routes, [&](const auto& entry) {
-            const auto& output = entry.second.instrumentOutput;
-            return output && output->pluginId == id_;
-        });
-        outputs_.setVisible(!outputBuses.empty() || connectedOutputs > 0);
-        outputs_.setEnabled(available && !controller_.playing() && !controller_.editingLocked());
-        outputs_.setTitle(name_ + text(" 보조 출력 라우팅"));
-        outputs_.setButtonText(connectedOutputs > 0 ? text("출력 ") + juce::String(connectedOutputs) : text("멀티아웃"));
-        resized();
         earlier_.setTitle(name_ + text(" 위로 이동"));
         later_.setTitle(name_ + text(" 아래로 이동"));
         replace_.setTitle(name_ + text(" 교체"));
@@ -83,39 +78,108 @@ public:
         remove_.setEnabled(available);
         repaint();
     }
+    int preferredHeight() const
+    {
+        const int connectionRows = static_cast<int>(outputs_.size()) + (sidechain_.isVisible() ? 1 : 0);
+        return 66 + connectionRows * 28;
+    }
+
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::raised); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
-        if (sidechain_.isVisible() || outputs_.isVisible()) {
-            g.drawFittedText(name_, 468, 7, 164, 30, juce::Justification::centredLeft, 2);
-            g.setColour(workspaceColours::secondary);
-            g.drawText(delay_, 468, 38, 164, 18, juce::Justification::centredLeft);
-        } else {
-            g.drawFittedText(name_, 348, 10, 155, 42, juce::Justification::centredLeft, 2);
-            g.setColour(workspaceColours::secondary);
-            g.drawText(delay_, 510, 18, 125, 28, juce::Justification::centredLeft);
-        }
+        namespace colours = workspaceColours;
+        g.fillAll(colours::raised);
+        g.setColour(colours::text);
+        g.setFont(colours::strongFont(colours::labelSize));
+        g.drawFittedText(name_, nameBounds_, juce::Justification::centredLeft, 1);
+        g.setColour(colours::secondary);
+        g.setFont(colours::captionFont());
+        g.drawFittedText(delay_, delayBounds_, juce::Justification::centredRight, 1);
+
+        if (sidechain_.isVisible())
+            g.drawText(sidechainAvailable_ ? text("사이드체인 입력") : text("사이드체인 입력 · 비활성"),
+                sidechainLabel_, juce::Justification::centredLeft);
+        for (const auto& [index, output] : outputs_)
+            g.drawFittedText(output.label, output.labelBounds, juce::Justification::centredLeft, 1);
     }
+
     void resized() override
     {
-        bypass_.setBounds(14, 16, 66, 32);
-        editor_.setBounds(82, 16, 80, 32);
-        parameters_.setBounds(166, 16, 92, 32);
-        preset_.setBounds(264, 16, 78, 32);
-        if (sidechain_.isVisible() && outputs_.isVisible()) {
-            sidechain_.setBounds(348, 6, 112, 24);
-            outputs_.setBounds(348, 34, 112, 24);
-        } else {
-            sidechain_.setBounds(348, 16, 112, 32);
-            outputs_.setBounds(348, 16, 112, 32);
+        constexpr int gap = 6;
+        auto area = getLocalBounds().reduced(10, 6);
+        auto metadata = area.removeFromTop(22);
+        delayBounds_ = metadata.removeFromRight(156);
+        metadata.removeFromRight(gap);
+        nameBounds_ = metadata;
+        area.removeFromTop(gap);
+
+        auto actions = area.removeFromTop(workspaceColours::controlHeight);
+        const std::array<juce::Button*, 8> buttons {
+            &bypass_, &editor_, &parameters_, &preset_, &earlier_, &later_, &replace_, &remove_
+        };
+        const int width = (actions.getWidth() - 7 * gap) / static_cast<int>(buttons.size());
+        for (auto* button : buttons) {
+            button->setBounds(actions.removeFromLeft(width));
+            actions.removeFromLeft(gap);
         }
-        earlier_.setBounds(645, 16, 62, 32);
-        later_.setBounds(714, 16, 62, 32);
-        replace_.setBounds(783, 16, 62, 32);
-        remove_.setBounds(852, 16, 62, 32);
+        area.removeFromTop(gap);
+
+        if (sidechain_.isVisible()) layoutConnection(area, sidechainLabel_, sidechain_);
+        for (auto& [index, output] : outputs_) layoutConnection(area, output.labelBounds, output.destination);
     }
 
 private:
+    struct OutputControl {
+        juce::String label;
+        juce::Rectangle<int> labelBounds;
+        juce::TextButton destination;
+        bool active = false;
+    };
+
+    static void layoutConnection(juce::Rectangle<int>& area, juce::Rectangle<int>& label, juce::TextButton& button)
+    {
+        auto row = area.removeFromTop(24);
+        label = row.removeFromLeft(row.getWidth() / 2).withTrimmedRight(8);
+        button.setBounds(row);
+        area.removeFromTop(4);
+    }
+
+    void syncInstrumentOutputs(const project::Project& project, bool writable)
+    {
+        struct OutputChoice {
+            juce::String label;
+            std::optional<project::Id> destination;
+            bool active = false;
+        };
+        std::map<int, OutputChoice> choices;
+        for (const auto& port : controller_.instrumentOutputs(id_))
+            choices.emplace(port.index, OutputChoice { port.name, {}, true });
+
+        for (const auto& [id, route] : project.routes) {
+            if (!route.instrumentOutput || route.instrumentOutput->pluginId != id_) continue;
+            choices[route.instrumentOutput->busIndex].destination = route.destinationTrackId;
+        }
+
+        std::erase_if(outputs_, [&](const auto& item) { return !choices.contains(item.first); });
+        for (const auto& [index, choice] : choices) {
+            auto [position, inserted] = outputs_.try_emplace(index);
+            auto& output = position->second;
+            if (inserted) {
+                addAndMakeVisible(output.destination);
+                output.destination.onClick = [this, index] { chooseInstrumentOutput(index); };
+            }
+
+            output.label = text("보조 출력 ") + juce::String(index + 1);
+            if (choice.label.isNotEmpty()) output.label += text(" · ") + choice.label;
+            if (!choice.active) output.label += text(" · 비활성");
+            output.active = choice.active;
+            output.destination.setButtonText(choice.destination
+                ? juce::String(project.tracks.at(*choice.destination).name) : text("연결 없음"));
+            output.destination.setTitle(name_ + text(" · ") + output.label + text(" 목적지"));
+            output.destination.setTooltip(output.destination.getButtonText());
+            output.destination.setEnabled(writable && (choice.active || choice.destination.has_value()));
+        }
+    }
+
     void chooseParameter()
     {
         const auto choices = controller_.pluginParameters(id_);
@@ -154,43 +218,36 @@ private:
             }), false);
     }
 
-    void chooseInstrumentOutputs()
+    void chooseInstrumentOutput(int index)
     {
-        const auto safe = juce::Component::SafePointer<PluginRow>(this);
-        const auto ports = controller_.instrumentOutputs(id_);
-        const auto& project = *source_.project;
-        juce::PopupMenu outputs;
-        for (const auto& port : ports) {
-            const project::InstrumentOutput address { id_, port.index };
-            const auto existing = std::ranges::find_if(project.routes, [&](const auto& entry) {
-                return entry.second.instrumentOutput == address;
-            });
-            const auto selected = existing == project.routes.end() ? std::optional<project::Id> {} : existing->second.destinationTrackId;
-            const auto connect = [safe, source = source_, index = port.index](std::optional<project::Id> bus) {
-                if (safe) safe->controller_.setInstrumentOutput(safe->id_, index, std::move(bus), source);
-            };
+        const auto control = outputs_.find(index);
+        if (control == outputs_.end()) return;
 
-            juce::PopupMenu choices;
-            choices.addItem(text("연결 해제"), selected.has_value(), false, [connect] { connect({}); });
+        const auto& project = *source_.project;
+        const project::InstrumentOutput address { id_, index };
+        const auto existing = std::ranges::find_if(project.routes, [&](const auto& entry) {
+            return entry.second.instrumentOutput == address;
+        });
+        const auto selected = existing == project.routes.end() ? std::optional<project::Id> {} : existing->second.destinationTrackId;
+        const auto connect = [safe = juce::Component::SafePointer<PluginRow>(this), source = source_, index](std::optional<project::Id> bus) {
+            if (safe) safe->controller_.setInstrumentOutput(safe->id_, index, std::move(bus), source);
+        };
+
+        juce::PopupMenu choices;
+        choices.addItem(text("연결 해제"), selected.has_value(), false, [connect] { connect({}); });
+        if (control->second.active) {
             choices.addSeparator();
             for (const auto& trackId : project.trackOrder) {
                 const auto& track = project.tracks.at(trackId);
                 if (track.kind != project::TrackKind::bus) continue;
 
-                choices.addItem(juce::String::fromUTF8(track.name.c_str()), track.enabled, selected == trackId,
+                choices.addItem(juce::String(track.name), track.enabled, selected == trackId,
                     [connect, trackId] { connect(trackId); });
             }
             if (choices.getNumItems() < 3)
                 choices.addItem(1, text("라우팅에서 버스 트랙을 추가하세요"), false);
-
-            auto title = port.name.isNotEmpty() ? port.name : text("출력 ") + juce::String(port.index + 1);
-            if (selected) title += text(" · ") + juce::String::fromUTF8(project.tracks.at(*selected).name.c_str());
-
-            outputs.addSubMenu(title, choices);
         }
-        if (ports.empty()) outputs.addItem(1, text("사용 가능한 보조 출력이 없습니다"), false);
-
-        outputs.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(outputs_));
+        choices.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(control->second.destination));
     }
 
     void chooseSidechainSource()
@@ -203,12 +260,14 @@ private:
 
         juce::PopupMenu menu;
         menu.addItem(text("연결 해제"), selected.has_value(), false, [setSource] { setSource({}); });
-        menu.addSeparator();
-        for (const auto& id : source_.project->trackOrder) {
-            if (id == trackId_) continue;
+        if (sidechainAvailable_) {
+            menu.addSeparator();
+            for (const auto& id : source_.project->trackOrder) {
+                if (id == trackId_) continue;
 
-            const auto& track = source_.project->tracks.at(id);
-            menu.addItem(juce::String::fromUTF8(track.name.c_str()), track.enabled, selected == id, [setSource, id] { setSource(id); });
+                const auto& track = source_.project->tracks.at(id);
+                menu.addItem(juce::String(track.name), track.enabled, selected == id, [setSource, id] { setSource(id); });
+            }
         }
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(sidechain_));
     }
@@ -266,7 +325,10 @@ private:
     project::ProjectSnapshot source_;
     juce::ToggleButton bypass_;
     juce::TextButton parameters_ { text("파라미터") }, preset_ { text("프리셋") };
-    juce::TextButton sidechain_ { text("사이드체인") }, outputs_ { text("멀티아웃") };
+    juce::TextButton sidechain_;
+    bool sidechainAvailable_ = false;
+    std::map<int, OutputControl> outputs_;
+    juce::Rectangle<int> nameBounds_, delayBounds_, sidechainLabel_;
     juce::TextButton editor_ { text("편집기") }, earlier_ { text("위로") }, later_ { text("아래로") };
     juce::TextButton replace_ { text("교체") }, remove_ { text("삭제") };
     juce::String name_, delay_;
@@ -313,18 +375,38 @@ public:
     {
         auto area = getLocalBounds().reduced(12, 6);
         auto top = area.removeFromTop(workspaceColours::controlHeight);
-        tracks_.setBounds(top.removeFromLeft(200)); top.removeFromLeft(6);
-        effects_.setBounds(top.removeFromLeft(juce::jmin(300, top.getWidth() / 2))); top.removeFromLeft(6);
-        scan_.setBounds(top.removeFromLeft(110)); top.removeFromLeft(6);
-        connect_.setBounds(top.removeFromLeft(110)); top.removeFromLeft(10);
-        maximum_.setBounds(top);
+        scan_.setBounds(top.removeFromRight(92));
+        top.removeFromRight(6);
+        connect_.setBounds(top.removeFromRight(92));
+        top.removeFromRight(6);
+        tracks_.setBounds(top.removeFromLeft(top.getWidth() / 2).withTrimmedRight(6));
+        effects_.setBounds(top);
         area.removeFromTop(4);
-        driver_.setBounds(area.removeFromTop(18));
+        maximum_.setBounds(area.removeFromTop(20));
+        driver_.setBounds(area.removeFromTop(20));
         area.removeFromTop(4);
         viewport_.setBounds(area);
-        rows_.setSize(std::max(940, viewport_.getMaximumVisibleWidth()), rows_.getHeight());
+        layoutRows();
     }
+
 private:
+    void layoutRows()
+    {
+        constexpr int rowGap = 8;
+        int height = 0;
+        for (const auto& row : pluginRows_) height += row->preferredHeight() + rowGap;
+        const int bar = height > viewport_.getHeight() ? viewport_.getScrollBarThickness() : 0;
+        const int width = std::max(420, viewport_.getWidth() - bar);
+        rows_.setSize(width, height);
+
+        int y = 0;
+        for (const auto& row : pluginRows_) {
+            row->setBounds(0, y, width, row->preferredHeight());
+            row->resized();
+            y += row->getHeight() + rowGap;
+        }
+    }
+
     project::Id selectedTrack() const { const int index = tracks_.getSelectedId() - 1; return index >= 0 && index < static_cast<int>(trackIds_.size()) ? trackIds_[static_cast<std::size_t>(index)] : project::Id {}; }
     void refreshChoices(const project::ProjectSnapshot& source)
     {
@@ -360,12 +442,15 @@ private:
         for (const auto& plugin : report.plugins) ids.push_back(plugin.id);
         if (ids != pluginIds_ || source.generation != generation_) {
             pluginRows_.clear(); pluginIds_ = std::move(ids);
-            for (std::size_t index = 0; index < pluginIds_.size(); ++index) {
-                auto row = std::make_unique<PluginRow>(controller_, pluginIds_[index]); rows_.addAndMakeVisible(*row); row->setBounds(0, static_cast<int>(index) * 72, 940, 64); pluginRows_.push_back(std::move(row));
+            for (const auto& id : pluginIds_) {
+                auto row = std::make_unique<PluginRow>(controller_, id);
+                rows_.addAndMakeVisible(*row);
+                pluginRows_.push_back(std::move(row));
             }
-            rows_.setSize(std::max(940, viewport_.getMaximumVisibleWidth()), std::max(72, static_cast<int>(pluginRows_.size()) * 72));
         }
         for (std::size_t index = 0; index < pluginRows_.size(); ++index) pluginRows_[index]->sync(source, report.plugins[index]);
+        layoutRows();
+
         auto maximum = text("최대 플러그인 경로 추정: ") + juce::String(report.paths.masterSamples) + text(" 샘플");
         const bool prepared = report.sampleRateHz > 0 && std::all_of(report.plugins.begin(), report.plugins.end(), [&](const auto& plugin) { return std::abs(plugin.sampleRateHz - report.sampleRateHz) < 0.01; });
         maximum += prepared ? text(" · ") + juce::String(report.paths.masterSamples * 1000.0 / report.sampleRateHz, 3) + " ms" : text(" · 장치 준비 후 ms 표시");

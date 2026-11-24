@@ -283,7 +283,7 @@ private:
             auto& row = routeRows_[found->second];
             auto destination = destinationName(route) + " " + juce::String(route.gainDb, 1) + " dB";
             if (route.instrumentOutput)
-                destination = korean("악기 출력 ") + juce::String(route.instrumentOutput->busIndex + 1) + " → " + destination;
+                destination = korean("악기 출력 ") + juce::String(route.instrumentOutput->busIndex + 1) + korean(" → ") + destination;
 
             if (route.kind == project::RouteKind::output) row.output = destination;
             else {

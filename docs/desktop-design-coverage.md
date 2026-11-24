@@ -91,11 +91,11 @@
 | 6.6 | 여러 클립 동시 피아노롤 편집 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.7 | 코드·스케일·키 도구 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.13 | 화면 건반·패드·컴퓨터 키보드 연주 | [MIDI 입력·WAV 패드 배정](https://github.com/whizzkid1452/Ayotbi/pull/154) | [패드별 WAV 배정과 교체](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-560) |
-| 7.1 | 트랙 음량·팬·뮤트·솔로·활성화 | 하단 믹서·라우팅 | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
-| 7.2 | 트랙·마스터 출력 미터 | 하단 믹서·라우팅 | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
-| 7.3 | 버스·센드·Pre/Post Fader | 하단 믹서·라우팅 | [버스 · 볼륨 전후 센드](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
+| 7.1 | 트랙 음량·팬·뮤트·솔로·활성화 | [하단 믹서·라우팅](https://github.com/whizzkid1452/Ayotbi/pull/168) | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
+| 7.2 | 트랙·마스터 출력 미터 | [하단 믹서·라우팅](https://github.com/whizzkid1452/Ayotbi/pull/168) | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
+| 7.3 | 버스·센드·Pre/Post Fader | [하단 믹서·라우팅](https://github.com/whizzkid1452/Ayotbi/pull/168) | [버스 · 볼륨 전후 센드](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
 | 7.4 | 플러그인 지연 보상·우회 | 하단 장치 탭 | [검사 결과 · 장치 순서와 지연](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=48-2) |
-| 7.7 | 사이드체인·멀티아웃 악기 | 하단 믹서·라우팅 | [VST3 사이드체인 · 멀티아웃](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
+| 7.7 | 사이드체인·멀티아웃 악기 | 하단 장치 → 사이드체인 입력 또는 출력별 목적지 | [VST3 사이드체인 · 멀티아웃](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
 | 8.1 | VST3 스캔·삽입·순서·삭제·바이패스 | 하단 장치 탭 | [검사 결과 · 장치 순서와 지연](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=48-2) |
 | 8.2 | 플러그인 파라미터·상태 저장·복원 | 하단 장치 탭 | [네이티브 편집기 · 프로젝트 상태 복원](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=48-2) |
 | 8.3 | 플러그인 네이티브 편집창 | 하단 장치 탭 | [네이티브 편집기 · 프로젝트 상태 복원](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=48-2) |

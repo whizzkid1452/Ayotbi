@@ -1,5 +1,6 @@
 #include "RenderPanel.h"
 #include "WorkspaceColours.h"
+#include "SamtdiPublishPanel.h"
 #include "render/RenderJob.h"
 
 #include <cmath>
@@ -92,6 +93,17 @@ public:
             button->setColour(juce::TextButton::buttonColourId, workspaceColours::accent);
             button->setColour(juce::TextButton::textColourOffId, workspaceColours::accentText);
         }
+#if JUCE_MAC
+        addAndMakeVisible(publish_);
+        publish_.onClick = [this] {
+            if (!juce::File::isAbsolutePath(package_.getText()))
+                return;
+
+            const juce::File folder(package_.getText());
+            if (folder.getChildFile("render.json").existsAsFile())
+                showSamtdiPublishPanel(*this, folder);
+        };
+#endif
         save_.onClick = [this] { controller_.save(); };
         export_.onClick = [this] { startExport(); };
         cancel_.onClick = [this] { controller_.cancelRender(); };
@@ -199,7 +211,13 @@ public:
         area.removeFromTop(6);
         auto actions = area.removeFromTop(30);
         if (controller_.renderListening()) distribute(actions, { &rewind_, &play_, &stop_, &listen_ });
-        else distribute(actions, { &listen_, &preview_ });
+        else {
+#if JUCE_MAC
+            distribute(actions, { &listen_, &preview_, &publish_ });
+#else
+            distribute(actions, { &listen_, &preview_ });
+#endif
+        }
         notice_.setBounds(area.removeFromTop(64));
     }
 
@@ -397,6 +415,11 @@ private:
         chooseParent_.setEnabled(!active);
         const auto output = controller_.lastRenderFolder();
         if (!listening && output != shownOutput_) { shownOutput_ = output; package_.setText(output.getFullPathName()); }
+#if JUCE_MAC
+        publish_.setVisible(!listening);
+        publish_.setEnabled(!active && juce::File::isAbsolutePath(package_.getText()) &&
+            juce::File(package_.getText()).getChildFile("render.json").existsAsFile());
+#endif
         const auto text = active ? controller_.renderStatus() + " " + juce::String(static_cast<int>(100 * controller_.renderProgress())) + "%"
             : controller_.status() + (controller_.status() == controller_.renderStatus() ? juce::String() : "\n" + controller_.renderStatus());
         if (text != shownStatus_) { shownStatus_ = text; status_.setText(text, juce::dontSendNotification); }
@@ -410,6 +433,9 @@ private:
     juce::ComboBox format_, rate_, depth_, channels_, block_, stems_, mixingSource_, mixingReturn_;
     juce::TextButton save_ { tr("프로젝트 저장") }, export_ { tr("WAV 내보내기") }, cancel_ { tr("렌더 취소") },
         listen_ { tr("렌더 청취로 열기") }, preview_ { tr("현재 곡에서 출력 듣기") }, play_ { tr("재생") }, stop_ { tr("정지") }, rewind_ { tr("처음으로") }, chooseParent_ { tr("폴더 선택") }, choosePackage_ { tr("폴더 선택") };
+#if JUCE_MAC
+    juce::TextButton publish_ { tr("사맛디에 게시") };
+#endif
     juce::AudioFormatManager waveFormats_;
     juce::AudioThumbnailCache waveCache_ { 1 };
     juce::AudioThumbnail waveform_ { 512, waveFormats_, waveCache_ };

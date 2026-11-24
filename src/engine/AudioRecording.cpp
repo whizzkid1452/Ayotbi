@@ -147,6 +147,11 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
         transport.setLoopRange(*cycle);
         transport.setPosition(cycle->getStart());
     }
+    if (attachCompanion) {
+        const auto attached = attachCompanion();
+        if (attached.failed()) return attached;
+    }
+
     transport.ensureContextAllocated();
     std::size_t assigned = 0;
     for (auto* instance : edit.getAllInputDevices()) {
@@ -180,14 +185,6 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
     initialXruns_ = device->getXRunCount(); audioDeviceName_ = device->getName(); sampleRate_ = device->getCurrentSampleRate();
     stopAtSeconds_ = stopAtSeconds;
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
-    if (attachCompanion) {
-        const auto attached = attachCompanion();
-        if (attached.failed()) {
-            detach();
-            return attached;
-        }
-    }
-
     pendingStart_ = std::make_shared<PendingStart>(PendingStart { record });
     // InputDeviceInstance posts its routing/arming update before this message.
     // Start after that update, then synchronously consume its graph restart.

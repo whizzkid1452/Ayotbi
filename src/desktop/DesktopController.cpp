@@ -1029,6 +1029,7 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_,
         stopAt, cycle, std::move(attachMidi));
     if (started.failed()) {
+        if (midi) midiRecorder_->detach();
         recorder_->detach();
         const auto closeError = closeInputDevice();
         applyPlaybackLoop();

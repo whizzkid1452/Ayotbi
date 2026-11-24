@@ -119,7 +119,7 @@ private:
         controller_->setRecordingCountIn(countIn ? engine::RecordingCountIn::oneBar : engine::RecordingCountIn::off);
         MixedRecordingWorkflowAccess::begin(*controller_, audio_, { input_, midi_ });
         if (!controller_->recording() || !controller_->midiInputActive())
-            throw std::runtime_error(controller_->status().toStdString());
+            throw std::runtime_error(std::string(countIn ? "First capture. " : "Capture after reopen. ") + controller_->status().toStdString());
     }
 
     void timerCallback() override

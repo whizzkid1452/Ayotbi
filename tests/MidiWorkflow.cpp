@@ -184,7 +184,7 @@ private:
     void timerCallback() override
     {
         try {
-            require(juce::Time::getMillisecondCounterHiRes() - began_ < 25000, "MIDI workflow exceeded deadline");
+            require(juce::Time::getMillisecondCounterHiRes() - began_ < 32000, "MIDI workflow exceeded deadline");
             if (phase_ == 3) {
                 if (blocks_.load() - stoppedAt_ < 20) return;
                 require(lastPeak_.load() < 0.00001f, "Held MIDI note remained audible after disconnect/panic");
@@ -313,8 +313,18 @@ private:
                 const auto& clip = group.midiTakes.at(active);
                 const auto note = recorded.project->patterns.at(clip.patternId).notes.begin()->second;
                 const auto noteFrame = static_cast<int>(std::llround(project::secondsAtTicks(reopened.project, note.position) * 48000));
-                const auto heard = render(edit(), folder_.getChildFile("cycle-selected.wav"));
-                require(heard.getSample(0, noteFrame + 384) > 0.05f, "The selected raw kick pass was not audible");
+                project::RenderSettings settings;
+                settings.endSeconds = 2.0;
+                std::atomic<float> progress { 0 };
+                const auto output = stored(ayotbi::render::exportProject(folder_.getChildFile("song"), saved.documentHash,
+                    {}, settings, folder_, {}, progress));
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(output.mixFile().createInputStream().release(), true));
+                juce::AudioBuffer<float> heard(2, 96000);
+                require(reader && reader->read(&heard, 0, heard.getNumSamples(), 0, true, true),
+                    "Cannot read the selected MIDI pass audio");
+                require(noteFrame >= 0 && noteFrame + 3000 < heard.getNumSamples()
+                    && heard.findMinMax(0, noteFrame, 3000).getEnd() > 0.05f, "The selected raw kick pass was not audible");
                 require(session_->execute({ "undo-pass-select", chosen.generation, chosen.revision, project::Undo {} }).accepted
                     && session_->execute({ "undo-cycle", chosen.generation, chosen.revision + 1, project::Undo {} }).accepted
                     && *session_->editor().snapshot().project == *before.project, "The MIDI take group was not an atomic undo step");

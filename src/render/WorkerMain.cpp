@@ -110,7 +110,9 @@ private:
         std::set<project::Id> removedEffects;
         std::erase_if(track.pluginChain, [&](const auto& pluginId) {
             const auto& plugin = model.plugins.at(pluginId);
-            if (track.kind == project::TrackKind::midi && registry_.at(plugin.identifier).isInstrument) return false;
+            const auto description = registry_.find(plugin.identifier);
+            if (track.kind == project::TrackKind::midi && description != registry_.end() && description->second.isInstrument)
+                return false;
 
             removedEffects.insert(pluginId);
             model.plugins.erase(pluginId);

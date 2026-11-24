@@ -85,7 +85,14 @@ std::set<Id> missingMixingStemInputs(const Project& source, const std::set<Id>& 
     graph.tracks = source.tracks;
     graph.plugins = source.plugins;
     graph.routes = source.routes;
-    return missingRenderInputs(isolateMixingStem(graph, track), missing);
+    auto dependencies = missingRenderInputs(isolateMixingStem(graph, track), missing);
+    const auto& target = source.tracks.at(track);
+    if (target.kind == TrackKind::midi && target.enabled && !target.muted && target.frozen) {
+        // The cached output can play, but the dry MIDI stem needs a live instrument.
+        for (const auto& id : target.pluginChain)
+            if (missing.contains(id) && !source.plugins.at(id).bypassed) dependencies.insert(id);
+    }
+    return dependencies;
 }
 
 bool preservesMissingPlugins(const Project& original, const Project& edited, const std::set<Id>& missing)

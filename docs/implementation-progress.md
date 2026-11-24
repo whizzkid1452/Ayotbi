@@ -70,3 +70,9 @@
 - [x] P36 macOS·Windows 패키징과 서명·공증 옵션, 업데이트·설치 도구 확인 경로. macOS 로컬 DMG 생성·추출과 내장 도구를 확인했으며 배포 인증서·Windows 검증은 보류. [출시 패키징](release-packaging.md) 참고.
 
 체크는 해당 코드·연결·필요 자동 검사가 완료된 뒤 갱신한다. 실제 하드웨어·다른 운영체제·서명 계정이 필요한 실행은 별도 검증 상태로 남기며 구현 완료와 혼동하지 않는다.
+
+## 사맛디 렌더 게시 · 2026-11-24
+
+- [x] macOS에서 저장한 렌더 패키지를 검증한 뒤 사맛디에 새 음원 또는 기존 음원의 수정본으로 게시한다. 요청을 다시 보내면 같은 버전 ID를 사용한다. [어엿비 #165](https://github.com/whizzkid1452/Ayotbi/pull/165) · [사맛디 게시 API #57](https://github.com/whizzkid1452/Samtdi/pull/57)
+- [x] macOS 앱과 렌더 작업자 빌드, `desktop-startup`·`render-workflow` CTest를 통과했다. 격리 OAuth 세션을 주입한 QA 빌드에서 7초 스테레오 WAV를 새 음원과 수정본으로 각각 게시했다. 같은 렌더 재게시 시 중복이 없었고, 사맛디에서 원본 SHA-256 일치와 L/R 파형, 브라우저 재생을 확인했다. [검증 결과와 화면](https://github.com/whizzkid1452/Ayotbi/pull/165)
+- [ ] 원본 macOS 빌드에서 키체인 세션으로 프로젝트를 불러와 게시를 재검증한다. 이전 확인에서는 macOS 키체인 승인이 대기 상태였다. 선택적 커밋·리뷰 출처와 운영 인증 환경도 검증이 남았다. 두 구현 PR은 Draft 상태다. [사맛디 기능 스펙 DAW-02](https://app.notion.com/p/41c73b56612a8145a0eaff7c804ea8ea)

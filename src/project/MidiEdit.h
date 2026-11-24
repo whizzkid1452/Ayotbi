@@ -13,12 +13,13 @@ struct TrimMidiClip {
 struct SplitMidiClip { Id clipId, rightClipId, leftPatternId, rightPatternId; Ticks position; };
 struct DeleteMidiClip { Id clipId; };
 struct AddMidiNote { Id clipId, noteId; Note note; };
+struct AddMidiNotes { Id clipId; std::map<Id, Note> notes; };
 struct ReplaceMidiNotes { Id clipId; std::map<Id, Note> notes; };
 struct EraseMidiNotes { Id clipId; std::vector<Id> noteIds; };
 struct QuantizeMidiNotes { Id clipId; std::vector<Id> noteIds; Ticks grid; MidiQuantizeOptions options {}; };
 struct SetMidiControl { Id clipId, eventId; MidiControl control; PutMode mode; };
 struct EraseMidiControl { Id clipId, eventId; };
-using MidiEdit = std::variant<CreateMidiClip, MoveMidiClip, TrimMidiClip, SplitMidiClip, DeleteMidiClip, AddMidiNote, ReplaceMidiNotes, EraseMidiNotes, QuantizeMidiNotes, SetMidiControl, EraseMidiControl>;
+using MidiEdit = std::variant<CreateMidiClip, MoveMidiClip, TrimMidiClip, SplitMidiClip, DeleteMidiClip, AddMidiNote, AddMidiNotes, ReplaceMidiNotes, EraseMidiNotes, QuantizeMidiNotes, SetMidiControl, EraseMidiControl>;
 using MidiEditResult = std::variant<Apply, ValidationIssues>;
 
 struct MidiCaptureOptions {

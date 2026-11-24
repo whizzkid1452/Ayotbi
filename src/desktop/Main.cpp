@@ -7,6 +7,7 @@
 #include "DesktopWorkflow.h"
 #include "RecordingWorkflow.h"
 #include "MidiWorkflow.h"
+#include "MidiStepWorkflow.h"
 #include "MixerWorkflow.h"
 #include "RoutingWorkflow.h"
 #include "AutomationWorkflow.h"
@@ -149,6 +150,14 @@ public:
         if (commandLine.trim() == "--mixer-workflow-test") {
             workflow_ = desktop::testing::startMixerWorkflow([this](bool passed, juce::String report) {
                 std::cout << report << '\n'; setApplicationReturnValue(passed ? 0 : 1); quit();
+            });
+            return;
+        }
+        if (commandLine.trim() == "--midi-step-workflow-test") {
+            workflow_ = desktop::testing::startMidiStepWorkflow([this](bool passed, juce::String report) {
+                std::cout << report << '\n';
+                setApplicationReturnValue(passed ? 0 : 1);
+                quit();
             });
             return;
         }

@@ -12,6 +12,8 @@
 namespace ayotbi::desktop {
 
 struct WorkspaceLayout;
+class ControlCommands;
+class ControlServer;
 
 // The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
 // the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
@@ -24,8 +26,10 @@ public:
     // Application Support folder for user preferences. Visual tests point this elsewhere to keep user settings intact.
     static inline juce::String settingsFolder { "Ayotbi" };
 
-    explicit Workspace(juce::File folder, bool demo = false);
+    explicit Workspace(juce::File folder, bool demo = false, bool isolated = false);
     ~Workspace() override;
+
+    void startControl();
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;
@@ -102,6 +106,8 @@ private:
     juce::MenuBarComponent menuBar_ { this };
     DesktopController controller_;
     Timeline timeline_;
+    std::unique_ptr<ControlCommands> controlCommands_;
+    std::unique_ptr<ControlServer> controlServer_;
     SourceControlPanel sourceControl_;
     juce::ApplicationProperties preferences_;
     ShortcutSettings shortcuts_;

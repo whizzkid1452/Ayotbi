@@ -182,15 +182,62 @@ void DesktopController::logGit(const juce::String& message)
     ++gitLogRevision_;
 }
 
+std::optional<model::ValidationIssue> DesktopController::editBlocker() const
+{
+    if (editingLocked()) return model::ValidationIssue { "request", "editing_locked", "진행 중인 작업을 마치거나 읽기 전용 청취를 종료한 뒤 편집해주세요." };
+    if (preparingRuntime_) return model::ValidationIssue { "request", "session_busy", "실행 후보 준비를 마친 뒤 편집해주세요." };
+    if (checkpointPending_) return model::ValidationIssue { "request", "checkpoint_pending", "요청 기록 전환 중입니다. 완료 후 편집을 다시 시도해주세요." };
+    if (automationRecording()) return model::ValidationIssue { "request", "automation_recording", "오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요." };
+    if (inputActive()) return model::ValidationIssue { "request", "input_active", "입력 모니터링·녹음을 먼저 정지해주세요." };
+    return std::nullopt;
+}
+
 bool DesktopController::execute(model::EditAction action, std::optional<model::Id> undoGroup)
 {
-    if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료한 뒤 편집해주세요.")); return false; }
-    if (preparingRuntime_) { changed(juce::String::fromUTF8("실행 후보 준비를 마친 뒤 편집해주세요.")); return false; }
-    if (checkpointPending_) { changed(juce::String::fromUTF8("요청 기록 전환 중입니다. 완료 후 편집을 다시 시도해주세요.")); return false; }
-    if (automationRecording()) { changed(juce::String::fromUTF8("오토메이션 기록을 완료하거나 취소한 뒤 편집해주세요.")); return false; }
-    if (inputActive()) { changed(juce::String::fromUTF8("입력 모니터링·녹음을 먼저 정지해주세요.")); return false; }
+    if (const auto issue = editBlocker()) {
+        changed(juce::String::fromUTF8(issue->message.c_str()));
+        return false;
+    }
     if (!applyPluginParameterEdits()) return false;
-    if (session_->editor().requestCapacityReached()) { startRecoverySave(true, true); return false; }
+
+    const auto current = snapshot();
+    return commitEdit({ newId(), current.generation, current.revision, std::move(action), 1, std::move(undoGroup) }).accepted;
+}
+
+model::EditPreviewResult DesktopController::previewEdit(const model::EditRequest& request) const
+{
+    if (const auto issue = editBlocker()) return model::ValidationIssues { *issue };
+    if (!pluginParameterEdits_.empty())
+        return model::ValidationIssues { { "request", "plugin_edits_pending", "Wait for pending native plugin edits before planning" } };
+
+    return session_->preview(request);
+}
+
+std::optional<model::EditResult> DesktopController::editResult(const model::Id& generation, const model::Id& requestId) const
+{
+    if (snapshot().generation != generation) return std::nullopt;
+    return session_->editor().resultFor(requestId);
+}
+
+model::EditResult DesktopController::executeEdit(const model::EditRequest& request)
+{
+    const auto current = snapshot();
+    // Replays still pass through Editor's fingerprint check, including during a checkpoint.
+    if (editResult(request.generation, request.requestId)) return session_->execute(request);
+    if (const auto issue = editBlocker()) return { false, current.revision, {}, { *issue } };
+    if (!pluginParameterEdits_.empty())
+        return { false, current.revision, {}, { { "request", "plugin_edits_pending", "Wait for pending native plugin edits before applying" } } };
+
+    return commitEdit(request);
+}
+
+model::EditResult DesktopController::commitEdit(const model::EditRequest& request)
+{
+    if (session_->editor().requestCapacityReached() && !editResult(request.generation, request.requestId)) {
+        const auto revision = snapshot().revision;
+        startRecoverySave(true, true);
+        return { false, revision, {}, { { "request", "request_capacity", "Request history is full and a checkpoint was requested" } } };
+    }
 
     const auto openEditors = openPluginEditors();
     const auto current = snapshot();
@@ -199,11 +246,11 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     const auto* previousRuntime = &session_->runtime();
     const auto result = [&] {
         juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
-        return session_->execute({ newId(), current.generation, current.revision, std::move(action), 1, std::move(undoGroup) });
+        return session_->execute(request);
     }();
     if (!result.accepted) {
-        changed(result.errors.empty() ? juce::String::fromUTF8("편집 실패") : juce::String(result.errors.front().message));
-        return false;
+        changed(result.errors.empty() ? juce::String::fromUTF8("편집 실패") : juce::String::fromUTF8(result.errors.front().message.c_str()));
+        return result;
     }
     const bool replaced = &session_->runtime() != previousRuntime;
     if (!result.changedPaths.empty()) pristine_ = false;
@@ -221,7 +268,7 @@ bool DesktopController::execute(model::EditAction action, std::optional<model::I
     }
     changed(juce::String::fromUTF8("편집 반영됨"));
     if (replaced && wasPlaying && !playing()) { playbackRequest_.reset(); playPause(); }
-    return true;
+    return result;
 }
 
 bool DesktopController::editTempo(double bpm, const model::ProjectSnapshot& expected, model::Ticks position)

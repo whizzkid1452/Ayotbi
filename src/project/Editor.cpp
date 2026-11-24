@@ -309,6 +309,14 @@ Editor::Editor(Project project, Id generation, std::size_t undoLimit, std::size_
 }
 
 ProjectSnapshot Editor::snapshot() const { return { history_[cursor_], generation_, revision_ }; }
+
+std::optional<EditResult> Editor::resultFor(const Id& requestId) const
+{
+    const auto found = requests_.find(requestId);
+    if (found == requests_.end()) return std::nullopt;
+    return found->second.result;
+}
+
 bool Editor::canUndo() const { return cursor_ != 0; }
 bool Editor::canRedo() const { return cursor_ + 1 < history_.size(); }
 

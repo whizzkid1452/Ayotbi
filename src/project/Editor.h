@@ -92,6 +92,7 @@ public:
     // Checks a candidate against the current model without preparing a runtime or recording the request.
     [[nodiscard]] EditPreviewResult preview(const EditRequest&) const;
     [[nodiscard]] EditResult execute(const EditRequest&, const SnapshotValidator& prepare = {});
+    [[nodiscard]] std::optional<EditResult> resultFor(const Id& requestId) const;
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
     [[nodiscard]] std::set<std::string> referencedContent() const;

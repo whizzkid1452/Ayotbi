@@ -1,5 +1,6 @@
 #include "MidiWorkflow.h"
 #include "project/PunchEdit.h"
+#include "project/TakeEdit.h"
 #include "engine/MidiRecording.h"
 #include "plugins/PluginCatalogue.h"
 #include "render/RenderJob.h"
@@ -125,7 +126,9 @@ private:
         edit().getTransport().setPosition(tracktion::TimePosition::fromSeconds(0));
         const auto countIn = phase_ == 0 ? engine::RecordingCountIn::twoBars : engine::RecordingCountIn::off;
         const auto stopAt = phase_ == 5 ? std::optional(0.4) : std::nullopt;
-        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn, stopAt);
+        const auto cycle = phase_ == 7 ? std::optional(tracktion::TimeRange {
+            tracktion::TimePosition::fromSeconds(0), tracktion::TimePosition::fromSeconds(2) }) : std::nullopt;
+        const auto started = recorder_->start(edit(), session_->editor().snapshot(), inputId_, "midi", record, countIn, stopAt, cycle);
         require(started.wasOk(), started.getErrorMessage().toStdString());
         if (phase_ == 0) require(edit().getNumCountInBeats() == 8, "MIDI recording did not configure two count-in bars");
     }
@@ -192,7 +195,8 @@ private:
                 observedCountIn_ = true;
             if (injection_.load() == -1 && transport.isPlaying() && (phase_ != 0 || transport.getPosition().inSeconds() >= 0.0))
                 injection_.store(phase_);
-            if (phase_ != 5 && !stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= (phase_ == 2 ? 50 : 100)) {
+            const int stopFrame = phase_ == 7 ? 825 : phase_ == 2 ? 50 : 100;
+            if (phase_ != 5 && !stopped_ && observedInjection_.load() == phase_ && injection_.load() >= 0 && frame_.load() >= stopFrame) {
                 if (phase_ == 0 || phase_ == 1) {
                     const auto progress = stored(recorder_->recoveryBackup()); require(progress.has_value(), "Ongoing MIDI recovery is missing");
                     storage::RecoveryRecord checkpoint; checkpoint.source = session_->editor().snapshot(); checkpoint.kind = storage::RecoveryKind::midiTake;
@@ -265,8 +269,57 @@ private:
                 verifyPackedPadRecording(beat);
                 require(session_->execute({ "undo-beat", "pad-input", 1, project::Undo {} }).accepted
                     && session_->editor().snapshot().project->midiClips.empty(), "One undo did not restore the empty drum track");
+                phase_ = 7;
+                stopping_.store(false);
+                prepareNextAudio();
+                startTake(true);
+                return;
+            } else if (phase_ == 7) {
+                require(!result.error && !result.interrupted && result.commands.commands.size() == 6 && result.backups.size() == 1,
+                    result.error ? result.error->message : "Loop did not retain three ordered MIDI passes");
+                for (std::size_t pass = 0; pass < 3; ++pass) {
+                    const auto& pattern = std::get<project::Put<project::Pattern>>(result.commands.commands[2 * pass]).value;
+                    const auto& clip = std::get<project::Put<project::MidiClip>>(result.commands.commands[2 * pass + 1]).value;
+                    const int pitch = 36 + static_cast<int>(pass) * 2;
+                    require(pattern.notes.size() == 1 && pattern.notes.begin()->second.pitch == pitch && clip.position.value == 0
+                        && clip.length == pattern.length, "MIDI note was assigned to the wrong loop pass");
+                    require(pass < 2 ? clip.length.value == 3840 : clip.length.value > 400 && clip.length.value < 1400,
+                        "A complete or partial MIDI pass has the wrong duration");
+                }
+                stopAudio();
+                auto commands = result.commands;
+                const auto take = project::groupMidiCycle(commands, { {}, { 3840 } }, "cycle-group");
+                const auto before = session_->editor().snapshot();
+                require(take && take->group && session_->execute({
+                    "capture-cycle", before.generation, before.revision, std::move(commands) }).accepted,
+                    "Three MIDI passes did not produce one take group");
+                const auto recorded = session_->editor().snapshot();
+                const auto& group = recorded.project->takeGroups.at("cycle-group");
+                require(group.takeOrder.size() == 3 && group.sections.front().takeId == group.takeOrder[1],
+                    "The default MIDI comp did not select the last complete pass");
+                const auto selected = project::planTakeEdit(*recorded.project,
+                    project::UseWholeTake { "cycle-group", group.takeOrder[0] });
+                require(std::holds_alternative<project::Apply>(selected) && session_->execute({
+                    "other-cycle-pass", recorded.generation, recorded.revision, std::get<project::Apply>(selected) }).accepted,
+                    "An original MIDI recording pass could not be selected");
+
+                const auto chosen = session_->editor().snapshot();
+                const auto active = chosen.project->takeGroups.at("cycle-group").sections.front().takeId;
+                require(active == group.takeOrder[0], "The chosen recording pass was not activated");
+                const auto saved = stored(store_.save(chosen, stored(store_.load()).documentHash));
+                const auto reopened = stored(store_.load());
+                require(reopened.documentHash == saved.documentHash && reopened.project == *chosen.project,
+                    "Reopening lost the selected pass, partial take, or MIDI events");
+                const auto& clip = group.midiTakes.at(active);
+                const auto note = recorded.project->patterns.at(clip.patternId).notes.begin()->second;
+                const auto noteFrame = static_cast<int>(std::llround(project::secondsAtTicks(reopened.project, note.position) * 48000));
+                const auto heard = render(edit(), folder_.getChildFile("cycle-selected.wav"));
+                require(heard.getSample(0, noteFrame + 384) > 0.05f, "The selected raw kick pass was not audible");
+                require(session_->execute({ "undo-pass-select", chosen.generation, chosen.revision, project::Undo {} }).accepted
+                    && session_->execute({ "undo-cycle", chosen.generation, chosen.revision + 1, project::Undo {} }).accepted
+                    && *session_->editor().snapshot().project == *before.project, "The MIDI take group was not an atomic undo step");
                 stopTimer();
-                completion_(true, "MIDI recording, recovery, hosted punch and two-pad drum performance passed");
+                completion_(true, "MIDI recording, recovery, hosted punch, two-pad drum performance, and three loop passes passed");
                 return;
             } else {
                 require(result.interrupted && result.backups.empty(), "Disconnected monitoring did not stop without recording");
@@ -367,7 +420,13 @@ private:
             while (!stopping_.load()) {
                 const int injection = injection_.load(); if (injection != observed) { observed = injection; frame = 0; }
                 audio.clear(); midi.clear();
-                if (injection == 6) {
+                if (injection == 7) {
+                    const auto pass = frame / 375;
+                    const auto offset = frame % 375;
+                    const auto pitch = 36 + pass * 2;
+                    if (offset == 30) midi.addEvent(juce::MidiMessage::noteOn(1, pitch, static_cast<juce::uint8>(104)), 19);
+                    if (offset == 40) midi.addEvent(juce::MidiMessage::noteOff(1, pitch), 26);
+                } else if (injection == 6) {
                     if (frame == 16) midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(120)), 0);
                     if (frame == 20) midi.addEvent(juce::MidiMessage::noteOff(1, 36), 0);
                     if (frame == 60) midi.addEvent(juce::MidiMessage::noteOn(1, 38, static_cast<juce::uint8>(120)), 0);

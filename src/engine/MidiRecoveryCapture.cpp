@@ -2,10 +2,13 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ayotbi::engine {
-MidiRecoveryCapture::MidiRecoveryCapture(tracktion::engine::InputDeviceInstance& instance, project::ProjectSnapshot source)
-    : packets_(std::make_unique<std::array<Packet, queueSize>>()), instance_(&instance), context_(instance.context), source_(std::move(source))
+MidiRecoveryCapture::MidiRecoveryCapture(tracktion::engine::InputDeviceInstance& instance, project::ProjectSnapshot source,
+    std::optional<tracktion::TimeRange> cycle)
+    : packets_(std::make_unique<std::array<Packet, queueSize>>()), instance_(&instance), context_(instance.context),
+      source_(std::move(source)), cycle_(cycle)
 { instance.addConsumer(this); }
 MidiRecoveryCapture::~MidiRecoveryCapture() { if (instance_) instance_->removeConsumer(this); }
 void MidiRecoveryCapture::handleIncomingMidiMessage(const juce::MidiMessage& message, tracktion::engine::MPESourceID)
@@ -18,6 +21,30 @@ void MidiRecoveryCapture::handleIncomingMidiMessage(const juce::MidiMessage& mes
     auto& packet = (*packets_)[static_cast<std::size_t>(write.blockSize1 ? write.startIndex1 : write.startIndex2)]; packet.seconds = seconds; packet.size = size;
     std::memcpy(packet.bytes.data(), message.getRawData(), static_cast<std::size_t>(size));
 }
+std::optional<project::Ticks> MidiRecoveryCapture::recordingTick(double seconds) const
+{
+    if (!std::isfinite(seconds)) return {};
+    const auto& project = *source_.project;
+    if (!cycle_) return project::ticksAtSeconds(project, std::max(0.0, seconds));
+
+    const auto beginSeconds = cycle_->getStart().inSeconds();
+    const auto duration = cycle_->getLength().inSeconds();
+    const auto begin = project::ticksAtSeconds(project, beginSeconds);
+    const auto end = project::ticksAtSeconds(project, cycle_->getEnd().inSeconds());
+    if (!begin || !end || *begin >= *end || duration <= 0.0) return {};
+
+    const auto elapsed = std::max(0.0, seconds - beginSeconds);
+    const auto completed = std::floor(elapsed / duration);
+    if (completed >= static_cast<double>(std::numeric_limits<std::int64_t>::max())) return {};
+
+    const auto pass = static_cast<std::int64_t>(completed);
+    const auto local = project::ticksAtSeconds(project, beginSeconds + std::fmod(elapsed, duration));
+    const auto span = end->value - begin->value;
+    if (!local || pass > (std::numeric_limits<std::int64_t>::max() - local->value) / span) return {};
+
+    return project::Ticks { local->value + pass * span };
+}
+
 void MidiRecoveryCapture::drain()
 {
     if (!origin_) return;
@@ -26,7 +53,8 @@ void MidiRecoveryCapture::drain()
     read.forEach([&](int index) {
         const auto& packet = (*packets_)[static_cast<std::size_t>(index)];
         if (bytes_ + static_cast<std::size_t>(packet.size) > 8 * 1024 * 1024 || messages_.getNumEvents() >= 100000 || !std::isfinite(packet.seconds)) { failed_.store(true); return; }
-        const auto ticks = project::ticksAtSeconds(*source_.project, std::max(0.0, packet.seconds));
+        if (cycle_ && packet.seconds < cycle_->getStart().inSeconds()) return;
+        const auto ticks = recordingTick(packet.seconds);
         if (!ticks) { failed_.store(true); return; }
         const auto relative = std::max(0.0, static_cast<double>(ticks->value - origin_->value) * 960.0 / source_.project->ticksPerQuarter);
         messages_.addEvent(juce::MidiMessage(packet.bytes.data(), packet.size, relative)); bytes_ += static_cast<std::size_t>(packet.size);

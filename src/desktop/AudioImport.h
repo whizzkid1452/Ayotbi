@@ -1,6 +1,7 @@
 #pragma once
 
 #include "project/PunchEdit.h"
+#include "project/TakeEdit.h"
 #include "storage/ProjectStore.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -36,10 +37,7 @@ struct AudioCaptureOptions {
     std::optional<CycleCapture> cycle;
 };
 
-struct RecordedTakeSelection {
-    project::Id track, take;
-    std::optional<project::Id> group;
-};
+using project::RecordedTakeSelection;
 
 struct ImportedRecording {
     project::Apply edit;

@@ -235,7 +235,7 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
-    controller_.onAudioTakesCommitted = [this](const std::vector<RecordedTakeSelection>& takes) {
+    controller_.onTakesCommitted = [this](const std::vector<RecordedTakeSelection>& takes) {
         if (takes.empty()) return;
         const auto selected = std::ranges::find(takes, timeline_.selectedTrack(), &RecordedTakeSelection::track);
         const auto& take = selected == takes.end() ? takes.front() : *selected;
@@ -295,7 +295,7 @@ Workspace::~Workspace()
     stopTimer();
     releaseComputerKeys();
     controller_.onChange = {};
-    controller_.onAudioTakesCommitted = {};
+    controller_.onTakesCommitted = {};
     controller_.onMissingMedia = {};
     controller_.onMissingPlugins = {};
     controller_.onHistoryShortcut = {};

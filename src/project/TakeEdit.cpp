@@ -188,6 +188,31 @@ bool isTakeObjectId(const Project& project, const Id& id)
     });
 }
 
+std::optional<RecordedTakeSelection> groupMidiCycle(Apply& edit, TakeRange loop, const Id& groupId)
+{
+    TakeGroup group;
+    Id selected;
+    for (const auto& command : edit.commands) {
+        const auto* clip = std::get_if<Put<MidiClip>>(&command);
+        if (!clip) continue;
+
+        group.trackId = clip->value.trackId;
+        group.takeOrder.push_back(clip->id);
+        group.midiTakes.emplace(clip->id, clip->value);
+        if (selected.empty() || clip->value.length.value == loop.end.value - loop.begin.value) selected = clip->id;
+    }
+    if (selected.empty()) return {};
+    if (group.takeOrder.size() == 1) return RecordedTakeSelection { group.trackId, selected, {} };
+
+    const RecordedTakeSelection selection { group.trackId, selected, groupId };
+    const auto end = Ticks { loop.begin.value + group.midiTakes.at(selected).length.value };
+    group.captureGroup = groupId;
+    group.sections.push_back({ selected, loop.begin, end, true });
+    std::erase_if(edit.commands, [](const auto& command) { return std::holds_alternative<Put<MidiClip>>(command); });
+    edit.commands.emplace_back(Put<TakeGroup> { groupId, std::move(group) });
+    return selection;
+}
+
 TakeEditResult planTakeEdit(const Project& project, const TakeEdit& edit)
 {
     return std::visit([&](const auto& operation) -> TakeEditResult {

@@ -299,7 +299,7 @@ public:
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
     std::function<void()> onMissingMedia;
-    std::function<void(const std::vector<RecordedTakeSelection>&)> onAudioTakesCommitted;
+    std::function<void(const std::vector<RecordedTakeSelection>&)> onTakesCommitted;
     std::function<void(const project::Project&, const project::MissingPluginImpact&)> onMissingPlugins;
     std::function<std::optional<bool>(const juce::KeyPress&)> onHistoryShortcut;
 
@@ -427,6 +427,7 @@ private:
     std::array<unsigned, 128> keyboardNotes_ {};
     std::vector<engine::MidiBackup> midiBackups_;
     project::MidiCaptureOptions midiCaptureOptions_;
+    std::optional<project::TakeRange> midiCycle_;
     bool busy_ = false;
     bool mediaMoving_ = false;
     bool pristine_ = true;

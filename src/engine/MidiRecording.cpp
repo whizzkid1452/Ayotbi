@@ -1,7 +1,9 @@
 #include "MidiRecording.h"
+#include "AudioRecording.h"
 #include "DeviceUpdates.h"
 #include "MidiRecoveryCapture.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace ayotbi::engine {
@@ -84,13 +86,68 @@ void appendTake(MidiRecordingResult& result, te::MidiClip& clip, const project::
     result.commands.commands.push_back(project::Put<project::Pattern> { patternId, pattern });
     result.commands.commands.push_back(project::Put<project::MidiClip> { newId(), { trackId, patternId, *position, {}, pattern.length } });
 }
+
+void appendCyclePasses(MidiRecordingResult& result, MidiRecoveryCapture& capture, const project::Project& project,
+    const project::Id& track, tracktion::TimeRange cycle, double stoppedAt)
+{
+    using project::Ticks;
+    const auto begin = capture.origin();
+    const auto end = project::ticksAtSeconds(project, cycle.getEnd().inSeconds());
+    const auto stopped = capture.recordingTick(stoppedAt);
+    if (!end || !stopped || *end <= begin || *stopped <= begin) return;
+
+    const auto span = end->value - begin.value;
+    const auto total = stopped->value - begin.value;
+    auto sequence = capture.messages();
+    sequence.updateMatchedPairs();
+    std::map<std::int64_t, project::Pattern> passes;
+    constexpr std::size_t eventLimit = 100000;
+    std::size_t events = 0;
+    int order = 0;
+    const auto ticks = [&](double midiTick) {
+        return std::clamp<std::int64_t>(std::llround(midiTick * project.ticksPerQuarter / 960.0), 0, total);
+    };
+    for (int index = 0; index < sequence.getNumEvents(); ++index) {
+        const auto* event = sequence.getEventPointer(index);
+        const auto& message = event->message;
+        const auto start = ticks(message.getTimeStamp());
+        if (start >= total || message.isNoteOff()) continue;
+        if (message.isNoteOn()) {
+            const auto finish = event->noteOffObject ? ticks(event->noteOffObject->message.getTimeStamp()) : total;
+            for (auto from = start; from < finish;) {
+                if (++events > eventLimit) throw std::runtime_error("MIDI 루프의 노트와 표현 이벤트가 100,000개를 넘었습니다.");
+                const auto pass = from / span;
+                const auto local = from % span;
+                const auto length = std::min(finish - from, span - local);
+                passes[pass].notes.emplace(newId(), project::Note { { local }, { length }, message.getNoteNumber(), message.getVelocity() });
+                from += length;
+            }
+        } else if (message.isController() || message.isPitchWheel()) {
+            if (++events > eventLimit) throw std::runtime_error("MIDI 루프의 노트와 표현 이벤트가 100,000개를 넘었습니다.");
+            const auto controller = message.isPitchWheel() ? -1 : message.getControllerNumber();
+            const auto value = message.isPitchWheel() ? message.getPitchWheelValue() : message.getControllerValue();
+            passes[start / span].controls.emplace(newId(), project::MidiControl { { start % span }, controller, value, order++ });
+        } else if (message.isSysEx() || message.isProgramChange() || message.isAftertouch() || message.isChannelPressure()) {
+            throw std::runtime_error("프로그램 변경·압력·SysEx가 포함된 연주는 MIDI 원본 백업에서 확인해주세요.");
+        }
+    }
+
+    for (auto& [pass, pattern] : passes) {
+        pattern.length = Ticks { std::min(span, total - pass * span) };
+        const auto id = newId();
+        const auto length = pattern.length;
+        result.commands.commands.emplace_back(project::Put<project::Pattern> { id, std::move(pattern) });
+        result.commands.commands.emplace_back(project::Put<project::MidiClip> { newId(), { track, id, begin, {}, length } });
+    }
+}
 }
 
 MidiRecording::MidiRecording(te::Engine& engine) : engine_(engine) {}
 MidiRecording::~MidiRecording() { onFinished = {}; detach(); }
 
 juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot& source,
-    const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn, std::optional<double> stopAtSeconds)
+    const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn,
+    std::optional<double> stopAtSeconds, std::optional<tracktion::TimeRange> cycle)
 {
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 MIDI 입력 중입니다."));
     const auto track = source.project->tracks.find(trackId);
@@ -99,6 +156,9 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     if (stopAtSeconds && (!record || !std::isfinite(*stopAtSeconds) || *stopAtSeconds > 86400
         || *stopAtSeconds <= edit.getTransport().getPosition().inSeconds()))
         return juce::Result::fail(juce::String::fromUTF8("펀치 종료 위치가 유효하지 않습니다."));
+    if (cycle && (!record || stopAtSeconds || cycle->getStart().inSeconds() < 0 || cycle->getEnd().inSeconds() > 86400
+        || cycle->getLength().inSeconds() < minCycleRecordingSeconds))
+        return juce::Result::fail(juce::String::fromUTF8("MIDI 루프 녹음 구간은 2초 이상이어야 합니다."));
 
     auto& devices = engine_.getDeviceManager(); flushDeviceUpdates(engine_);
     auto input = devices.findMidiInputDeviceForID(inputId);
@@ -116,7 +176,12 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     input_->mergeRecordings = false; input_->replaceExistingClips = false; input_->recordToNoteAutomation = false;
     flushDeviceUpdates(engine_);
     auto& transport = edit.getTransport();
-    transport.looping = false;
+    cycle_ = cycle;
+    transport.looping = cycle.has_value();
+    if (cycle) {
+        transport.setLoopRange(*cycle);
+        transport.setPosition(cycle->getStart());
+    }
     edit.setCountInMode(countInMode(countIn, record));
     transport.ensureContextAllocated();
     bool assigned = false;
@@ -158,6 +223,10 @@ void MidiRecording::stop()
 {
     if (!edit_) return;
     stopRequested_ = true;
+    if (cycle_) {
+        if (const auto* context = edit_->getTransport().getCurrentPlaybackContext())
+            cycleStop_ = context->getUnloopedPosition().inSeconds();
+    }
     if (start_) { start_.reset(); pending_ = MidiRecordingResult {}; startTimerHz(10); }
     edit_->getTransport().stop(false, false); panic();
     if (!record_) pending_ = MidiRecordingResult {};
@@ -166,6 +235,8 @@ void MidiRecording::stop()
 void MidiRecording::detach()
 {
     stopAtSeconds_.reset();
+    cycle_.reset();
+    cycleStop_.reset();
     stopTimer(); start_.reset(); latencyGuard_.reset(); recovery_.reset(); recoveryError_.reset();
     if (edit_) {
         edit_->getTransport().stop(false, false); edit_->getTransport().removeListener(this); panic();
@@ -181,7 +252,7 @@ void MidiRecording::recordingAboutToStart(te::InputDeviceInstance& input, te::Ed
         captureStarted_ = true;
         if (record_) {
             try {
-                recovery_ = std::make_unique<MidiRecoveryCapture>(input, source_);
+                recovery_ = std::make_unique<MidiRecoveryCapture>(input, source_, cycle_);
             } catch (const std::exception& error) { recoveryError_ = storage::StoreError { "midi_recovery_capture", error.what(), {} }; }
         }
     }
@@ -191,7 +262,7 @@ void MidiRecording::recordingStarted(te::SyncPoint start, std::optional<tracktio
 {
     if (!recovery_) return;
 
-    const auto origin = project::ticksAtSeconds(*source_.project, start.time.inSeconds());
+    const auto origin = project::ticksAtSeconds(*source_.project, cycle_ ? cycle_->getStart().inSeconds() : start.time.inSeconds());
     if (origin) recovery_->setOrigin(*origin);
     else recoveryError_ = storage::StoreError { "midi_recovery_capture", "MIDI 복구 시작 위치가 유효하지 않습니다.", {} };
 }
@@ -203,7 +274,16 @@ void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditIt
     MidiRecordingResult result; result.interrupted = !stopRequested_;
     try {
         for (auto* clip : clips) if (auto* midi = dynamic_cast<te::MidiClip*>(clip)) {
-            captured_.push_back(clip); appendTake(result, *midi, *source_.project, target_);
+            captured_.push_back(clip);
+            if (!cycle_) appendTake(result, *midi, *source_.project, target_);
+        }
+        if (cycle_ && recovery_) {
+            auto backup = recovery_->snapshot();
+            if (const auto* error = std::get_if<storage::StoreError>(&backup)) result.error = *error;
+            else if (auto& raw = std::get<std::optional<MidiBackup>>(backup); raw) result.backups.push_back(std::move(*raw));
+
+            if (cycleStop_ && !result.interrupted && !result.error && !recovery_->failed())
+                appendCyclePasses(result, *recovery_, *source_.project, target_, *cycle_, *cycleStop_);
         }
     } catch (const std::exception& failure) { result.error = storage::StoreError { "midi_capture", failure.what(), {} }; }
     if (result.error) result.commands.commands.clear();

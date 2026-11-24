@@ -29,16 +29,24 @@ namespace ayotbi {
 
 class MainWindow final : public juce::DocumentWindow {
 public:
-    MainWindow(juce::File folder, bool demo)
+    MainWindow(juce::File folder, bool demo, bool control, bool isolated)
         : DocumentWindow("Ayotbi", desktop::workspaceColours::background, allButtons)
     {
         setUsingNativeTitleBar(true);
-        workspace_ = new desktop::Workspace(std::move(folder), demo);
+        workspace_ = new desktop::Workspace(std::move(folder), demo, isolated);
         setContentOwned(workspace_, true);
         setResizable(true, true);
         setResizeLimits(1100, 620, 3840, 2160);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
+
+        if (control) {
+            try {
+                workspace_->startControl();
+            } catch (const std::exception& error) {
+                juce::Logger::writeToLog("Ayotbi CLI: " + juce::String::fromUTF8(error.what()));
+            }
+        }
     }
 
     void closeButtonPressed() override
@@ -68,6 +76,9 @@ public:
     bool moreThanOneInstanceAllowed() override
     {
         const auto args = getCommandLineParameters().trim();
+#if AYOTBI_DESKTOP_TESTING
+        if (juce::StringArray::fromTokens(args, true).contains("--control-test-instance")) return true;
+#endif
         return args.startsWith("--smoke-test") || args.startsWith("--ui-snapshot") || args.contains("-workflow-test");
     }
 
@@ -223,7 +234,13 @@ public:
             .getChildFile("Ayotbi/Projects").getChildFile(juce::Uuid().toString());
         const auto workspaceIndex = arguments.indexOf("--workspace");
         if (workspaceIndex >= 0 && workspaceIndex + 1 < arguments.size()) folder = juce::File(arguments[workspaceIndex + 1]);
-        mainWindow = std::make_unique<MainWindow>(folder, arguments.contains("--demo"));
+        bool isolated = false;
+#if AYOTBI_DESKTOP_TESTING
+        isolated = arguments.contains("--control-test-instance");
+        if (isolated)
+            desktop::Workspace::settingsFolder = folder.getParentDirectory().getChildFile("preferences").getFullPathName();
+#endif
+        mainWindow = std::make_unique<MainWindow>(folder, arguments.contains("--demo"), arguments.contains("--control"), isolated);
     }
 
     void shutdown() override {

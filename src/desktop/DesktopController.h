@@ -210,6 +210,9 @@ public:
     [[nodiscard]] TransportSettings transportSettings() const;
     void restoreTransportSettings(const TransportSettings&);
     bool execute(project::EditAction, std::optional<project::Id> undoGroup = {});
+    [[nodiscard]] project::EditPreviewResult previewEdit(const project::EditRequest&) const;
+    [[nodiscard]] project::EditResult executeEdit(const project::EditRequest&);
+    [[nodiscard]] std::optional<project::EditResult> editResult(const project::Id& generation, const project::Id& requestId) const;
     bool editMixer(const project::Id& track, MixerValues, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editMasterGain(double gainDb, const project::ProjectSnapshot& expected, std::optional<project::Id> undoGroup = {});
     bool editRouting(const project::RoutingEdit&, const project::ProjectSnapshot& expected);
@@ -315,6 +318,8 @@ private:
     enum class TrackRenderAction { bounce, folderBounce, freeze };
     void renderTrackAudio(std::vector<project::Id>, TrackRenderAction, std::function<void(project::Id)> onComplete = {});
 
+    [[nodiscard]] std::optional<project::ValidationIssue> editBlocker() const;
+    project::EditResult commitEdit(const project::EditRequest&);
     bool applyTimeMapEdit(std::variant<project::Apply, project::ValidationIssues>, const project::ProjectSnapshot& expected);
     struct PluginParameterEdit {
         project::Id generation, pluginId;

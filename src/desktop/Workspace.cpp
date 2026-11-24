@@ -1,4 +1,7 @@
 #include "Workspace.h"
+
+#include "ControlCommands.h"
+#include "ControlServer.h"
 #include "WorkspaceColours.h"
 #include "AudioInputPanel.h"
 #include "InputPanel.h"
@@ -79,7 +82,9 @@ private:
 
 }
 
-Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folder)), timeline_(controller_), sourceControl_(controller_)
+Workspace::Workspace(juce::File folder, bool demo, bool isolated)
+    : controller_(folder, isolated ? folder.getChildFile(".local/pluginCatalogue.xml") : juce::File {}),
+      timeline_(controller_), sourceControl_(controller_)
 {
     setWantsKeyboardFocus(true);
     addAndMakeVisible(menuBar_);
@@ -302,8 +307,26 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     else if (demo) controller_.createDemo();
 }
 
+void Workspace::startControl()
+{
+    if (controlServer_) return;
+
+    auto commands = std::make_unique<ControlCommands>(controller_, timeline_);
+    auto server = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
+        std::string_view method, const control::Json& params) {
+        if (!safe || !safe->controlCommands_)
+            return control::Json { { "ok", false }, { "code", "app_closing" } };
+
+        return safe->controlCommands_->dispatch(method, params);
+    });
+    controlCommands_ = std::move(commands);
+    controlServer_ = std::move(server);
+}
+
 Workspace::~Workspace()
 {
+    controlServer_.reset();
+    controlCommands_.reset();
     stopTimer();
     releaseComputerKeys();
     controller_.onChange = {};

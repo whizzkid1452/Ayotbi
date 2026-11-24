@@ -114,7 +114,22 @@ if(AYOTBI_BUILD_DESKTOP)
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
     )
+    add_library(ayotbi_control_wire STATIC src/control/ControlWire.cpp)
+    target_include_directories(ayotbi_control_wire PUBLIC src)
+    target_compile_definitions(ayotbi_control_wire PRIVATE JUCE_USE_CURL=0)
+    target_link_libraries(ayotbi_control_wire PUBLIC ayotbi_project nlohmann_json::nlohmann_json juce::juce_core)
+    if(APPLE)
+        target_link_libraries(ayotbi_control_wire PRIVATE "-framework Security")
+    elseif(WIN32)
+        target_link_libraries(ayotbi_control_wire PRIVATE bcrypt advapi32)
+    endif()
+
+    add_executable(ayotbi-control src/tools/ControlMain.cpp)
+    target_compile_definitions(ayotbi-control PRIVATE JUCE_USE_CURL=0)
+    target_link_libraries(ayotbi-control PRIVATE ayotbi_control_wire)
+
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
+        src/desktop/ControlServer.cpp src/desktop/ControlCommands.cpp src/control/EditCommands.cpp
         src/desktop/DesktopController.cpp
         src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
@@ -139,7 +154,7 @@ if(AYOTBI_BUILD_DESKTOP)
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0
         TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1 TRACKTION_LOG_ENABLED=1)
     target_link_libraries(Ayotbi PRIVATE
-        ayotbi_session ayotbi_version tracktion::tracktion_engine juce::juce_audio_utils juce::juce_cryptography nlohmann_json::nlohmann_json
+        ayotbi_control_wire ayotbi_session ayotbi_version tracktion::tracktion_engine juce::juce_audio_utils juce::juce_cryptography nlohmann_json::nlohmann_json
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
     )
@@ -199,7 +214,7 @@ if(AYOTBI_BUILD_DESKTOP)
         nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
     add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
 
-    set(ayotbi_package_tools ayotbi-project ayotbi-version ayotbi-build-info)
+    set(ayotbi_package_tools ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control)
     set(ayotbi_sine_package "${CMAKE_CURRENT_BINARY_DIR}/AyotbiSine_artefacts/$<CONFIG>/VST3/Ayotbi Sine.vst3")
     if(APPLE)
         install(TARGETS Ayotbi BUNDLE DESTINATION "." COMPONENT Desktop)
@@ -224,6 +239,10 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiEngineProbe PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_recommended_config_flags)
 
     if(BUILD_TESTING)
+        target_compile_definitions(ayotbi-control PRIVATE AYOTBI_CONTROL_TESTING=1)
+        target_link_libraries(ayotbi-control PRIVATE ayotbi_process ayotbi_storage)
+        add_test(NAME desktop-control COMMAND ayotbi-control --verify "$<TARGET_FILE:Ayotbi>")
+        set_tests_properties(desktop-control PROPERTIES TIMEOUT 60)
         add_dependencies(Ayotbi ayotbi-process-fixture)
         target_sources(Ayotbi PRIVATE tests/RenderWorkflow.cpp tests/SongWorkflow.cpp tests/ProductionWorkflow.cpp)
         target_sources(Ayotbi PRIVATE tests/VersionWorkflow.cpp tests/UiSnapshot.cpp tests/SourceControlWorkflow.cpp)

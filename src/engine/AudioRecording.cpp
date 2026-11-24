@@ -200,8 +200,10 @@ juce::Result AudioRecording::start(te::Edit& edit, const std::vector<project::Id
 
 void AudioRecording::stop()
 {
-    if (!edit_) return;
+    if (!edit_ || stopRequested_) return;
     stopRequested_ = true;
+    if (onStopping) onStopping();
+
     if (pendingStart_) { pendingStart_.reset(); pending_ = AudioRecordingResult {}; startTimerHz(10); }
     edit_->getTransport().stop(false, false);
     if (!recording_) pending_ = AudioRecordingResult {};

@@ -13,11 +13,13 @@ juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
 
 class AudioInputPanel final : public InputPanel, private juce::Timer {
 public:
-    AudioInputPanel(DesktopController& controller, TrackSelection selection, std::function<std::vector<project::Id>()> armed)
-        : controller_(controller), selection_(std::move(selection)), armed_(std::move(armed)), choices_(controller.audioDeviceChoices())
+    AudioInputPanel(DesktopController& controller, TrackSelection selection, std::function<std::vector<project::Id>()> armed,
+        std::function<project::Id()> armedMidi)
+        : controller_(controller), selection_(std::move(selection)), armed_(std::move(armed)), armedMidi_(std::move(armedMidi)),
+          choices_(controller.audioDeviceChoices())
     {
         getProperties().set("detailFlexible", true);
-        getProperties().set("detailMinimumHeight", 452);
+        getProperties().set("detailMinimumHeight", 504);
         addAndMakeVisible(heading_);
         heading_.setFont(workspaceColours::titleFont());
         const char* names[] { "드라이버", "입력 장치", "출력 장치", "녹음 대상", "입력 채널", "카운트인", "샘플레이트", "버퍼", "추가 보정 (ms)" };
@@ -42,7 +44,12 @@ public:
         range_.setTitle(tr("루프와 펀치 범위"));
         addAndMakeVisible(hint_);
         hint_.setColour(juce::Label::textColourId, workspaceColours::secondary);
-        setSize(820, 452);
+        addAndMakeVisible(midiInput_);
+        midiInput_.setTitle(tr("동시 녹음 MIDI 입력 장치"));
+        midiInput_.setTextWhenNothingSelected(tr("MIDI 입력 장치 선택"));
+        addAndMakeVisible(midiTarget_);
+        midiTarget_.setColour(juce::Label::textColourId, workspaceColours::secondary);
+        setSize(820, 504);
         for (auto* combo : { &type_, &input_, &output_, &target_, &channels_, &sampleRate_, &blockSize_ }) addAndMakeVisible(combo);
         type_.setTitle(juce::String::fromUTF8("오디오 드라이버")); input_.setTitle(juce::String::fromUTF8("입력 장치"));
         output_.setTitle(juce::String::fromUTF8("출력 장치")); target_.setTitle(juce::String::fromUTF8("녹음 트랙"));
@@ -118,6 +125,9 @@ public:
         auto target = area.removeFromTop(28);
         newTrack_.setBounds(target.removeFromLeft(90));
         mapping_.setBounds(target);
+        auto midiRow = area.removeFromTop(52);
+        midiTarget_.setBounds(midiRow.removeFromTop(20));
+        midiInput_.setBounds(midiRow.removeFromTop(28));
         area.removeFromTop(5);
         auto range = area.removeFromTop(28);
         punch_.setBounds(range.removeFromLeft(88));
@@ -199,7 +209,32 @@ private:
         if (selected.size() > 1) configuration.channels = static_cast<int>(selected.size());
         else selected = { targets_[static_cast<std::size_t>(index)] };
 
-        controller_.startInput(configuration, std::move(selected), record, monitor);
+        std::optional<RecordingMidiInput> midi;
+        if (const auto target = record && armedMidi_ ? armedMidi_() : project::Id {}; !target.empty()) {
+            const auto input = midiInput_.getSelectedItemIndex();
+            if (input < 0 || static_cast<std::size_t>(input) >= midiChoices_.size()) {
+                status_.setText(tr("동시 녹음에 사용할 MIDI 입력 장치를 선택하세요."), juce::dontSendNotification);
+                return;
+            }
+            midi = RecordingMidiInput { midiChoices_[static_cast<std::size_t>(input)].id, target };
+        }
+        controller_.startInput(configuration, std::move(selected), record, monitor, std::move(midi));
+    }
+    void updateMidiDevices()
+    {
+        auto choices = controller_.midiDeviceChoices();
+        if (choices == midiChoices_) return;
+
+        const auto index = midiInput_.getSelectedItemIndex();
+        const auto previous = index >= 0 && static_cast<std::size_t>(index) < midiChoices_.size()
+            ? midiChoices_[static_cast<std::size_t>(index)].id : juce::String {};
+        midiChoices_ = std::move(choices);
+        midiInput_.clear(juce::dontSendNotification);
+        for (std::size_t device = 0; device < midiChoices_.size(); ++device) {
+            const auto item = static_cast<int>(device + 1);
+            midiInput_.addItem(midiChoices_[device].name, item);
+            if (midiChoices_[device].id == previous) midiInput_.setSelectedId(item, juce::dontSendNotification);
+        }
     }
     void timerCallback() override
     {
@@ -209,6 +244,14 @@ private:
         for (auto* control : std::initializer_list<juce::Component*> { &type_, &input_, &output_, &target_, &channels_,
                  &countIn_, &sampleRate_, &blockSize_, &adjustment_, &monitor_, &punch_, &loop_ })
             control->setEnabled(available);
+        const auto midi = armedMidi_ ? armedMidi_() : project::Id {};
+        if (available && !midi.empty()) updateMidiDevices();
+        midiInput_.setEnabled(available && !midi.empty());
+        const auto current = controller_.snapshot();
+        midiTarget_.setText(midi.empty() ? tr("MIDI 트랙에서 R을 눌러 동시 녹음에 추가하세요.")
+            : tr("동시 녹음 MIDI 대상 · ") + juce::String::fromUTF8(current.project->tracks.at(midi).name.c_str()),
+            juce::dontSendNotification);
+
         const bool recording = controller_.recording();
         heading_.setText(tr(recording ? "녹음 중 · 입력 설정 잠김" : active ? "입력 모니터링 중" : "오디오 입력과 녹음"), juce::dontSendNotification);
         heading_.setColour(juce::Label::textColourId, recording ? workspaceColours::recordColour : workspaceColours::text);
@@ -240,8 +283,8 @@ private:
             mapping_.setVisible(linkedInputs);
             repaint();
         }
-        record_.setButtonText(linkedInputs ? juce::String(armed.size()) + juce::String::fromUTF8("트랙 녹음 시작") : juce::String::fromUTF8("녹음 시작"));
-        record_.setEnabled(canStartInput());
+        record_.setButtonText(!midi.empty() ? tr("오디오·MIDI 녹음") : linkedInputs ? juce::String(armed.size()) + tr("트랙 녹음 시작") : tr("녹음 시작"));
+        record_.setEnabled(canStartInput() && (midi.empty() || midiInput_.getSelectedId() != 0));
         listen_.setEnabled(canStartInput());
         newTrack_.setEnabled(available); stop_.setEnabled(controller_.inputActive());
         recover_.setEnabled(available);
@@ -256,6 +299,8 @@ private:
     DesktopController& controller_;
     TrackSelection selection_;
     std::function<std::vector<project::Id>()> armed_;
+    std::function<project::Id()> armedMidi_;
+    std::vector<MidiDeviceChoice> midiChoices_;
     project::Id lastTrackSelection_;
 
     std::vector<AudioDeviceChoices> choices_;
@@ -264,8 +309,8 @@ private:
     project::Revision revision_ = std::numeric_limits<project::Revision>::max();
     juce::ComboBox type_, input_, output_, target_, channels_, sampleRate_, blockSize_;
     std::array<juce::Label, 9> captions_;
-    juce::Label heading_, range_, hint_;
-    juce::ComboBox countIn_;
+    juce::Label heading_, range_, hint_, midiTarget_;
+    juce::ComboBox countIn_, midiInput_;
     juce::ToggleButton punch_ { tr("펀치") }, loop_ { tr("루프") };
     juce::TextEditor adjustment_;
     juce::ToggleButton monitor_;
@@ -279,9 +324,9 @@ private:
 }
 
 std::unique_ptr<juce::Component> createAudioInputPanel(DesktopController& controller, TrackSelection selection,
-    std::function<std::vector<project::Id>()> armed)
+    std::function<std::vector<project::Id>()> armed, std::function<project::Id()> armedMidi)
 {
-    return std::make_unique<AudioInputPanel>(controller, std::move(selection), std::move(armed));
+    return std::make_unique<AudioInputPanel>(controller, std::move(selection), std::move(armed), std::move(armedMidi));
 }
 
 }

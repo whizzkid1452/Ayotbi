@@ -33,6 +33,7 @@ struct SampleMetadata;
 struct AudioPreviewRange { project::Samples offset, length; };
 struct AudioDeviceChoices { juce::String type; juce::StringArray inputs, outputs; };
 struct MidiDeviceChoice { juce::String id, name; bool operator==(const MidiDeviceChoice&) const = default; };
+struct RecordingMidiInput { juce::String device; project::Id track; };
 struct MixerValues { double gainDb = 0, pan = 0; bool muted = false, solo = false; };
 struct PluginLatencyStatus {
     std::vector<engine::PluginLatency> plugins;
@@ -266,7 +267,8 @@ public:
     void addAudioTrack();
     bool renameTrack(const project::Id&, juce::String name, const project::ProjectSnapshot& expected);
     bool moveTrack(const project::Id&, std::size_t destination, const project::ProjectSnapshot& expected);
-    void startInput(engine::AudioDeviceConfiguration, std::vector<project::Id> targets, bool record, bool monitor);
+    void startInput(engine::AudioDeviceConfiguration, std::vector<project::Id> targets, bool record, bool monitor,
+        std::optional<RecordingMidiInput> midi = {});
     void stopInput();
     void addMidiTrack();
     bool editMidi(const project::MidiEdit&, const project::ProjectSnapshot& expected);
@@ -373,8 +375,14 @@ private:
     void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
     using AudioImportCompletion = std::function<void(DesktopController&, const ImportedAudio&)>;
     void startAudioImport(const juce::File&, bool recover, AudioImportCompletion);
-    void startPermittedInput(const engine::AudioDeviceConfiguration&, const std::vector<project::Id>&, bool record, bool monitor);
+    void startPermittedInput(const engine::AudioDeviceConfiguration&, const std::vector<project::Id>&, bool record, bool monitor,
+        const std::optional<RecordingMidiInput>&);
     void finishInput(engine::AudioRecordingResult);
+    void finishMixedInput();
+    void finalizeAudioInput(engine::AudioRecordingResult, std::optional<engine::MidiRecordingResult>);
+    [[nodiscard]] static storage::StoreResult<ImportedRecording> planRecordedMidi(
+        const project::ProjectSnapshot&, project::Apply, const project::MidiCaptureOptions&,
+        std::optional<project::PunchRange>, std::optional<project::TakeRange>);
     juce::String closeInputDevice();
     bool ensureAudioOutput();
     void startPreview(std::unique_ptr<juce::AudioFormatReader>, juce::String status, std::shared_ptr<juce::TemporaryFile> = {});
@@ -419,6 +427,11 @@ private:
     std::optional<storage::SavedProjectSnapshot> saved_;
     std::optional<std::string> documentHash_;
     std::optional<project::ProjectSnapshot> recordingSource_;
+    struct MixedInputCapture {
+        std::optional<engine::AudioRecordingResult> audio;
+        std::optional<engine::MidiRecordingResult> midi;
+    };
+    std::optional<MixedInputCapture> mixedInput_;
     std::set<project::Id> monitoringTracks_;
     std::vector<project::Id> recordingTargets_;
     juce::File recordingFolder_;

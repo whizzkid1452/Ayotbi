@@ -149,6 +149,21 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn,
     std::optional<double> stopAtSeconds, std::optional<tracktion::TimeRange> cycle)
 {
+    return begin(edit, source, inputId, trackId, record, countIn, stopAtSeconds, cycle, {});
+}
+
+juce::Result MidiRecording::attachToRecording(te::Edit& edit, const project::ProjectSnapshot& source,
+    const juce::String& inputId, const project::Id& trackId, std::optional<tracktion::TimeRange> cycle,
+    std::function<void()> stopTransport)
+{
+    jassert(stopTransport);
+    return begin(edit, source, inputId, trackId, true, RecordingCountIn::off, {}, cycle, std::move(stopTransport));
+}
+
+juce::Result MidiRecording::begin(te::Edit& edit, const project::ProjectSnapshot& source,
+    const juce::String& inputId, const project::Id& trackId, bool record, RecordingCountIn countIn,
+    std::optional<double> stopAtSeconds, std::optional<tracktion::TimeRange> cycle, std::function<void()> stopTransport)
+{
     if (active()) return juce::Result::fail(juce::String::fromUTF8("이미 MIDI 입력 중입니다."));
     const auto track = source.project->tracks.find(trackId);
     if (track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi)
@@ -177,12 +192,15 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     flushDeviceUpdates(engine_);
     auto& transport = edit.getTransport();
     cycle_ = cycle;
-    transport.looping = cycle.has_value();
-    if (cycle) {
-        transport.setLoopRange(*cycle);
-        transport.setPosition(cycle->getStart());
+    stopTransport_ = std::move(stopTransport);
+    if (!stopTransport_) {
+        transport.looping = cycle.has_value();
+        if (cycle) {
+            transport.setLoopRange(*cycle);
+            transport.setPosition(cycle->getStart());
+        }
+        edit.setCountInMode(countInMode(countIn, record));
     }
-    edit.setCountInMode(countInMode(countIn, record));
     transport.ensureContextAllocated();
     bool assigned = false;
     for (auto* instance : edit.getAllInputDevices()) {
@@ -196,12 +214,18 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
     if (!assigned) { detach(); return juce::Result::fail(juce::String::fromUTF8("MIDI 입력을 트랙에 연결하지 못했습니다.")); }
     stopAtSeconds_ = stopAtSeconds;
     startedMs_ = juce::Time::getMillisecondCounterHiRes();
+    // An attached input must listen before the audio owner starts the shared transport.
+    if (stopTransport_) transport.addListener(this);
+
     start_ = std::make_shared<PendingStart>();
     juce::MessageManager::callAsync([weak = juce::WeakReference(this), request = start_] {
         if (!weak || !weak->edit_ || weak->start_ != request) return;
         weak->start_.reset(); weak->edit_->dispatchPendingUpdatesSynchronously();
-        auto& ready = weak->edit_->getTransport(); ready.addListener(weak.get());
-        if (weak->record_) ready.record(false); else ready.play(false);
+        if (!weak->stopTransport_) {
+            auto& ready = weak->edit_->getTransport();
+            ready.addListener(weak.get());
+            if (weak->record_) ready.record(false); else ready.play(false);
+        }
         try { weak->latencyGuard_.arm(*weak->edit_); }
         catch (const std::exception&) {
             weak->latencyGuard_.invalidate();
@@ -222,19 +246,32 @@ void MidiRecording::panic()
 void MidiRecording::stop()
 {
     if (!edit_ || stopRequested_) return;
+    if (stopTransport_) {
+        stopTransport_();
+        return;
+    }
+
+    transportStopping();
+    edit_->getTransport().stop(false, false);
+    panic();
+    if (!record_) pending_ = MidiRecordingResult {};
+}
+
+void MidiRecording::transportStopping()
+{
+    if (!edit_ || stopRequested_) return;
     stopRequested_ = true;
     if (cycle_) {
         if (const auto* context = edit_->getTransport().getCurrentPlaybackContext())
             cycleStop_ = context->getUnloopedPosition().inSeconds();
     }
     if (start_) { start_.reset(); pending_ = MidiRecordingResult {}; startTimerHz(10); }
-    edit_->getTransport().stop(false, false); panic();
-    if (!record_) pending_ = MidiRecordingResult {};
 }
 
 void MidiRecording::detach()
 {
     stopAtSeconds_.reset();
+    stopTransport_ = {};
     cycle_.reset();
     cycleStop_.reset();
     stopTimer(); start_.reset(); latencyGuard_.reset(); recovery_.reset(); recoveryError_.reset();

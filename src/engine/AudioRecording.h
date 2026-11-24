@@ -68,6 +68,7 @@ public:
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }
     [[nodiscard]] bool recording() const { return recording_; }
+    std::function<void()> onStopping;
     std::function<void(AudioRecordingResult)> onFinished;
 
 private:

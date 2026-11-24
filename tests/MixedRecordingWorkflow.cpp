@@ -280,7 +280,39 @@ private:
                     "Mixed loop dropped the full or partial pass");
                 require(controller_->execute(project::Undo {}) && *controller_->snapshot().project == *before_,
                     "Mixed loop did not undo both take groups together");
-                finish(true, "Shared count-in, linear and loop recording, Undo, reopen and disconnect recovery passed");
+                require(controller_->setPlaybackLoop(punch_.begin, punch_.end), "Could not set the shared punch range");
+                controller_->togglePlaybackLoop();
+                controller_->togglePunchRecording();
+                controller_->seek(0.07);
+                begin(false);
+                stage_ = Stage::punchInput;
+                return;
+            }
+            case Stage::punchInput:
+                if (!controller_->playing() || controller_->positionSeconds() < 0.16) return;
+
+                inject_.store(5);
+                stage_ = Stage::punchPublished;
+                return;
+            case Stage::punchPublished: {
+                if (controller_->inputActive() || controller_->busy()) return;
+
+                require(completedNotes_.load() == 5, "Punch stopped before the recorded note ended");
+                const auto current = controller_->snapshot();
+                const auto& project = *current.project;
+                const auto capturedInRange = [&](const auto& clips, const auto& originals) {
+                    return std::ranges::any_of(clips, [&](const auto& item) {
+                        const auto range = project::clipTickRange(project, item.second);
+                        return !originals.contains(item.first) && range && range->begin == punch_.begin && range->end <= punch_.end;
+                    });
+                };
+                require(capturedInRange(project.audioClips, before_->audioClips) && capturedInRange(project.midiClips, before_->midiClips),
+                    "Shared punch did not stop and publish both inputs in range");
+                require(project.audioClips.contains(before_->audioClips.begin()->first) && project.midiClips.contains(before_->midiClips.begin()->first),
+                    "Shared punch removed the original material before the punch");
+                require(controller_->execute(project::Undo {}) && *controller_->snapshot().project == *before_,
+                    "Shared punch did not undo both input edits together");
+                finish(true, "Shared count-in, linear, loop and punch recording, Undo, reopen and disconnect recovery passed");
                 return;
             }
             }
@@ -298,7 +330,7 @@ private:
 
     enum class Stage {
         scan, playing, stop, published, save, reopen, injectFault, disconnect, verifyFault,
-        loopFirst, loopSecond, loopStop, loopPublished
+        loopFirst, loopSecond, loopStop, loopPublished, punchInput, punchPublished
     };
     Stage stage_ = Stage::scan;
     std::function<void(bool, juce::String)> done_;
@@ -312,6 +344,7 @@ private:
     std::atomic_int inject_ { 0 }, completedNotes_ { 0 };
     bool sawCountIn_ = false;
     bool reachedLoopEnd_ = false;
+    const project::PunchRange punch_ { { 288 }, { 768 } };
     int rawWavCount_ = 0;
     const juce::uint32 started_ = juce::Time::getMillisecondCounter();
 };

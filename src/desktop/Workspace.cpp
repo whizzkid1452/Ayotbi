@@ -165,7 +165,9 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
     const TrackSelection trackSelection { [this] { return timeline_.selectedTrack(); },
         [this](project::Id id) { timeline_.selectTrack(std::move(id)); } };
     bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection, [this] { return armedAudioTracks(); }); });
-    bindTool(mixer_, [this, trackSelection] { return createMixerPanel(controller_, trackSelection); });
+    bindTool(mixer_, [this, trackSelection] {
+        return createMixerPanel(controller_, trackSelection, [this] { routing_.onClick(); });
+    });
     bindTool(plugins_, [this, trackSelection] { return createPluginLatencyPanel(controller_, trackSelection); });
     bindTool(automation_, [this] {
         return createAutomationPanel(controller_, [this](project::Id lane) {

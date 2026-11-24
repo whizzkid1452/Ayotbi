@@ -1,6 +1,7 @@
 #include "TracktionProjectRuntime.h"
 #include "project/MissingPlugins.h"
 #include "PluginParameter.h"
+#include "WarpAudio.h"
 #include "project/TimeGrid.h"
 #include "AutomationRuntime.h"
 #include "PluginLatency.h"
@@ -65,7 +66,8 @@ void writeEngineTimeMap(juce::ValueTree& state, const model::Project& project, b
 }
 
 std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSnapshot& snapshot,
-    const storage::ProjectStore& store, const PluginRegistry& registry, std::optional<double> renderSourceEnd)
+    const storage::ProjectStore& store, const PluginRegistry& registry, std::optional<double> renderSourceEnd,
+    std::vector<std::shared_ptr<PreparedWarpAudio>>& warpSources)
 {
     const auto& project = *snapshot.project;
     require(model::validateProject(project).empty(), "Invalid source model");
@@ -105,6 +107,26 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->getVolumePlugin()->setVolumeDb(static_cast<float>(source.gainDb));
         target->getVolumePlugin()->panParam->setParameter(static_cast<float>(source.pan), juce::sendNotification);
         int index = 0;
+        if (!source.drumPads.empty() && !source.frozen) {
+            auto created = edit->getPluginCache().createNewPlugin(te::SamplerPlugin::xmlTypeName, {});
+            auto* sampler = dynamic_cast<te::SamplerPlugin*>(created.get());
+            require(sampler != nullptr, "Cannot create the drum sampler");
+            for (const auto& [note, pad] : source.drumPads) {
+                const auto sample = storage::juceFile(store.contentPath(storage::ContentKind::audio, pad.assetHash));
+                const te::AudioFile audioFile(engine, sample);
+                const auto& asset = project.assets.at(pad.assetHash);
+                require(audioFile.isValid() && audioFile.getLengthInSamples() == asset.length.value
+                    && audioFile.getNumChannels() == asset.channels && audioFile.getSampleRate() == asset.sampleRateHz,
+                    "Drum pad WAV does not match the saved asset");
+
+                const auto sound = sampler->getNumSounds();
+                const auto error = sampler->addSound(sample.getFullPathName(), juce::String::fromUTF8(pad.name.c_str()), 0, 0, 0);
+                require(error.isEmpty(), error.toStdString());
+                sampler->setSoundParams(sound, note, note, note);
+                sampler->setSoundOpenEnded(sound, true);
+            }
+            target->pluginList.insertPlugin(created, index++, nullptr);
+        }
         for (const auto& pluginId : source.pluginChain) {
             const auto& plugin = project.plugins.at(pluginId);
             const auto description = registry.find(plugin.identifier);
@@ -157,12 +179,15 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         const auto& asset = project.assets.at(clip.assetHash);
         const double start = model::secondsAtTicks(project, clip.position);
         const double end = model::audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
+        const bool manualWarp = !clip.warp.empty();
+        const auto sourceBpm = manualWarp ? std::nullopt : clip.sourceBpm;
         const double loopStart = static_cast<double>(clip.sourceOffset.value) / asset.sampleRateHz;
         const double loopEnd = static_cast<double>(clip.sourceOffset.value + clip.sourceLength.value) / asset.sampleRateHz;
-        const double sourceOffset = loopStart + (clip.loop ? static_cast<double>(clip.loop->phase.value) / asset.sampleRateHz : 0.0);
+        const double sourceOffset = manualWarp ? 0.0
+            : loopStart + static_cast<double>(clip.loop ? clip.loop->phase.value : 0) / asset.sampleRateHz;
         const auto editStart = TimePosition::fromSeconds(start);
         // Tracktion converts offset seconds into source beats using the BPM at the clip start.
-        const double offset = clip.sourceBpm ? sourceOffset * *clip.sourceBpm / edit->tempoSequence.getBpmAt(editStart) : sourceOffset;
+        const double offset = sourceBpm ? sourceOffset * *sourceBpm / edit->tempoSequence.getBpmAt(editStart) : sourceOffset;
         require(std::isfinite(end + offset) && start < end && end + offset <= 86400, "Audio range exceeds the supported render duration");
         checkGain(clip.gainDb);
         te::ClipPosition position { { editStart, TimePosition::fromSeconds(end) }, TimeDuration::fromSeconds(offset) };
@@ -181,30 +206,36 @@ std::unique_ptr<te::Edit> prepareEdit(te::Engine& engine, const model::ProjectSn
         target->setUsesProxy(false);
         target->setAutoTempo(false);
         target->setAutoPitch(false);
-        if (clip.hasSampleAdjustment()) {
+        if (sourceBpm || clip.transposeSemitones != 0) {
             require(te::TimeStretcher::canProcessFor(te::TimeStretcher::soundtouchBetter), "SoundTouch is unavailable");
             target->setTimeStretchMode(te::TimeStretcher::soundtouchBetter);
             target->setPitchChange(static_cast<float>(clip.transposeSemitones));
-            if (clip.sourceBpm) {
+            if (sourceBpm) {
                 auto& loop = target->getLoopInfo();
                 loop.setNumerator(4);
                 loop.setDenominator(4);
                 loop.setInMarker(0);
                 loop.setOutMarker(asset.length.value);
-                loop.setNumBeats(static_cast<double>(asset.length.value) / asset.sampleRateHz * *clip.sourceBpm / 60.0);
+                loop.setNumBeats(static_cast<double>(asset.length.value) / asset.sampleRateHz * *sourceBpm / 60.0);
                 target->setAutoTempo(true);
             }
         }
-        if (clip.loop) {
-            if (clip.sourceBpm) {
-                const double beatsPerSecond = *clip.sourceBpm / 60.0;
+        if (manualWarp) {
+            auto prepared = prepareWarpAudio(engine, project, clip, *reader);
+            target->getSourceFileReference().setToDirectFileReference(prepared->file(), false);
+            warpSources.push_back(std::move(prepared));
+        }
+
+        if (clip.loop && !manualWarp) {
+            if (sourceBpm) {
+                const double beatsPerSecond = *sourceBpm / 60.0;
                 target->setLoopRangeBeats({ tracktion::BeatPosition::fromBeats(loopStart * beatsPerSecond),
                     tracktion::BeatPosition::fromBeats(loopEnd * beatsPerSecond) });
             } else {
                 target->setLoopRange({ TimePosition::fromSeconds(loopStart), TimePosition::fromSeconds(loopEnd) });
             }
         }
-        if (clip.loop || clip.hasSampleAdjustment()) target->setPosition(position);
+        if (manualWarp || clip.loop || sourceBpm || clip.transposeSemitones != 0) target->setPosition(position);
         target->setGainDB(static_cast<float>(clip.gainDb));
         target->setFadeIn(TimeDuration::fromSeconds(model::audioClipSecondsAtSample(project, clip, clip.fadeIn.value) - start));
         target->setFadeOut(TimeDuration::fromSeconds(end - model::audioClipSecondsAtSample(
@@ -291,7 +322,7 @@ TracktionProjectRuntime::TracktionProjectRuntime(tracktion::engine::Engine& engi
     const project::ProjectSnapshot& snapshot, const storage::ProjectStore& store, const PluginRegistry& registry,
     const std::optional<project::Project>& renderedPlayback, std::optional<double> renderSourceEnd, std::set<project::Id> missingInstances)
     : source_(snapshot), audibility_(project::routingAudibility(*snapshot.project)),
-      edit_(prepareEdit(engine, playbackSnapshot(snapshot, renderedPlayback, missingInstances), store, registry, renderSourceEnd)),
+      edit_(prepareEdit(engine, playbackSnapshot(snapshot, renderedPlayback, missingInstances), store, registry, renderSourceEnd, warpSources_)),
       snapshots_(*edit_, !renderedPlayback.has_value(), missingInstances), renderedPlayback_(renderedPlayback.has_value()),
       missingInstances_(std::move(missingInstances)) {}
 

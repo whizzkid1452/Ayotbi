@@ -9,7 +9,8 @@ namespace ayotbi::render {
 
 inline constexpr int wavRenderPackageVersion = 2;
 inline constexpr int multiFormatRenderPackageVersion = 3;
-inline constexpr int independentStemPackageVersion = 4;
+inline constexpr int mixingStemsRenderPackageVersion = 4;
+inline constexpr int independentStemPackageVersion = 5;
 
 struct VerifiedRender {
     project::Project source;

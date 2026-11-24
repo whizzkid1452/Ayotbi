@@ -77,6 +77,17 @@ std::set<Id> missingRenderInputs(const Project& source, const std::set<Id>& miss
     return missingPluginImpact(graph, missing).masterSignal;
 }
 
+std::set<Id> missingMixingStemInputs(const Project& source, const std::set<Id>& missing, const Id& track)
+{
+    if (missing.empty()) return {};
+
+    Project graph;
+    graph.tracks = source.tracks;
+    graph.plugins = source.plugins;
+    graph.routes = source.routes;
+    return missingRenderInputs(isolateMixingStem(graph, track), missing);
+}
+
 bool preservesMissingPlugins(const Project& original, const Project& edited, const std::set<Id>& missing)
 {
     if (missing.empty()) return true;

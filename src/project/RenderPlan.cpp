@@ -58,6 +58,16 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     std::set<Id> tracks;
     for (const auto& id : input.stems)
         if (!model.tracks.contains(id) || !tracks.insert(id).second) reject("stems", "트랙이 없거나 중복 선택되었습니다.");
+    if (input.mixingStems) {
+        const auto source = model.tracks.find(input.mixingStems->sourceTrackId);
+        const auto bus = model.tracks.find(input.mixingStems->returnBusId);
+        if (source == model.tracks.end() || source->second.kind == TrackKind::bus)
+            reject("mixingStems/sourceTrackId", "원음과 처리음을 출력할 오디오·MIDI 트랙을 선택해주세요.");
+        if (bus == model.tracks.end() || bus->second.kind != TrackKind::bus)
+            reject("mixingStems/returnBusId", "리턴으로 출력할 버스를 선택해주세요.");
+        if (!input.stems.empty() || input.normalisePeak)
+            reject("mixingStems", "전달용 스템은 별도 파일로 출력하며 원래 신호 레벨을 유지합니다.");
+    }
     if (!issues.empty()) return issues;
 
     RenderPlan result; result.settings = input;
@@ -91,6 +101,28 @@ Project isolateRenderTrack(const Project& model, const Id& id)
 {
     auto isolated = model;
     isolateRenderRouting(isolated, id);
+    return isolated;
+}
+
+Project isolateMixingStem(const Project& model, const Id& id)
+{
+    auto isolated = isolateRenderTrack(model, id);
+    if (!isolated.tracks.at(id).enabled) {
+        // A disabled solo target otherwise leaves the routing engine with no solo selection.
+        for (auto& [trackId, track] : isolated.tracks) {
+            (void) trackId;
+            track.muted = true;
+        }
+    }
+
+    std::erase_if(isolated.routes, [&](const auto& entry) {
+        return entry.second.sourceTrackId == id && entry.second.kind != RouteKind::output;
+    });
+    for (auto& [routeId, route] : isolated.routes) {
+        (void) routeId;
+        if (route.sourceTrackId == id) route = Route { id, {} };
+    }
+    isolated.masterGainDb = 0.0;
     return isolated;
 }
 

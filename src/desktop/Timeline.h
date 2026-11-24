@@ -124,13 +124,13 @@ private:
         project::ProjectSnapshot source;
         project::Id clipId;
         TimelineClip original;
-        TimelineClip preview;
         DragMode mode;
         float originX;
         project::GridDivision gridDivision;
         std::set<project::Id> moving;
         std::map<project::Id, TimelineClip> moved;
         bool keepTrack = false;
+        project::Apply edgeChange;
     };
     struct LoopGesture {
         project::ProjectSnapshot source;

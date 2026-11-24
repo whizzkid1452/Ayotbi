@@ -121,7 +121,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/PluginController.cpp src/desktop/PresetController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp src/desktop/MediaRepairPanel.cpp
         src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
-        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp
+        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/WarpAudio.cpp
         src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp
         src/plugins/PluginCatalogue.cpp src/plugins/PluginAvailability.cpp src/plugin_probe/ChildRunner.cpp)
     target_sources(Ayotbi PRIVATE src/render/RenderJob.cpp src/desktop/RenderController.cpp src/desktop/RenderPanel.cpp)
@@ -190,7 +190,7 @@ if(AYOTBI_BUILD_DESKTOP)
         BUNDLE_ID "com.ayotbi.render-worker" VERSION "${PROJECT_VERSION}"
         PLIST_TO_MERGE "<plist><dict><key>LSBackgroundOnly</key><true/></dict></plist>")
     target_sources(AyotbiRenderWorker PRIVATE src/render/WorkerMain.cpp src/render/RenderJob.cpp src/plugins/PluginAvailability.cpp src/plugin_probe/ChildRunner.cpp
-        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp
+        src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/WarpAudio.cpp src/engine/MixerRuntime.cpp
         src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiRenderWorker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiRenderWorker PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=0
@@ -216,7 +216,7 @@ if(AYOTBI_BUILD_DESKTOP)
     juce_add_gui_app(AyotbiEngineProbe
         PRODUCT_NAME "Ayotbi Engine Probe" COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.engine-probe" VERSION "${PROJECT_VERSION}")
-    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
+    target_sources(AyotbiEngineProbe PRIVATE src/engine_probe/Main.cpp src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/WarpAudio.cpp src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp)
     target_include_directories(AyotbiEngineProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(AyotbiEngineProbe PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_PLUGINHOST_VST=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_ASIO=0

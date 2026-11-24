@@ -66,6 +66,9 @@ void missingPluginSignals()
     require(!preservesMissingPlugins(project, changed, { "missing" }), "Missing device output was rewired");
     require(missingRenderInputs(project, { "missing" }, "keys").empty()
         && missingRenderInputs(project, { "missing" }, "b").contains("missing"), "Stem eligibility ignored sidechain or independent signal");
+    require(missingMixingStemInputs(project, { "missing" }, "keys").empty()
+        && missingMixingStemInputs(project, { "missing" }, "bus").contains("missing"),
+        "Mixing handoff checked the wrong signal tap for a missing plugin");
     const auto local = availablePluginPlayback(project, { "missing" });
     require(validateProject(local).empty() && !local.tracks.at("a").enabled && local.tracks.at("keys").enabled
         && local.plugins.contains("detector") && !local.plugins.contains("missing")

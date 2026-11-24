@@ -23,6 +23,7 @@ public:
     void resized() override;
     void visibilityChanged() override;
     void chooseAudio();
+    [[nodiscard]] juce::PopupMenu savedSearchMenu();
     // Records a file that reached the project so it appears under recent imports.
     void noteImported(const juce::File&);
 
@@ -48,6 +49,9 @@ private:
     void refreshSounds();
     void editSampleMetadata();
     void editSampleFilter();
+    void saveSearchAs();
+    void runSearch(const SampleSearch&);
+    void updateSearches(SampleSearches);
     [[nodiscard]] const SampleMetadata& metadata(const juce::File&) const;
     void refreshState();
     void storePlaces();
@@ -57,6 +61,7 @@ private:
     juce::PropertiesFile& settings_;
     SampleLibrary sampleLibrary_;
     SampleFilter sampleFilter_;
+    SampleSearches searches_;
     juce::StringArray favourites_, recent_, folders_;
     int place_ = 0;
     std::unique_ptr<Places> placesModel_;
@@ -64,6 +69,7 @@ private:
     juce::Label title_, placesTitle_, soundEmpty_;
     IconButton addFolder_ { Icon::plus, juce::String::fromUTF8("폴더 추가") };
     juce::TextEditor soundSearch_;
+    juce::TextButton savedSearches_ { juce::String::fromUTF8("저장된 검색") };
     juce::TextButton filter_ { juce::String::fromUTF8("필터…") };
     juce::TextButton editMetadata_ { juce::String::fromUTF8("태그·BPM·키…") };
     juce::TextButton audition_ { juce::String::fromUTF8("미리 듣기") };

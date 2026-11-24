@@ -5,6 +5,9 @@
 #include "storage/FileIO.h"
 #include <ayotbi/BuildInfo.h>
 
+#include <algorithm>
+#include <set>
+
 namespace ayotbi::render {
 namespace {
 namespace te = tracktion::engine;
@@ -62,7 +65,9 @@ public:
                 require(missing_.contains(id) || plugin.stateHash.has_value(), "플러그인 전체 상태가 없는 저장본입니다. 프로젝트를 다시 저장해주세요.");
             for (std::size_t index = 0; index < plan_.settings.outputCount(); ++index) {
                 const auto target = plan_.settings.trackForOutput(index);
-                const auto dependencies = project::missingRenderInputs(source_, missing_, target);
+                const auto dependencies = plan_.settings.mixingStems
+                    ? project::missingMixingStemInputs(source_, missing_, *target)
+                    : project::missingRenderInputs(source_, missing_, target);
                 if (dependencies.empty()) continue;
                 const auto name = target ? source_.tracks.at(*target).name : std::string("전체 믹스");
                 throw std::runtime_error(name + " 출력에 필요한 VST3가 없습니다: " + source_.plugins.at(*dependencies.begin()).identifier);
@@ -85,11 +90,43 @@ private:
         try { json("error.json", { { "error", message } }); } catch (const std::exception& error) { juce::Logger::writeToLog(juce::String::fromUTF8(error.what())); }
         setApplicationReturnValue(1); quit();
     }
+    project::Project outputModel() const
+    {
+        const auto& settings = plan_.settings;
+        if (!settings.mixingStems) {
+            const auto target = settings.trackForOutput(output_);
+            return target ? project::isolateRenderTrack(source_, *target) : source_;
+        }
+
+        const auto& selection = *settings.mixingStems;
+        const auto& trackId = output_ == 2 ? selection.returnBusId : selection.sourceTrackId;
+        auto model = project::isolateMixingStem(source_, trackId);
+        if (output_ != 0) return model;
+
+        auto& track = model.tracks.at(trackId);
+        track.frozen.reset();
+        track.gainDb = 0.0;
+        track.pan = 0.0;
+        std::set<project::Id> removedEffects;
+        std::erase_if(track.pluginChain, [&](const auto& pluginId) {
+            const auto& plugin = model.plugins.at(pluginId);
+            if (track.kind == project::TrackKind::midi && registry_.at(plugin.identifier).isInstrument) return false;
+
+            removedEffects.insert(pluginId);
+            model.plugins.erase(pluginId);
+            return true;
+        });
+        std::erase_if(model.automation, [&](const auto& entry) {
+            const auto& lane = entry.second;
+            return lane.target == project::AutomationTarget::pluginParameter ? removedEffects.contains(lane.targetId)
+                : lane.targetId == trackId;
+        });
+        return model;
+    }
+
     void prepareOutput()
     {
-        const auto target = plan_.settings.trackForOutput(output_);
-        auto model = target ? project::isolateRenderTrack(source_, *target) : source_;
-        project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(std::move(model)), "render", 0 };
+        project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(outputModel()), "render", 0 };
         const auto& settings = plan_.settings;
         const auto cutoff = settings.tailSeconds > 0 ? std::optional(settings.endSeconds) : std::nullopt;
         runtime_ = std::make_unique<engine::TracktionProjectRuntime>(*engine_, snapshot, *store_, registry_, std::nullopt, cutoff, missing_);
@@ -106,7 +143,9 @@ private:
         parameters.shouldNormalise = settings.normalisePeak;
         parameters.normaliseToLevelDb = -1.0f;
         parameters.ditheringEnabled = settings.dither;
-        parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit)); parameters.usePlugins = true; parameters.useMasterPlugins = true;
+        parameters.tracksToDo = te::toBitSet(te::getAllTracks(edit));
+        parameters.usePlugins = true;
+        parameters.useMasterPlugins = !settings.mixingStems;
         parameters.canRenderInMono = settings.channels == 1; parameters.mustRenderInMono = settings.channels == 1;
         parameters.checkNodesForAudio = false;
         rendering_ = std::make_unique<te::Edit::ScopedRenderStatus>(edit, true);
@@ -118,7 +157,8 @@ private:
             if (!task_) prepareOutput();
             const auto status = task_->runJob();
             require(task_->errorMessage.isEmpty(), task_->errorMessage.toRawUTF8());
-            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / plan_.settings.outputCount());
+            const auto outputCount = plan_.settings.outputCount();
+            const int percent = static_cast<int>(100 * (static_cast<float>(output_) + task_->getCurrentTaskProgress()) / outputCount);
             if (percent != percent_) {
                 writeRenderProgress(folder_, percent / 100.0);
                 percent_ = percent;
@@ -126,7 +166,7 @@ private:
             if (status == juce::ThreadPoolJob::jobNeedsRunningAgain) { triggerAsyncUpdate(); return; }
             task_.reset(); rendering_.reset(); runtime_.reset();
             outputs_.push_back(inspectAudio(folder_.getChildFile(name_), plan_));
-            if (++output_ < plan_.settings.outputCount()) { triggerAsyncUpdate(); return; }
+            if (++output_ < outputCount) { triggerAsyncUpdate(); return; }
             Json plugins = Json::array();
             for (const auto& [id, plugin] : source_.plugins) {
                 Json entry { { "id", id }, { "identity", plugin.identifier }, { "stateHash", plugin.stateHash ? Json(*plugin.stateHash) : Json(nullptr) },
@@ -139,8 +179,11 @@ private:
                 }
                 plugins.push_back(std::move(entry));
             }
-            const auto version = !plan_.settings.includeMix || !missing_.empty() ? independentStemPackageVersion
-                : plan_.settings.format == project::RenderFormat::wav ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
+            const auto& settings = plan_.settings;
+            const auto standardVersion = settings.format == project::RenderFormat::wav
+                ? wavRenderPackageVersion : multiFormatRenderPackageVersion;
+            const auto version = !settings.includeMix || !missing_.empty() ? independentStemPackageVersion
+                : settings.mixingStems ? mixingStemsRenderPackageVersion : standardVersion;
             json("render.json", { { "version", version }, { "complete", true },
                 { "sourceHash", sourceHash_ }, { "sourceDocumentHash", sourceDocumentHash_ }, { "settings", settingsJson(plan_.settings) },
                 { "outputs", outputs_ }, { "plugins", plugins }, { "environment", { { "appVersion", build::version }, { "juce", build::juceRevision },

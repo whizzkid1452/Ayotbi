@@ -18,7 +18,8 @@ bool onlyControlsChanged(const project::Project& before, const project::Project&
     for (const auto& [id, previous] : before.tracks) {
         const auto found = after.tracks.find(id);
         if (found == after.tracks.end() || previous.name != found->second.name || previous.kind != found->second.kind
-            || previous.pluginChain != found->second.pluginChain || previous.frozen != found->second.frozen) return false;
+            || previous.pluginChain != found->second.pluginChain || previous.frozen != found->second.frozen
+            || previous.drumPads != found->second.drumPads) return false;
     }
     for (const auto& [id, previous] : before.plugins) {
         const auto found = after.plugins.find(id);

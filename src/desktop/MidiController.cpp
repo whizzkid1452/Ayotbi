@@ -98,6 +98,54 @@ void DesktopController::scanPluginForRole(const juce::File& file, const project:
     });
 }
 
+void DesktopController::assignPadSample(const juce::File& file, const project::Id& trackId, int note, const project::ProjectSnapshot& source)
+{
+    const auto current = snapshot();
+    if (current.generation != source.generation || current.revision != source.revision) {
+        changed(juce::String::fromUTF8("곡이 변경됐습니다. 패드와 WAV를 다시 선택해주세요."));
+        return;
+    }
+    const auto track = source.project->tracks.find(trackId);
+    if (!file.hasFileExtension("wav") || note < project::firstDrumPadNote || note >= project::firstDrumPadNote + project::drumPadCount
+        || track == source.project->tracks.end() || track->second.kind != project::TrackKind::midi || track->second.frozen) {
+        changed(juce::String::fromUTF8("고정되지 않은 MIDI 트랙과 패드에 WAV 파일을 선택해주세요."));
+        return;
+    }
+    if (track->second.drumPads.empty() && hasTrackInstrument(trackId, source)) {
+        changed(juce::String::fromUTF8("드럼 키트를 쓰려면 기존 악기를 제거하거나 새 MIDI 트랙을 선택해주세요."));
+        return;
+    }
+
+    startAudioImport(file, false, [source, trackId, note](DesktopController& self, const ImportedAudio& audio) {
+        const auto now = self.snapshot();
+        if (now.generation != source.generation || now.revision != source.revision) {
+            self.changed(juce::String::fromUTF8("WAV를 읽는 동안 곡이 변경됐습니다. 패드 배정을 다시 실행해주세요."));
+            return;
+        }
+
+        auto updated = now.project->tracks.at(trackId);
+        updated.drumPads[note] = { audio.hash, audio.name };
+        project::Apply edit;
+        if (!now.project->assets.contains(audio.hash))
+            edit.commands.emplace_back(project::Put<project::AudioAsset> { audio.hash, audio.asset });
+        edit.commands.emplace_back(project::Put<project::Track> { trackId, std::move(updated), project::PutMode::replace });
+        if (self.execute(std::move(edit))) self.changed(juce::String::fromUTF8("패드 WAV 배정 완료"));
+    });
+}
+
+void DesktopController::clearPadSample(const project::Id& trackId, int note)
+{
+    if (editingLocked() || busy() || inputActive()) return;
+    const auto source = snapshot();
+    const auto target = source.project->tracks.find(trackId);
+    if (target == source.project->tracks.end() || target->second.frozen) return;
+
+    auto track = target->second;
+    if (track.drumPads.erase(note) == 0) return;
+    if (execute(project::Apply { { project::Put<project::Track> { trackId, std::move(track), project::PutMode::replace } } }))
+        changed(juce::String::fromUTF8("패드 WAV 배정 해제"));
+}
+
 void DesktopController::connectInstrument(const project::Id& trackId, const std::string& identity)
 {
     if (editingLocked() || busy() || inputActive()) return;

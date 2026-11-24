@@ -6,6 +6,12 @@ namespace ayotbi::project {
 
 enum class RenderFormat { wav, aiff, flac };
 
+struct MixingStems {
+    Id sourceTrackId;
+    Id returnBusId;
+    bool operator==(const MixingStems&) const = default;
+};
+
 struct RenderSettings {
     double beginSeconds = 0, endSeconds = 0;
     int sampleRateHz = 48000, bitDepth = 24, channels = 2, blockSize = 512;
@@ -15,7 +21,9 @@ struct RenderSettings {
     bool normalisePeak = false;
     bool dither = false;
     RenderFormat format = RenderFormat::wav;
+    std::optional<MixingStems> mixingStems {};
     bool operator==(const RenderSettings&) const = default;
+    [[nodiscard]] std::size_t outputCount() const { return mixingStems ? 3 : 1 + stems.size(); }
 };
 
 struct RenderPlan {
@@ -27,5 +35,6 @@ struct RenderPlan {
 [[nodiscard]] double projectEndSeconds(const Project&);
 [[nodiscard]] std::variant<RenderPlan, ValidationIssues> planRender(const Project&, const RenderSettings&);
 [[nodiscard]] Project isolateRenderTrack(const Project&, const Id&);
+[[nodiscard]] Project isolateMixingStem(const Project&, const Id&);
 
 }

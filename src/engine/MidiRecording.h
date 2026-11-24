@@ -25,6 +25,10 @@ public:
         std::optional<double> stopAtSeconds = {}, std::optional<tracktion::TimeRange> cycle = {});
     [[nodiscard]] bool canRecoverPerformance() const;
     [[nodiscard]] juce::Result recoverPerformance(const project::ProjectSnapshot&);
+    [[nodiscard]] juce::Result attachToRecording(tracktion::engine::Edit&, const project::ProjectSnapshot&,
+        const juce::String& inputId, const project::Id& trackId, std::optional<tracktion::TimeRange> cycle,
+        std::function<void()> stopTransport);
+    void transportStopping();
     void stop();
     void detach();
     [[nodiscard]] bool active() const { return edit_ != nullptr; }
@@ -39,6 +43,10 @@ public:
     std::function<void(MidiRecordingResult)> onFinished;
 
 private:
+    [[nodiscard]] juce::Result begin(tracktion::engine::Edit&, const project::ProjectSnapshot&,
+        const juce::String&, const project::Id&, bool record, RecordingCountIn,
+        std::optional<double> stopAtSeconds, std::optional<tracktion::TimeRange>,
+        std::function<void()> stopTransport);
     void recordingStarted(tracktion::engine::SyncPoint, std::optional<tracktion::TimeRange>) override;
     void recordingAboutToStart(tracktion::engine::InputDeviceInstance&, tracktion::engine::EditItemID) override;
     void recordingFinished(tracktion::engine::InputDeviceInstance&, tracktion::engine::EditItemID,
@@ -60,6 +68,7 @@ private:
     std::vector<tracktion::engine::Clip::Ptr> captured_;
     struct PendingStart {};
     std::shared_ptr<PendingStart> start_;
+    std::function<void()> stopTransport_;
     InputLatencyGuard latencyGuard_;
     std::unique_ptr<MidiRecoveryCapture> recovery_;
     std::unique_ptr<MidiRecoveryCapture> monitored_;

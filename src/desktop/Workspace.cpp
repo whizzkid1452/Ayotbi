@@ -164,7 +164,10 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
 
     const TrackSelection trackSelection { [this] { return timeline_.selectedTrack(); },
         [this](project::Id id) { timeline_.selectTrack(std::move(id)); } };
-    bindTool(input_, [this, trackSelection] { return createAudioInputPanel(controller_, trackSelection, [this] { return armedAudioTracks(); }); });
+    bindTool(input_, [this, trackSelection] {
+        return createAudioInputPanel(controller_, trackSelection,
+            [this] { return armedAudioTracks(); }, [this] { return armedMidiTrack(); });
+    });
     bindTool(mixer_, [this, trackSelection] {
         return createMixerPanel(controller_, trackSelection, [this] { routing_.onClick(); });
     });
@@ -1158,7 +1161,8 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
     }
 
     const bool midi = track->second.kind == project::TrackKind::midi;
-    auto& tab = midi ? midi_ : input_;
+    const auto audioTracks = armedAudioTracks();
+    auto& tab = midi && (monitor || audioTracks.empty()) ? midi_ : input_;
     if (!monitor && armedTracks_.erase(id) != 0) {
         timeline_.setInputTracks(armedTracks_, controller_.monitoringTracks());
         showStatus(tr("녹음 준비 해제"));
@@ -1168,7 +1172,8 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
     timeline_.selectTrack(id);
     if (activeTab_ != &tab) tab.onClick();
     auto* panel = dynamic_cast<InputPanel*>(tool_.get());
-    if (!panel || !panel->selectInputTrack(id)) return;
+    const auto& target = midi && &tab == &input_ ? audioTracks.front() : id;
+    if (!panel || !panel->selectInputTrack(target)) return;
 
     if (monitor) {
         if (panel->canStartInput()) panel->beginInput(false);
@@ -1176,9 +1181,9 @@ void Workspace::selectInputTrack(const project::Id& id, bool monitor)
         return;
     }
 
-    if (midi || (!armedTracks_.empty() && source.project->tracks.at(*armedTracks_.begin()).kind != track->second.kind))
-        armedTracks_.clear();
-    if (armedTracks_.size() >= static_cast<std::size_t>(engine::maxRecordingInputChannels)) {
+    if (midi) {
+        if (const auto previous = armedMidiTrack(); !previous.empty()) armedTracks_.erase(previous);
+    } else if (audioTracks.size() >= static_cast<std::size_t>(engine::maxRecordingInputChannels)) {
         showStatus(tr("장치 입력은 최대 32채널까지 준비할 수 있습니다."));
         return;
     }
@@ -1199,6 +1204,15 @@ std::vector<project::Id> Workspace::armedAudioTracks() const
     return tracks;
 }
 
+project::Id Workspace::armedMidiTrack() const
+{
+    const auto source = controller_.snapshot();
+    const auto found = std::ranges::find_if(source.project->trackOrder, [&](const auto& id) {
+        return armedTracks_.contains(id) && source.project->tracks.at(id).kind == project::TrackKind::midi;
+    });
+    return found == source.project->trackOrder.end() ? project::Id {} : *found;
+}
+
 void Workspace::toggleRecord()
 {
     if (controller_.inputActive()) {
@@ -1207,17 +1221,17 @@ void Workspace::toggleRecord()
     }
     if (controller_.busy() || controller_.editingLocked()) return;
 
-    const auto source = controller_.snapshot();
-    const auto track = std::ranges::find_if(source.project->trackOrder, [&](const auto& id) { return armedTracks_.contains(id); });
-    if (track == source.project->trackOrder.end()) {
+    const auto audio = armedAudioTracks();
+    const auto track = audio.empty() ? armedMidiTrack() : audio.front();
+    if (track.empty()) {
         showStatus(tr("트랙의 R을 눌러 녹음 대상을 준비하세요."));
         return;
     }
 
-    auto& tab = source.project->tracks.at(*track).kind == project::TrackKind::midi ? midi_ : input_;
+    auto& tab = audio.empty() ? midi_ : input_;
     if (activeTab_ != &tab) tab.onClick();
     auto* panel = dynamic_cast<InputPanel*>(tool_.get());
-    if (panel && panel->selectInputTrack(*track) && panel->canStartInput()) {
+    if (panel && panel->selectInputTrack(track) && panel->canStartInput()) {
         panel->beginInput(true);
         return;
     }

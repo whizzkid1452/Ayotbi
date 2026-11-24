@@ -95,6 +95,7 @@ private:
     [[nodiscard]] juce::String shortcutLabel(ShortcutAction) const;
     void selectInputTrack(const project::Id&, bool monitor);
     [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
+    [[nodiscard]] project::Id armedMidiTrack() const;
     void toggleRecord();
     void openProject(const juce::File&);
     void applyCrossfade();

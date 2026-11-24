@@ -103,6 +103,9 @@ DesktopController::DesktopController(juce::File folder, juce::File pluginCatalog
     engine_->getPropertyStorage().setProperty(te::SettingID::hasEnabledMidiDefaultDevs, true);
     recorder_ = std::make_unique<engine::AudioRecording>(*engine_, diagnostics_);
     recorder_->onFinished = [this](engine::AudioRecordingResult result) { finishInput(std::move(result)); };
+    recorder_->onStopping = [this] {
+        if (mixedInput_) midiRecorder_->transportStopping();
+    };
     midiRecorder_ = std::make_unique<engine::MidiRecording>(*engine_);
     midiRecorder_->onFinished = [this](engine::MidiRecordingResult result) { finishMidiInput(std::move(result)); };
     catalogueFile_ = pluginCatalogue == juce::File {}
@@ -900,7 +903,8 @@ void DesktopController::addAudioTrack()
     execute(model::Apply { { model::Put<model::Track> { id, track }, model::Put<model::Route> { newId(), route }, model::SetTrackOrder { order } } });
 }
 
-void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, std::vector<model::Id> targets, bool record, bool monitor)
+void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, std::vector<model::Id> targets,
+    bool record, bool monitor, std::optional<RecordingMidiInput> midi)
 {
     if (!applyPluginParameterEdits()) return;
 
@@ -923,26 +927,39 @@ void DesktopController::startInput(engine::AudioDeviceConfiguration configuratio
         changed(juce::String::fromUTF8("준비한 트랙마다 모노 입력 채널 하나가 필요합니다."));
         return;
     }
+    if (midi) {
+        const auto target = current.project->tracks.find(midi->track);
+        if (!record || midi->device.isEmpty() || target == current.project->tracks.end() || target->second.kind != model::TrackKind::midi
+            || !target->second.enabled || target->second.frozen || !hasTrackInstrument(midi->track, current)) {
+            changed(juce::String::fromUTF8("동시 녹음에는 MIDI 입력 장치와 악기를 연결한 활성 MIDI 트랙이 필요합니다."));
+            return;
+        }
+        if (hasPendingMidiBackup()) {
+            changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요."));
+            return;
+        }
+    }
     if (juce::RuntimePermissions::isRequired(juce::RuntimePermissions::recordAudio)
         && !juce::RuntimePermissions::isGranted(juce::RuntimePermissions::recordAudio)) {
         busy_ = true; changed(juce::String::fromUTF8("마이크 사용 권한을 기다리는 중…"));
         juce::RuntimePermissions::request(juce::RuntimePermissions::recordAudio,
-            [targetOwner = std::weak_ptr(completion_), configuration, targets, current, record, monitor](bool granted) {
-                post(targetOwner, [configuration, targets, current, record, monitor, granted](DesktopController& self) {
+            [targetOwner = std::weak_ptr(completion_), configuration, targets, current, record, monitor, midi](bool granted) {
+                post(targetOwner, [configuration, targets, current, record, monitor, granted, midi](DesktopController& self) {
                     self.busy_ = false;
                     if (!granted) { self.changed(juce::String::fromUTF8("마이크 권한을 허용해야 입력을 사용할 수 있습니다.")); return; }
                     if (self.snapshot().generation != current.generation || self.snapshot().revision != current.revision) {
                         self.changed(juce::String::fromUTF8("권한 확인 중 프로젝트가 바뀌었습니다. 다시 시작해주세요.")); return;
                     }
-                    self.startPermittedInput(configuration, targets, record, monitor);
+                    self.startPermittedInput(configuration, targets, record, monitor, midi);
                 });
             });
         return;
     }
-    startPermittedInput(configuration, targets, record, monitor);
+    startPermittedInput(configuration, targets, record, monitor, midi);
 }
 
-void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration, const std::vector<model::Id>& targets, bool record, bool monitor)
+void DesktopController::startPermittedInput(const engine::AudioDeviceConfiguration& configuration,
+    const std::vector<model::Id>& targets, bool record, bool monitor, const std::optional<RecordingMidiInput>& midi)
 {
     stopPreview();
     const auto source = snapshot();
@@ -1007,10 +1024,28 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     }
     applyMetronome();
     const auto stopAt = punch && !cycle ? std::optional(model::secondsAtTicks(*source.project, punch->end)) : std::nullopt;
-    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_, stopAt, cycle);
-    if (started.failed()) { recorder_->detach(); const auto closeError = closeInputDevice(); changed(started.getErrorMessage() + " " + closeError); return; }
+    std::function<juce::Result()> attachMidi;
+    if (midi) {
+        attachMidi = [this, &source, &midi, cycle] {
+            return midiRecorder_->attachToRecording(runtime().edit(), source, midi->device, midi->track, cycle,
+                [this] { recorder_->stop(); });
+        };
+    }
+    const auto started = recorder_->start(runtime().edit(), targets, recordingFolder_, configuration, record, monitor, countIn_,
+        stopAt, cycle, std::move(attachMidi));
+    if (started.failed()) {
+        if (midi) midiRecorder_->detach();
+        recorder_->detach();
+        const auto closeError = closeInputDevice();
+        applyPlaybackLoop();
+        changed(started.getErrorMessage() + " " + closeError);
+        return;
+    }
+    if (midi) mixedInput_.emplace();
+
     monitoringTracks_.clear();
     if (monitor) monitoringTracks_.insert(targets.begin(), targets.end());
+    if (midi) monitoringTracks_.insert(midi->track);
     if (record) {
         recordingSource_ = source;
         recordingTargets_ = targets;
@@ -1019,6 +1054,10 @@ void DesktopController::startPermittedInput(const engine::AudioDeviceConfigurati
     recordingCycle_ = cycle
         ? std::optional(CycleCapture { { loop->begin, loop->end }, recordingFolder_.getFileName().toStdString() })
         : std::nullopt;
+    if (midi) {
+        changed(juce::String::fromUTF8("오디오·MIDI 동시 녹음 중 · 정지하면 두 입력을 함께 등록합니다."));
+        return;
+    }
     if (recordingCycle_) {
         changed(juce::String::fromUTF8(punch ? "루프·펀치 녹음 중 · 패스마다 테이크를 쌓습니다."
                                            : "루프 녹음 중 · 패스마다 테이크를 쌓습니다."));
@@ -1044,9 +1083,37 @@ juce::String DesktopController::closeInputDevice()
     return error;
 }
 
-void DesktopController::stopInput() { if (midiRecorder_->active()) midiRecorder_->stop(); else recorder_->stop(); changed(juce::String::fromUTF8("입력 정지·녹음 파일 완료 중…")); }
+void DesktopController::stopInput()
+{
+    if (recorder_->active()) recorder_->stop();
+    else if (midiRecorder_->active()) midiRecorder_->stop();
+    else return;
+
+    changed(juce::String::fromUTF8("입력 정지·녹음 파일 완료 중…"));
+}
 
 void DesktopController::finishInput(engine::AudioRecordingResult recording)
+{
+    if (!mixedInput_) {
+        finalizeAudioInput(std::move(recording), {});
+        return;
+    }
+
+    mixedInput_->audio = std::move(recording);
+    finishMixedInput();
+}
+
+void DesktopController::finishMixedInput()
+{
+    if (!mixedInput_->audio || !mixedInput_->midi) return;
+
+    auto capture = std::exchange(mixedInput_, {});
+    midiRecorder_->detach();
+    keyboardNotes_.fill(0);
+    finalizeAudioInput(std::move(*capture->audio), std::move(capture->midi));
+}
+
+void DesktopController::finalizeAudioInput(engine::AudioRecordingResult recording, std::optional<engine::MidiRecordingResult> midi)
 {
     monitoringTracks_.clear();
     recorder_->detach();
@@ -1054,7 +1121,20 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
     const AudioCaptureOptions options { std::exchange(recordingPunch_, {}), std::exchange(recordingCycle_, {}) };
     const auto closeError = closeInputDevice();
     applyPlaybackLoop();
+    if (midi) midiBackups_ = std::move(midi->backups);
+
+    const auto reject = [&](const juce::String& message) {
+        recordingSource_.reset();
+        changed(message + juce::String::fromUTF8(" · 원본 폴더: ") + recordingFolder_.getFullPathName() + " " + closeError);
+        if (midi && !midiBackups_.empty()) exportMidiBackups(folder_.getChildFile(".local/midi"));
+    };
+
     if (!recordingSource_) { changed(juce::String::fromUTF8("입력 모니터링 정지됨 ") + recording.warning + " " + closeError); return; }
+    if (midi && (midi->error || midi->interrupted || recording.fault != engine::RecordingFault::none)) {
+        reject(juce::String::fromUTF8("오디오·MIDI 동시 녹음을 등록하지 못했습니다. ")
+            + recording.warning + (midi->error ? juce::String::fromUTF8(midi->error->message.c_str()) : juce::String {}));
+        return;
+    }
     if (recording.fault == engine::RecordingFault::pluginLatencyChanged
         || ((options.punch || options.cycle) && recording.fault != engine::RecordingFault::none)) {
         recordingSource_.reset(); changed(recording.warning + juce::String::fromUTF8(" · 원본 폴더: ") + recordingFolder_.getFullPathName()); return;
@@ -1063,39 +1143,60 @@ void DesktopController::finishInput(engine::AudioRecordingResult recording)
         std::set<model::Id> completed;
         for (const auto& take : recording.takes) completed.insert(take.trackId);
         if (recording.fault != engine::RecordingFault::none || completed != std::set<model::Id>(targets.begin(), targets.end())) {
-            recordingSource_.reset();
-            changed(juce::String::fromUTF8("동시 녹음을 등록하지 못했습니다. 트랙별 원본을 보존했습니다. ")
-                + recordingFolder_.getFullPathName() + " " + recording.warning + " " + closeError);
+            reject(juce::String::fromUTF8("동시 녹음을 등록하지 못했습니다. 트랙별 원본을 보존했습니다. ") + recording.warning);
             return;
         }
     }
     if (recording.takes.empty()) {
-        recordingSource_.reset();
-        changed(juce::String::fromUTF8("등록할 녹음이 없습니다. 복구 폴더: ") + recordingFolder_.getFullPathName() + " " + recording.warning + " " + closeError); return;
+        reject(juce::String::fromUTF8("등록할 녹음이 없습니다. ") + recording.warning);
+        return;
     }
-    busy_ = true; changed(juce::String::fromUTF8("완료된 녹음 자산을 저장하는 중…"));
+
     const auto source = *recordingSource_;
+    ImportedRecording recordedMidi;
+    if (midi) {
+        const auto cycle = options.cycle
+            ? std::optional(model::TakeRange { options.cycle->range.begin, options.cycle->range.end })
+            : std::nullopt;
+        auto planned = planRecordedMidi(source, std::move(midi->commands), {}, options.punch, cycle);
+        if (const auto* error = std::get_if<storage::StoreError>(&planned)) {
+            reject(juce::String::fromUTF8(error->message.c_str()));
+            return;
+        }
+
+        recordedMidi = std::get<ImportedRecording>(std::move(planned));
+    }
+    busy_ = true;
+    changed(juce::String::fromUTF8("완료된 녹음 자산을 저장하는 중…"));
     const auto store = store_;
     const auto scratch = folder_.getChildFile(".local/import");
     const auto cancel = cancelled_;
-    io_.addJob([owner = std::weak_ptr(completion_), source, store, scratch, cancel, recording, closeError, options] {
+    io_.addJob([owner = std::weak_ptr(completion_), source, store, scratch, cancel, recording, closeError, options,
+        recordedMidi = std::move(recordedMidi), mixed = midi.has_value()]() mutable {
         auto imported = importRecordingTakes(recording.takes, source, scratch, *store, [cancel] { return cancel->load(); }, options);
-        post(owner, [result = std::move(imported), source, warning = recording.warning, closeError, options](DesktopController& self) {
-            self.busy_ = false; self.recordingSource_.reset();
+        if (auto* capture = std::get_if<ImportedRecording>(&imported)) {
+            for (auto& command : recordedMidi.edit.commands) capture->edit.commands.push_back(std::move(command));
+            for (auto& selection : recordedMidi.selections) capture->selections.push_back(std::move(selection));
+        }
+        post(owner, [result = std::move(imported), source, warning = recording.warning, closeError, options, mixed](DesktopController& self) {
+            self.busy_ = false;
+            self.recordingSource_.reset();
             const auto current = self.snapshot();
             if (current.generation != source.generation || current.revision != source.revision) {
-                self.changed(juce::String::fromUTF8("녹음 중 프로젝트가 바뀌어 파일만 보존했습니다.")); return;
+                self.changed(juce::String::fromUTF8("녹음 중 프로젝트가 바뀌어 파일만 보존했습니다."));
+            } else if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.changed(juce::String(error->message) + juce::String::fromUTF8(" · 원본 폴더: ") + self.recordingFolder_.getFullPathName());
+            } else {
+                auto& capture = std::get<ImportedRecording>(result);
+                if (self.execute(std::move(capture.edit))) {
+                    if (self.onTakesCommitted) self.onTakesCommitted(capture.selections);
+                    const auto message = juce::String::fromUTF8(mixed ? "오디오·MIDI 녹음 등록 완료 · Undo 한 번으로 복원 "
+                        : options.cycle ? "루프 녹음 등록 완료 · Undo 한 번으로 복원 "
+                        : options.punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 " : "녹음 등록 완료 · Undo 한 번으로 복원 ");
+                    self.changed(message + warning + " " + closeError);
+                }
             }
-            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
-                self.changed(juce::String(error->message) + juce::String::fromUTF8(" · 원본 폴더: ") + self.recordingFolder_.getFullPathName()); return;
-            }
-            auto& capture = std::get<ImportedRecording>(result);
-            if (self.execute(std::move(capture.edit))) {
-                if (self.onTakesCommitted) self.onTakesCommitted(capture.selections);
-                const auto message = juce::String::fromUTF8(options.cycle ? "루프 녹음 등록 완료 · Undo 한 번으로 복원 "
-                    : options.punch ? "펀치 녹음 등록 완료 · Undo 한 번으로 복원 " : "녹음 등록 완료 · Undo 한 번으로 복원 ");
-                self.changed(message + warning + " " + closeError);
-            }
+            if (mixed && !self.midiBackups_.empty()) self.exportMidiBackups(self.folder_.getChildFile(".local/midi"));
         });
     });
 }

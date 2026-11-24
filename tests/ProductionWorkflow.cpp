@@ -136,7 +136,8 @@ struct ProductionAudioDriver {
     {
         auto& devices = controller.engine_->getDeviceManager().deviceManager;
         const auto name = devices.getCurrentAudioDevice()->getName();
-        controller.startPermittedInput({ devices.getCurrentAudioDeviceType(), name, name, 2, rate, blockSize }, { track }, true, false);
+        controller.startPermittedInput({ devices.getCurrentAudioDeviceType(), name, name, 2, rate, blockSize },
+            { track }, true, false, std::nullopt);
     }
 
     bool delivered(Signal expected, int blocks) const { return running.load() == expected && finishedBlocks.load() >= blocks; }

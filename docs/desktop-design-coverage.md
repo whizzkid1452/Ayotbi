@@ -111,8 +111,8 @@
 | 10.4 | 렌더 패키지·읽기 전용 청취 | 프로젝트 → 내보내기·청취 | [렌더 검증 · 오디오 해시 불일치](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=50-2) |
 | 10.6 | 지정한 길이만큼 잔향 출력·노멀라이즈·디더 | 프로젝트 → 내보내기·청취 | [WAV · 믹스와 스템 옵션](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=50-2) |
 | 10.7 | AIFF·FLAC·MP3·AAC 출력 | 프로젝트 → 내보내기·청취 | [AIFF·FLAC · PCM 출력](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=50-2) |
-| 10.8 | Freeze·Unfreeze | 트랙 메뉴 → 고정·바운스 | [Freeze · 고정 WAV와 믹서](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=52-2) |
-| 10.9 | Bounce In Place·그룹 바운스 | 트랙 메뉴 → 고정·바운스 | [Bounce In Place · 폴더 바운스 결과](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=52-2) |
+| 10.8 | Freeze·Unfreeze | 트랙 메뉴 → 트랙 고정·바운스 | [Freeze · 고정 WAV와 믹서](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=52-2) |
+| 10.9 | Bounce In Place·그룹 바운스 | 트랙 메뉴 → 트랙 고정·바운스 | [Bounce In Place · 폴더 바운스 결과](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=52-2) |
 | 11.1 | 음악 객체 변경 목록·저장 스냅샷 커밋 | 왼쪽 소스 제어 | [소스 제어 · 변경과 이력](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=4-2) |
 | 11.2 | 커밋 그래프·브랜치 탐색 | 소스 제어 → 변경·그래프 | [브랜치 선택과 커밋 그래프](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=45-2) |
 | 11.3 | 변경 비교 편집기·Quick Diff | 소스 제어 → 변경·그래프 | [편곡에서 보는 Quick Diff](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=45-2) |

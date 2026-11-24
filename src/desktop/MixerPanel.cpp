@@ -1,30 +1,36 @@
 #include "MixerPanel.h"
-#include "RoutingPanel.h"
-#include "AutomationPanel.h"
-#include "PluginLatencyPanel.h"
-#include <cmath>
-#include "WorkspaceColours.h"
+
 #include "TrackColour.h"
+#include "WorkspaceColours.h"
+
+#include <algorithm>
+#include <map>
 
 namespace ayotbi::desktop {
 namespace {
+
+constexpr int stripWidth = 146;
+constexpr int stripSpacing = 6;
+constexpr int minimumStripHeight = 232;
+
+juce::String korean(const char* value) { return juce::String::fromUTF8(value); }
+
 class MixerStrip final : public juce::Component {
 public:
     MixerStrip(DesktopController& controller, project::Id track, TrackSelection selection)
         : controller_(controller), track_(std::move(track)), selection_(std::move(selection))
     {
-        setSize(174, 480);
         if (!track_.empty() && selection_.select) {
             addAndMakeVisible(heading_);
             heading_.onClick = [this] { selection_.select(track_); };
         }
         for (auto* slider : { &gain_, &pan_ }) addAndMakeVisible(slider);
         gain_.setRange(-60, 6, 0.01); gain_.setSliderStyle(juce::Slider::LinearVertical);
-        gain_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 100, 26); gain_.setTextValueSuffix(" dB"); gain_.setDoubleClickReturnValue(true, 0);
+        gain_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 24); gain_.setTextValueSuffix(" dB"); gain_.setDoubleClickReturnValue(true, 0);
         gain_.setTitle(juce::String::fromUTF8("볼륨 데시벨"));
         mute_.setTooltip(juce::String::fromUTF8("이 트랙 음소거")); solo_.setTooltip(juce::String::fromUTF8("이 트랙만 듣기"));
         pan_.setRange(-1, 1, 0.001); pan_.setSliderStyle(juce::Slider::LinearHorizontal);
-        pan_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 128, 24); pan_.setDoubleClickReturnValue(true, 0);
+        pan_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 104, 21); pan_.setDoubleClickReturnValue(true, 0);
         pan_.setTitle(juce::String::fromUTF8("팬 · 왼쪽 -1 · 오른쪽 1"));
         gain_.onDragStart = [this] { beginGesture(); }; pan_.onDragStart = [this] { beginGesture(); };
         gain_.onDragEnd = [this] { gesture_.reset(); sync(controller_.snapshot()); };
@@ -69,29 +75,41 @@ public:
         g.setColour(workspaceColours::separator); g.drawRect(getLocalBounds());
         g.setColour(colour_); g.fillRect(getLocalBounds().removeFromTop(3));
         g.setColour(track_.empty() ? workspaceColours::warningColour : workspaceColours::text); g.setFont(workspaceColours::strongFont(workspaceColours::labelSize));
-        if (!heading_.isVisible()) g.drawFittedText(name_, 12, 10, 150, 36, juce::Justification::centred, 2);
+        if (!heading_.isVisible()) g.drawFittedText(name_, heading_.getBounds(), juce::Justification::centred, 1);
         for (int channel = 0; channel < 2; ++channel) {
-            const int x = 126 + channel * 16;
-            const juce::Rectangle<float> area { static_cast<float>(x), 100, 10, 254 };
+            const auto area = meterArea_.withX(meterArea_.getX() + channel * 15).withWidth(10).toFloat();
             g.setColour(workspaceColours::background); g.fillRect(area);
             const float amount = juce::jlimit(0.0f, 1.0f, (display_[static_cast<std::size_t>(channel)] + 60) / 66);
             g.setColour(display_[static_cast<std::size_t>(channel)] >= 0 ? workspaceColours::recordColour : workspaceColours::gitAdded);
             g.fillRect(area.withTrimmedTop(area.getHeight() * (1 - amount)));
         }
         g.setColour(overloaded_ ? workspaceColours::recordColour : workspaceColours::secondary); g.setFont(workspaceColours::captionFont());
-        g.drawText(overloaded_ ? juce::String::fromUTF8("0 dBFS 도달") : "L / R", 108, 70, 58, 24, juce::Justification::centred);
+        g.drawText(overloaded_ ? korean("0 dBFS 도달") : "L / R", meterTitleArea_, juce::Justification::centred);
         g.setColour(workspaceColours::secondary);
         g.setFont(workspaceColours::numericFont(workspaceColours::captionSize));
         const float peak = std::max(display_[0], display_[1]);
-        g.drawText(peak <= -99 ? juce::String::fromUTF8("무음") : juce::String(peak, 1) + " dBFS", 104, 364, 66, 24, juce::Justification::centred);
+        g.drawText(peak <= -99 ? korean("무음") : juce::String(peak, 1) + " dBFS", meterValueArea_, juce::Justification::centred);
         g.setFont(workspaceColours::captionFont());
-        if (!track_.empty()) g.drawText(juce::String::fromUTF8("팬  L / R"), 12, 402, 150, 20, juce::Justification::centred);
+        if (!track_.empty()) g.drawText(korean("팬  L / R"), panTitleArea_, juce::Justification::centred);
     }
     void resized() override
     {
-        heading_.setBounds(10, 8, 154, 36);
-        mute_.setBounds(12, 54, 46, 28); solo_.setBounds(64, 54, 46, 28);
-        gain_.setBounds(14, 94, 96, 294); pan_.setBounds(12, 424, 150, 50);
+        auto area = getLocalBounds().reduced(8);
+        heading_.setBounds(area.removeFromTop(26));
+        area.removeFromTop(6);
+        auto toggles = area.removeFromTop(24);
+        mute_.setBounds(toggles.removeFromLeft(34));
+        toggles.removeFromLeft(6);
+        solo_.setBounds(toggles.removeFromLeft(34));
+        meterTitleArea_ = toggles;
+
+        pan_.setBounds(area.removeFromBottom(34));
+        panTitleArea_ = area.removeFromBottom(15);
+        area.removeFromTop(6);
+        auto meterColumn = area.removeFromRight(52);
+        meterValueArea_ = meterColumn.removeFromBottom(24);
+        meterArea_ = meterColumn.withSizeKeepingCentre(25, meterColumn.getHeight());
+        gain_.setBounds(area);
     }
 private:
     struct Gesture { project::ProjectSnapshot source; project::Id group; bool cancelled = false; };
@@ -128,91 +146,262 @@ private:
     juce::Slider gain_, pan_;
     juce::TextButton mute_ { "M" }, solo_ { "S" };
     std::optional<Gesture> gesture_;
+    juce::Rectangle<int> meterTitleArea_, meterArea_, meterValueArea_, panTitleArea_;
     std::array<float, 2> display_ { -100, -100 };
     bool overloaded_ = false;
 };
 
-class MixerPanel final : public juce::Component, private juce::Timer {
+class MixerPanel final : public juce::Component, private juce::Timer, private juce::ListBoxModel {
 public:
-    explicit MixerPanel(DesktopController& controller, TrackSelection selection)
-        : controller_(controller), selection_(std::move(selection))
+    MixerPanel(DesktopController& controller, TrackSelection selection, std::function<void()> openRouting)
+        : controller_(controller), selection_(std::move(selection)), openRouting_(std::move(openRouting))
     {
-        setSize(1000, 540); addAndMakeVisible(viewport_); viewport_.setViewedComponent(&strips_, false); viewport_.setScrollBarsShown(true, true);
         getProperties().set("detailFlexible", true);
-        getProperties().set("detailMinimumHeight", 200);
-        for (auto* button : { &undo_, &redo_, &play_, &reset_, &routing_, &automation_, &plugins_ }) addAndMakeVisible(button);
-        routing_.onClick = [this] { routingWindow_ = createRoutingWindow(controller_); };
-        automation_.onClick = [this] { automationWindow_ = createAutomationWindow(controller_); };
-        plugins_.onClick = [this] { pluginWindow_ = createPluginLatencyWindow(controller_); };
-        undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); };
-        redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
-        play_.onClick = [this] { controller_.playPause(); }; reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
-        addAndMakeVisible(status_); status_.setColour(juce::Label::textColourId, workspaceColours::secondary);
-        // Routing, automation and plugins are detail tabs; undo, playback and status live in the control bar and status bar.
-        for (auto* duplicate : std::initializer_list<juce::Component*> { &routing_, &automation_, &plugins_, &undo_, &redo_, &play_, &status_ })
-            duplicate->setVisible(false);
-        reset_.setTooltip(juce::String::fromUTF8("0 dBFS 도달 표시를 지웁니다. M: 음소거 · S: 솔로 · 슬라이더 더블클릭: 0으로 복원"));
-        refreshChannels(); timerCallback(); startTimerHz(30);
+        getProperties().set("detailMinimumHeight", 286);
+        addAndMakeVisible(viewport_);
+        viewport_.setViewedComponent(&strips_, false);
+        viewport_.setScrollBarsShown(true, true);
+
+        addAndMakeVisible(routes_);
+        routes_.setTitle(korean("트랙별 출력과 센드"));
+        routes_.setRowHeight(workspaceColours::controlHeight);
+        routes_.setColour(juce::ListBox::backgroundColourId, workspaceColours::raised);
+        routes_.setModel(this);
+
+        addAndMakeVisible(routing_);
+        routing_.onClick = [this] { requestRouting(); };
+        routing_.setEnabled(static_cast<bool>(openRouting_));
+        addAndMakeVisible(reset_);
+        reset_.onClick = [this] { for (auto& strip : channels_) strip->resetPeak(); };
+        reset_.setTooltip(korean("0 dBFS 도달 표시를 지웁니다. M: 음소거 · S: 솔로 · 슬라이더 더블클릭: 0으로 복원"));
+
+        setSize(1000, 540);
+        timerCallback();
+        startTimerHz(30);
     }
-    ~MixerPanel() override { stopTimer(); viewport_.setViewedComponent(nullptr, false); }
+
+    ~MixerPanel() override
+    {
+        stopTimer();
+        routes_.setModel(nullptr);
+        viewport_.setViewedComponent(nullptr, false);
+    }
+
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(workspaceColours::surface);
+        using namespace workspaceColours;
+        g.fillAll(surface);
+        g.setColour(text);
+        g.setFont(strongFont(labelSize));
+        g.drawText(korean("채널 스트립"), stripHeading_, juce::Justification::centredLeft);
+        g.drawText(korean("트랙 라우팅"), routeHeading_, juce::Justification::centredLeft);
+
+        g.setColour(secondary);
+        g.setFont(captionFont());
+        if (routeRows_.empty())
+            g.drawText(korean("라우팅할 트랙이 없습니다."), routes_.getBounds().reduced(8),
+                juce::Justification::centredLeft);
+        else {
+            auto columns = routeColumns_.reduced(8, 0);
+            g.drawText(korean("트랙"), columns.removeFromLeft(columns.getWidth() / 4), juce::Justification::centredLeft);
+            g.drawText(korean("출력"), columns.removeFromLeft(columns.getWidth() / 3), juce::Justification::centredLeft);
+            g.drawText(korean("센드 · 보조 출력"), columns, juce::Justification::centredLeft);
+        }
     }
+
     void resized() override
     {
         auto area = getLocalBounds().reduced(12, 6);
-        reset_.setBounds(area.removeFromTop(workspaceColours::controlHeight).removeFromRight(130));
+        auto stripToolbar = area.removeFromTop(workspaceColours::controlHeight);
+        reset_.setBounds(stripToolbar.removeFromRight(130));
+        stripHeading_ = stripToolbar;
         area.removeFromTop(6);
+
+        auto routingArea = area.removeFromBottom(126);
+        auto routingToolbar = routingArea.removeFromTop(workspaceColours::controlHeight);
+        routing_.setBounds(routingToolbar.removeFromRight(116));
+        routeHeading_ = routingToolbar;
+        routeColumns_ = routingArea.removeFromTop(22);
+        routes_.setBounds(routingArea);
+        area.removeFromBottom(8);
         viewport_.setBounds(area);
-        strips_.setSize(std::max(viewport_.getMaximumVisibleWidth(), static_cast<int>(ids_.size()) * 182), 480);
+        layoutChannels();
     }
+
 private:
-    void refreshChannels()
+    struct TrackRouteRow {
+        juce::String name;
+        juce::String output;
+        juce::String sends;
+    };
+
+    void layoutChannels()
     {
-        const auto source = controller_.snapshot(); auto ids = source.project->trackOrder; ids.push_back({});
-        if (ids == ids_ && source.generation == generation_) return;
-        channels_.clear(); ids_ = std::move(ids); generation_ = source.generation;
-        for (std::size_t index = 0; index < ids_.size(); ++index) {
-            auto strip = std::make_unique<MixerStrip>(controller_, ids_[index], selection_);
-            strips_.addAndMakeVisible(*strip);
-            strip->setBounds(static_cast<int>(index) * 182, 0, 174, 480); channels_.push_back(std::move(strip));
-        }
-        strips_.setSize(std::max(viewport_.getMaximumVisibleWidth(), static_cast<int>(ids_.size()) * 182), 480);
+        constexpr int pitch = stripWidth + stripSpacing;
+        const int height = std::max(minimumStripHeight,
+            viewport_.getHeight() - viewport_.getScrollBarThickness());
+        strips_.setSize(std::max(viewport_.getMaximumVisibleWidth(), static_cast<int>(ids_.size()) * pitch), height);
+        for (std::size_t index = 0; index < channels_.size(); ++index)
+            channels_[index]->setBounds(static_cast<int>(index) * pitch, 0, stripWidth, height);
     }
+
+    void refreshChannels(const project::ProjectSnapshot& source)
+    {
+        auto ids = source.project->trackOrder;
+        ids.push_back({});
+        if (ids == ids_ && source.generation == observed_.generation) return;
+
+        channels_.clear();
+        ids_ = std::move(ids);
+        for (const auto& id : ids_) {
+            auto strip = std::make_unique<MixerStrip>(controller_, id, selection_);
+            strips_.addAndMakeVisible(*strip);
+            channels_.push_back(std::move(strip));
+        }
+        layoutChannels();
+    }
+
+    void refreshRoutes(const project::ProjectSnapshot& source)
+    {
+        const auto& project = *source.project;
+        routeRows_.clear();
+        routeRows_.reserve(project.trackOrder.size());
+        std::map<project::Id, std::size_t> rowByTrack;
+        for (const auto& id : project.trackOrder) {
+            rowByTrack.emplace(id, routeRows_.size());
+            routeRows_.push_back({ juce::String(project.tracks.at(id).name), korean("연결 없음"), {} });
+        }
+
+        const auto destinationName = [&project](const project::Route& route) {
+            if (!route.destinationTrackId) return korean("마스터");
+            const auto destination = project.tracks.find(*route.destinationTrackId);
+            return destination == project.tracks.end() ? korean("없는 트랙") : juce::String(destination->second.name);
+        };
+        for (const auto& [id, route] : project.routes) {
+            const auto found = rowByTrack.find(route.sourceTrackId);
+            if (found == rowByTrack.end()) continue;
+            auto& row = routeRows_[found->second];
+            auto destination = destinationName(route) + " " + juce::String(route.gainDb, 1) + " dB";
+            if (route.instrumentOutput)
+                destination = korean("악기 출력 ") + juce::String(route.instrumentOutput->busIndex + 1) + " → " + destination;
+
+            if (route.kind == project::RouteKind::output) row.output = destination;
+            else {
+                if (route.kind == project::RouteKind::send)
+                    destination += route.preFader ? korean(" · 볼륨 전") : korean(" · 볼륨 후");
+                if (row.sends.isNotEmpty()) row.sends += "  /  ";
+                row.sends += destination;
+            }
+        }
+        observed_ = source;
+        routes_.setVisible(!routeRows_.empty());
+        routes_.updateContent();
+        routes_.repaint();
+        repaint(routeColumns_);
+        repaint(routes_.getBounds());
+    }
+
     void timerCallback() override
     {
-        refreshChannels(); const auto source = controller_.snapshot();
-        const auto now = juce::Time::getMillisecondCounterHiRes(); const auto elapsed = juce::jlimit(0.0, 1.0, (now - lastPoll_) / 1000); lastPoll_ = now;
-        for (auto& strip : channels_) { strip->sync(source); strip->poll(elapsed); }
-        undo_.setEnabled(!controller_.inputActive() && !controller_.automationRecording() && controller_.canUndo()); redo_.setEnabled(!controller_.inputActive() && !controller_.automationRecording() && controller_.canRedo());
-        play_.setButtonText(controller_.playing() ? juce::String::fromUTF8("정지") : juce::String::fromUTF8("재생"));
-        status_.setText(controller_.status(), juce::dontSendNotification);
+        const auto source = controller_.snapshot();
+        if (!observed_.project || source.generation != observed_.generation || source.revision != observed_.revision) {
+            refreshChannels(source);
+            refreshRoutes(source);
+        }
+
+        const auto selected = selection_.track();
+        const auto& tracks = source.project->trackOrder;
+        const auto found = std::find(tracks.begin(), tracks.end(), selected);
+        const int row = found == tracks.end() ? -1 : static_cast<int>(found - tracks.begin());
+        if (row != routes_.getSelectedRow()) {
+            if (row < 0) routes_.deselectAllRows();
+            else routes_.selectRow(row);
+        }
+
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        const auto elapsed = juce::jlimit(0.0, 1.0, (now - lastPoll_) / 1000);
+        lastPoll_ = now;
+        for (auto& strip : channels_) {
+            strip->sync(source);
+            strip->poll(elapsed);
+        }
     }
+
+    void requestRouting()
+    {
+        if (!openRouting_) return;
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MixerPanel>(this)] {
+            if (safe) {
+                // Opening another detail panel replaces this component.
+                auto open = safe->openRouting_;
+                open();
+            }
+        });
+    }
+
+    int getNumRows() override { return static_cast<int>(routeRows_.size()); }
+
+    juce::String getNameForRow(int row) override
+    {
+        if (!juce::isPositiveAndBelow(row, getNumRows())) return {};
+        const auto& route = routeRows_[static_cast<std::size_t>(row)];
+        return route.name + korean(" · 출력 ") + route.output
+            + korean(" · 센드와 보조 출력 ") + (route.sends.isEmpty() ? korean("없음") : route.sends);
+    }
+
+    void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override
+    {
+        if (!juce::isPositiveAndBelow(row, getNumRows())) return;
+        using namespace workspaceColours;
+        g.fillAll(selected ? raised.brighter(0.18f) : raised);
+        const auto& route = routeRows_[static_cast<std::size_t>(row)];
+        auto columns = juce::Rectangle<int> { width, height }.reduced(8, 0);
+        g.setColour(text);
+        g.setFont(captionFont());
+        g.drawFittedText(route.name, columns.removeFromLeft(columns.getWidth() / 4).withTrimmedRight(6), juce::Justification::centredLeft, 1);
+        g.drawFittedText(route.output, columns.removeFromLeft(columns.getWidth() / 3).withTrimmedRight(6), juce::Justification::centredLeft, 1);
+        g.drawFittedText(route.sends.isEmpty() ? korean("없음") : route.sends, columns, juce::Justification::centredLeft, 1);
+    }
+
+    void selectedRowsChanged(int row) override
+    {
+        if (!selection_.select || !observed_.project || !juce::isPositiveAndBelow(row, getNumRows())) return;
+        const auto& id = observed_.project->trackOrder[static_cast<std::size_t>(row)];
+        if (selection_.track() != id) selection_.select(id);
+    }
+
+    void returnKeyPressed(int row) override
+    {
+        if (juce::isPositiveAndBelow(row, getNumRows())) requestRouting();
+    }
+
+    void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override
+    {
+        if (juce::isPositiveAndBelow(row, getNumRows())) requestRouting();
+    }
+
     DesktopController& controller_;
     TrackSelection selection_;
+    std::function<void()> openRouting_;
     juce::Viewport viewport_;
     juce::Component strips_;
     std::vector<std::unique_ptr<MixerStrip>> channels_;
     std::vector<project::Id> ids_;
-    project::Id generation_;
-    std::unique_ptr<juce::DialogWindow> routingWindow_;
-    std::unique_ptr<juce::DialogWindow> automationWindow_;
-    std::unique_ptr<juce::DialogWindow> pluginWindow_;
-    juce::TextButton routing_ { juce::String::fromUTF8("버스·라우팅") };
-    juce::TextButton automation_ { juce::String::fromUTF8("오토메이션") };
-    juce::TextButton plugins_ { juce::String::fromUTF8("플러그인·지연") };
-    juce::TextButton reset_ { juce::String::fromUTF8("피크 표시 지우기") }, undo_ { juce::String::fromUTF8("실행 취소") },
-        redo_ { juce::String::fromUTF8("다시 실행") }, play_ { juce::String::fromUTF8("재생") };
-    juce::Label status_;
+    project::ProjectSnapshot observed_;
+    std::vector<TrackRouteRow> routeRows_;
+    juce::ListBox routes_;
+    juce::Rectangle<int> stripHeading_, routeHeading_, routeColumns_;
+    juce::TextButton routing_ { korean("라우팅 편집") };
+    juce::TextButton reset_ { korean("피크 표시 지우기") };
     double lastPoll_ = juce::Time::getMillisecondCounterHiRes();
 };
 
 }
 
-std::unique_ptr<juce::Component> createMixerPanel(DesktopController& controller, TrackSelection selection)
+std::unique_ptr<juce::Component> createMixerPanel(DesktopController& controller, TrackSelection selection,
+    std::function<void()> openRouting)
 {
-    return std::make_unique<MixerPanel>(controller, std::move(selection));
+    return std::make_unique<MixerPanel>(controller, std::move(selection), std::move(openRouting));
 }
 
 }

@@ -29,6 +29,23 @@
 
 4.2·4.3·4.7의 단일 클립과 연결된 클립 두 개를 비교했다. 트림 수치 입력과 파형 드래그 결과, 서로 다른 샘플레이트의 페이드 시간, 그룹 Undo를 확인했다. [연결 트림·페이드 상세 설계와 앱 캡처](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-47) · [클립 상세와 폴더 연결 편집 #152](https://github.com/whizzkid1452/Ayotbi/pull/152)
 
+## 제작·협업의 추가 편집 상태
+
+원본 Figma에서 각 상태의 편집 가능한 상세 설계와 같은 상황의 앱 캡처를 나란히 볼 수 있다. Warp는 마커를 입력하는 대화상자도 함께 배치했다. [Figma 비교 페이지](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-2) · [제작 흐름과 PR 구조도](https://app.notion.com/p/40f73b56612a81dca402d49afe0eec7f)
+
+| 계획 | 원본 Figma 상세 화면 | 구현·검증 |
+| --- | --- | --- |
+| 04 | [샘플 검색 저장·실행](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-3) | [#150](https://github.com/whizzkid1452/Ayotbi/pull/150) |
+| 05 | [연결 클립의 트림·페이드](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-47) | [#152](https://github.com/whizzkid1452/Ayotbi/pull/152) |
+| 06 | [녹음 정지와 새 테이크 선택](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-296) | [#153](https://github.com/whizzkid1452/Ayotbi/pull/153) |
+| 07 | [패드별 WAV 배정·교체](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-560) | [#154](https://github.com/whizzkid1452/Ayotbi/pull/154) |
+| 08 | [양옆 박을 고정한 수동 Warp](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-718) | [#155](https://github.com/whizzkid1452/Ayotbi/pull/155) |
+| 10 | [키보드로 클립·노트를 편집하고 편곡으로 복귀](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-865) | [#156](https://github.com/whizzkid1452/Ayotbi/pull/156) |
+| C1 | [누락 VST3와 영향을 받는 트랙](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-914) | [#157](https://github.com/whizzkid1452/Ayotbi/pull/157) |
+| C2 | [정상 트랙 저장과 독립 스템 출력](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-946) | [#158](https://github.com/whizzkid1452/Ayotbi/pull/158) |
+
+## 요구사항별 진입점
+
 | 스펙 | 기능 | 앱 진입점 | Figma 대표 상태 |
 | --- | --- | --- | --- |
 | 1.1 | 프로젝트 생성·열기·저장·최근 목록 | 프로젝트 메뉴 | [프로젝트 메뉴와 최근 프로젝트](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=35-2) |

@@ -167,6 +167,7 @@ public:
     PianoRollPanel(DesktopController& controller, project::Id clip, std::set<project::Id> comparison = {})
         : controller_(controller), roll_(controller), comparison_(std::move(comparison))
     {
+        setWantsKeyboardFocus(true);
         setSize(1000, 520);
         getProperties().set("detailFlexible", true);
         getProperties().set("detailMinimumHeight", 260);
@@ -231,6 +232,8 @@ public:
         refreshLists(false); timerCallback(); startTimerHz(10);
         viewport_.setViewPosition(0, (127 - 72) * PianoRoll::rowHeight);
     }
+    void focusGained(FocusChangeType) override { roll_.grabKeyboardFocus(); }
+
     ~PianoRollPanel() override { stopTimer(); roll_.onSelection = {}; viewport_.setViewedComponent(nullptr, false); }
     void paint(juce::Graphics& g) override
     {

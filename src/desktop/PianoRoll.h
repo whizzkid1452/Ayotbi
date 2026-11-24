@@ -50,6 +50,9 @@ private:
         int pitch, int ticksPerQuarter) const;
     void refreshPitches(const project::Project&, const project::Pattern*);
     void insertStepNote(int pitch);
+    void navigateNote(int direction);
+    void nudgeNotes(int timeDirection, int pitchDirection);
+    void updateAccessibleSelection(bool announce = false);
     void paintComparison(juce::Graphics&, const project::Project&, juce::Rectangle<int> visible) const;
     DesktopController& controller_;
     project::Id clipId_;

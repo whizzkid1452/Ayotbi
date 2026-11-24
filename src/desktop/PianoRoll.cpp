@@ -1,4 +1,5 @@
 #include "PianoRoll.h"
+#include "AccessibleSelection.h"
 #include "WorkspaceColours.h"
 #include "project/ClipLoop.h"
 
@@ -78,8 +79,10 @@ std::optional<project::MidiQuantizeOptions> readQuantizeOptions(juce::AlertWindo
 
 PianoRoll::PianoRoll(DesktopController& controller) : controller_(controller)
 {
-    setWantsKeyboardFocus(true); setTitle(juce::String::fromUTF8("피아노롤 노트"));
-    setDescription(juce::String::fromUTF8("빈 곳을 두 번 클릭해 노트 생성, 본문 이동, 오른쪽 끝 길이 변경. Shift로 여러 노트를 선택합니다."));
+    setWantsKeyboardFocus(true);
+    setHasFocusOutline(true);
+    setTitle(juce::String::fromUTF8("피아노롤 노트"));
+    setDescription(juce::String::fromUTF8("좌우 화살표로 노트를 선택하고 위아래 화살표로 음높이를 바꿉니다. Shift와 좌우 화살표로 시간을 옮기고 Escape로 편곡에 돌아갑니다."));
     refresh();
 }
 
@@ -183,6 +186,7 @@ void PianoRoll::refresh()
         if (!current || !current->notes.contains(*it)) it = selected.erase(it); else ++it;
     }
     selectNotes(std::move(selected));
+    updateAccessibleSelection();
     const auto& project = *source.project;
     const auto active = project.midiClips.find(clipId_);
     long double range = current ? current->length.value : static_cast<long double>(project.ticksPerQuarter) * 16;
@@ -218,7 +222,10 @@ void PianoRoll::refresh()
 void PianoRoll::selectNotes(std::set<project::Id> selected)
 {
     if (selected_ == selected) return;
-    selected_ = std::move(selected); if (onSelection) onSelection(); repaint();
+    selected_ = std::move(selected);
+    updateAccessibleSelection();
+    if (onSelection) onSelection();
+    repaint();
 }
 juce::Rectangle<float> PianoRoll::bounds(const project::Note& note, int resolution) const
 {
@@ -553,8 +560,95 @@ void PianoRoll::deleteSelected()
     if (!selected_.empty()) controller_.editMidi(project::EraseMidiNotes { clipId_, { selected_.begin(), selected_.end() } }, controller_.snapshot());
     refresh();
 }
+
+void PianoRoll::navigateNote(int direction)
+{
+    const auto source = controller_.snapshot();
+    const auto* current = pattern(source);
+    if (!current || current->notes.empty()) return;
+
+    using OrderedNote = std::tuple<project::Ticks, int, project::Id>;
+    std::vector<OrderedNote> notes;
+    for (const auto& [id, note] : current->notes) notes.emplace_back(note.position, note.pitch, id);
+    std::ranges::sort(notes);
+    const auto active = std::ranges::find_if(notes, [&](const auto& note) { return selected_.contains(std::get<2>(note)); });
+    const auto last = static_cast<std::ptrdiff_t>(notes.size() - 1);
+    const auto index = active == notes.end() ? (direction > 0 ? 0 : last)
+        : std::clamp<std::ptrdiff_t>(active - notes.begin() + direction, 0, last);
+    selectNotes({ std::get<2>(notes[static_cast<std::size_t>(index)]) });
+    updateAccessibleSelection(true);
+}
+
+void PianoRoll::nudgeNotes(int timeDirection, int pitchDirection)
+{
+    const auto source = controller_.snapshot();
+    const auto* current = pattern(source);
+    if (!current || selected_.empty() || controller_.inputActive() || controller_.editingLocked() || controller_.automationRecording()) return;
+
+    auto delta = timeDirection * std::max<std::int64_t>(1, snapStep(*source.project).value);
+    std::map<project::Id, project::Note> updated;
+    for (const auto& id : selected_) {
+        const auto it = current->notes.find(id);
+        if (it == current->notes.end()) return;
+        const auto& note = it->second;
+        delta = std::clamp(delta, -note.position.value, current->length.value - note.position.value - note.length.value);
+        pitchDirection = std::clamp(pitchDirection, -note.pitch, 127 - note.pitch);
+        updated.emplace(id, note);
+    }
+    if (delta == 0 && pitchDirection == 0) return;
+
+    for (auto& [id, note] : updated) {
+        (void)id;
+        note.position.value += delta;
+        note.pitch += pitchDirection;
+    }
+    if (controller_.editMidi(project::ReplaceMidiNotes { clipId_, std::move(updated) }, source)) {
+        refresh();
+        updateAccessibleSelection(true);
+    }
+}
+
+void PianoRoll::updateAccessibleSelection(bool announce)
+{
+    const auto source = controller_.snapshot();
+    const auto* current = pattern(source);
+    if (!current || selected_.empty()) {
+        updateAccessibleTitle(*this, juce::String::fromUTF8("피아노롤 노트"));
+        return;
+    }
+    const auto& id = *selected_.begin();
+    const auto found = current->notes.find(id);
+    if (found == current->notes.end()) return;
+
+    const auto& note = found->second;
+    auto title = juce::MidiMessage::getMidiNoteName(note.pitch, true, true, 4) + juce::String::fromUTF8(" · ")
+        + juce::String(1.0 + static_cast<double>(note.position.value) / source.project->ticksPerQuarter, 3) + juce::String::fromUTF8("박");
+    if (selected_.size() > 1) title += juce::String::fromUTF8(" · 선택 ") + juce::String(static_cast<int>(selected_.size()));
+    updateAccessibleTitle(*this, juce::String::fromUTF8("피아노롤 · ") + title);
+    if (!announce) return;
+
+    juce::AccessibilityHandler::postAnnouncement(title, juce::AccessibilityHandler::AnnouncementPriority::medium);
+    if (auto* viewport = findParentComponentOfClass<juce::Viewport>()) {
+        const auto area = noteBounds(id).getSmallestIntegerContainer();
+        if (!area.isEmpty() && !viewport->getViewArea().contains(area.getTopLeft())) viewport->setViewPosition(area.getX(), area.getY());
+    }
+}
+
 bool PianoRoll::keyPressed(const juce::KeyPress& key)
 {
+    const auto code = key.getKeyCode();
+    const bool horizontal = code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey;
+    if (!key.getModifiers().isAnyModifierKeyDown()) {
+        if (horizontal) { navigateNote(code == juce::KeyPress::rightKey ? 1 : -1); return true; }
+        if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) {
+            nudgeNotes(0, code == juce::KeyPress::upKey ? 1 : -1);
+            return true;
+        }
+    }
+    if (horizontal && key.getModifiers() == juce::ModifierKeys::shiftModifier) {
+        nudgeNotes(code == juce::KeyPress::rightKey ? 1 : -1, 0);
+        return true;
+    }
     if (key == juce::KeyPress::escapeKey && gesture_) { gesture_.reset(); repaint(); return true; }
     if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
     if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'A') { selectAll(); return true; }

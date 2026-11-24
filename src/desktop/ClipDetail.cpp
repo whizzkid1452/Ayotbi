@@ -194,6 +194,12 @@ void ClipDetail::refresh()
     repaint();
 }
 
+void ClipDetail::focusEditor()
+{
+    if (pianoRoll_) pianoRoll_->grabKeyboardFocus();
+    else if (gain_.isShowing() && gain_.isEnabled()) gain_.grabKeyboardFocus();
+}
+
 void ClipDetail::showMidi(const project::Id& clip, const std::set<project::Id>& comparison)
 {
     if (pianoRoll_ && shownMidi_ == clip && shownMidiGroup_ == comparison) return;

@@ -1,4 +1,5 @@
 #include "Timeline.h"
+#include "AccessibleSelection.h"
 #include "AyotbiLook.h"
 #include "MeterMenu.h"
 #include "TrackColour.h"
@@ -294,8 +295,9 @@ Timeline::Timeline(DesktopController& controller) : controller_(controller)
     setMouseCursor(juce::MouseCursor::CrosshairCursor);
     setWantsKeyboardFocus(true);
     setAccessible(true);
+    setHasFocusOutline(true);
     setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
-    setDescription(juce::String::fromUTF8("위쪽 시간 눈금을 클릭해 재생 위치를 이동합니다. 오디오·미디 클립을 클릭해 선택하고 드래그해 옮길 수 있습니다."));
+    setDescription(juce::String::fromUTF8("위아래 화살표로 트랙, 좌우 화살표로 클립을 선택합니다. Shift와 좌우 화살표로 클립을 옮기고 Enter로 MIDI 노트를 편집합니다."));
 }
 
 Timeline::~Timeline()
@@ -329,6 +331,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     rows_ = project::arrangementTrackRows(project);
     if (!project.tracks.contains(selectedTrack_)) selectedTrack_.clear();
     selectClips(std::move(valid), primary_);
+    updateAccessibleSelection();
     automationTrack_.reset();
     const auto lane = project.automation.find(automationLane_);
     if (lane != project.automation.end()) {
@@ -822,7 +825,12 @@ void Timeline::selectTrack(project::Id id)
     if (!controller_.snapshot().project->tracks.contains(id) || selectedTrack_ == id) return;
 
     selectedTrack_ = std::move(id);
+    const bool hadSelection = !selected_.empty();
     selectClips({});
+    if (!hadSelection) {
+        updateAccessibleSelection();
+        if (onSelection) onSelection();
+    }
     repaint();
 }
 
@@ -838,6 +846,7 @@ void Timeline::selectClips(std::set<project::Id> ids, project::Id primary)
         selectedTrack_ = clip->second.trackId;
     else if (const auto midi = source.project->midiClips.find(primary_); midi != source.project->midiClips.end())
         selectedTrack_ = midi->second.trackId;
+    updateAccessibleSelection();
     if (onSelection) onSelection();
     repaint();
 }
@@ -1802,9 +1811,123 @@ void Timeline::deleteSelected()
         selectClips({});
 }
 
+void Timeline::navigateTrack(int direction)
+{
+    const auto current = rowFor(selectedTrack_);
+    auto row = current ? static_cast<int>(*current) + direction : direction > 0 ? 0 : static_cast<int>(rows_.size()) - 1;
+    for (; row >= 0 && row < static_cast<int>(rows_.size()); row += direction) {
+        const auto& entry = rows_[static_cast<std::size_t>(row)];
+        if (entry.folder) continue;
+
+        selectTrack(entry.id);
+        break;
+    }
+    updateAccessibleSelection(true);
+}
+
+void Timeline::navigateClip(int direction)
+{
+    if (selectedTrack_.empty()) navigateTrack(1);
+    const auto source = controller_.snapshot();
+    std::vector<std::pair<project::Ticks, project::Id>> positions;
+    const auto collect = [&](const auto& clips) {
+        for (const auto& [id, clip] : clips)
+            if (clip.trackId == selectedTrack_) positions.emplace_back(clip.position, id);
+    };
+    collect(source.project->audioClips);
+    collect(source.project->midiClips);
+    if (positions.empty()) { updateAccessibleSelection(true); return; }
+
+    std::ranges::sort(positions);
+    const auto active = std::ranges::find(positions, primary_, &decltype(positions)::value_type::second);
+    const auto last = static_cast<std::ptrdiff_t>(positions.size() - 1);
+    const auto index = active == positions.end() ? (direction > 0 ? 0 : last)
+        : std::clamp<std::ptrdiff_t>(active - positions.begin() + direction, 0, last);
+    const auto& id = positions[static_cast<std::size_t>(index)].second;
+    selectClips(project::linkedClips(*source.project, id), id);
+    updateAccessibleSelection(true);
+}
+
+void Timeline::nudgeClips(int direction)
+{
+    if (selected_.empty() || controller_.inputActive() || controller_.automationRecording() || controller_.editingLocked()) return;
+    const auto source = controller_.snapshot();
+    const auto& model = *source.project;
+    std::vector<project::ClipMove> moves;
+    project::Ticks anchor;
+    const auto append = [&](const project::Id& id, const auto& clip) {
+        moves.push_back({ id, clip.trackId, clip.position });
+        if (id == primary_) anchor = clip.position;
+    };
+    for (const auto& id : selected_) {
+        if (const auto audio = model.audioClips.find(id); audio != model.audioClips.end()) append(id, audio->second);
+        else if (const auto midi = model.midiClips.find(id); midi != model.midiClips.end()) append(id, midi->second);
+    }
+    const auto bar = project::barAt(model, anchor);
+    if (moves.empty() || !bar) return;
+
+    const auto division = project::timelineGridDivision(model, *bar, controller_.gridDivision(), zoom());
+    const auto step = division == project::GridDivision::bar ? bar->length : project::gridStep(model, division).value_or(project::Ticks{});
+    auto delta = direction * std::max<std::int64_t>(1, step.value);
+    for (const auto& move : moves)
+        delta = std::clamp(delta, -move.position.value, std::numeric_limits<std::int64_t>::max() - move.position.value);
+    if (delta == 0) return;
+
+    for (auto& move : moves) move.position.value += delta;
+    if (controller_.applyClipCommands(project::planMoveClips(model, moves), source)) updateAccessibleSelection(true);
+}
+
+void Timeline::updateAccessibleSelection(bool announce)
+{
+    const auto source = controller_.snapshot();
+    const auto& model = *source.project;
+    const auto track = model.tracks.find(selectedTrack_);
+    if (track == model.tracks.end()) {
+        updateAccessibleTitle(*this, juce::String::fromUTF8("오디오·미디 타임라인"));
+        return;
+    }
+
+    auto title = juce::String::fromUTF8(track->second.name.c_str());
+    juce::Rectangle<int> area;
+    const auto describe = [&](const auto& clip, const char* kind) {
+        title += juce::String::fromUTF8(kind) + juce::String(1.0 + static_cast<double>(clip.position.value) / model.ticksPerQuarter, 3)
+            + juce::String::fromUTF8("박");
+        area = clipBounds(model, clip);
+    };
+    if (const auto audio = model.audioClips.find(primary_); audio != model.audioClips.end())
+        describe(audio->second, " · 오디오 클립 · ");
+    else if (const auto midi = model.midiClips.find(primary_); midi != model.midiClips.end())
+        describe(midi->second, " · MIDI 클립 · ");
+    else if (const auto row = rowFor(selectedTrack_)) area = { 0, rowTop(*row), headerWidth, rowHeight(*row) };
+
+    updateAccessibleTitle(*this, juce::String::fromUTF8("편곡 · ") + title);
+    if (!announce) return;
+
+    juce::AccessibilityHandler::postAnnouncement(title, juce::AccessibilityHandler::AnnouncementPriority::medium);
+    if (auto* viewport = findParentComponentOfClass<juce::Viewport>(); viewport && !area.isEmpty()) {
+        const auto visible = viewport->getViewArea();
+        if (!visible.contains(area.getTopLeft())) viewport->setViewPosition(area.getX(), area.getY());
+    }
+}
+
 bool Timeline::keyPressed(const juce::KeyPress& key)
 {
     if (onPerformanceKey && onPerformanceKey(key)) return true;
+
+    const auto code = key.getKeyCode();
+    const bool horizontal = code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey;
+    if (!key.getModifiers().isAnyModifierKeyDown()) {
+        if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { navigateTrack(code == juce::KeyPress::downKey ? 1 : -1); return true; }
+        if (horizontal) { navigateClip(code == juce::KeyPress::rightKey ? 1 : -1); return true; }
+        if (code == juce::KeyPress::returnKey && onMidiEdit && controller_.snapshot().project->midiClips.contains(primary_)) {
+            onMidiEdit(primary_);
+            return true;
+        }
+    }
+    if (horizontal && key.getModifiers() == juce::ModifierKeys::shiftModifier) {
+        nudgeClips(code == juce::KeyPress::rightKey ? 1 : -1);
+        return true;
+    }
 
     if (key == juce::KeyPress::escapeKey) {
         if (!gesture_ && !loopGesture_) songRange_.reset();

@@ -1,4 +1,5 @@
 #include "UiSnapshot.h"
+#include "MissingPluginFixture.h"
 
 #include "desktop/Workspace.h"
 #include "desktop/QuickPick.h"
@@ -679,6 +680,11 @@ private:
                         return w.controller().busy();
                     } },
                     { "compare-editor", [](Workspace& w) { w.showSidebar(SidebarView::sourceControl); w.showComparison(); } },
+                    { "missing-vst3", [this](Workspace& w) {
+                        const auto shared = folder_.getChildFile("shared-song");
+                        saveMissingPluginSong(shared);
+                        w.controller().open(shared);
+                    } },
 
                 };
                 phase_ = Phase::capturing;

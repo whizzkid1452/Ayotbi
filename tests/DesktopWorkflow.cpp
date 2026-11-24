@@ -1,4 +1,5 @@
 #include "DesktopWorkflow.h"
+#include "MissingPluginFixture.h"
 #include "desktop/DesktopController.h"
 #include "desktop/BrowserPanel.h"
 #include "desktop/ClipDetail.h"
@@ -148,8 +149,33 @@ private:
                         "Dropped sample, destination track or snapped beat differs from the preview");
                     require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeDrop_.project,
                         "Undo did not restore the project before sample placement");
-                    stopTimer(); completion_(true, "Mixed sample rates, async import/save/open, Undo, seek, cancellation and waveform passed");
-                    ++phase_; break;
+                    controller_.save();
+                    ++phase_;
+                    break;
+                }
+                case 9: {
+                    require(!controller_.dirty(), "Cannot save after the sample drop test");
+
+                    foreignSong_ = saveMissingPluginSong(folder_.getChildFile("shared-song"));
+                    generation_ = current.generation;
+                    controller_.onMissingPlugins = [this](const auto& song, const auto& report) {
+                        missingReported_ = song == foreignSong_.project && report.ownerByInstance.at("voice-compressor") == "vocal"
+                            && report.signalsByTrack.contains("return") && !report.signalsByTrack.contains("keys")
+                            && report.masterSignal.contains("voice-compressor");
+                    };
+                    controller_.open(folder_.getChildFile("shared-song"));
+                    ++phase_;
+                    break;
+                }
+                case 10: {
+                    const auto read = storage::ProjectStore(storage::filePath(folder_.getChildFile("shared-song"))).load();
+                    const auto* stored = std::get_if<storage::StoredProject>(&read);
+                    require(missingReported_ && current.generation == generation_ && stored && stored->project == foreignSong_.project
+                        && stored->documentHash == foreignSong_.documentHash, "Missing-plugin inspection changed the current or shared project");
+                    stopTimer();
+                    completion_(true, "Audio editing, project recovery, waveform, sample drop and missing VST3 impact passed");
+                    ++phase_;
+                    break;
                 }
                 default: break;
             }
@@ -1067,6 +1093,8 @@ private:
     project::ProjectSnapshot beforeDrop_;
     project::Id generation_;
     int phase_ = 0;
+    storage::StoredProject foreignSong_;
+    bool missingReported_ = false;
     juce::uint32 started_ = juce::Time::getMillisecondCounter();
 };
 

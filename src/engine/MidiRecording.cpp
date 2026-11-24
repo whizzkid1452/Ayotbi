@@ -221,7 +221,7 @@ void MidiRecording::panic()
 
 void MidiRecording::stop()
 {
-    if (!edit_) return;
+    if (!edit_ || stopRequested_) return;
     stopRequested_ = true;
     if (cycle_) {
         if (const auto* context = edit_->getTransport().getCurrentPlaybackContext())
@@ -270,7 +270,10 @@ void MidiRecording::recordingStarted(te::SyncPoint start, std::optional<tracktio
 void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
 {
     if (!edit_ || !input_ || !captureStarted_ || target != targetItem_ || input.getInputDevice().getDeviceID() != input_->getDeviceID()) return;
-    if (clips.isEmpty() && edit_->getTransport().isRecording()) { captureStarted_ = false; return; }
+    if (clips.isEmpty() && edit_->getTransport().isRecording() && !(cycle_ && stopRequested_)) {
+        captureStarted_ = false;
+        return;
+    }
     MidiRecordingResult result; result.interrupted = !stopRequested_;
     try {
         for (auto* clip : clips) if (auto* midi = dynamic_cast<te::MidiClip*>(clip)) {

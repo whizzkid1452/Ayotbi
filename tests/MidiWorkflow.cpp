@@ -216,7 +216,10 @@ private:
                 }
                 stopped_ = true;
                 if (phase_ == 2) engine_->getDeviceManager().findMidiInputDeviceForID(inputId_)->setEnabled(false);
-                else recorder_->stop();
+                else {
+                    recorder_->stop();
+                    if (phase_ == 7) recorder_->stop();
+                }
             }
             if (!result_) return;
             auto result = std::move(*result_); result_.reset(); recorder_->detach();

@@ -267,8 +267,10 @@ StoreResult<MissingAudioReport> ProjectStore::missingAudio()
                 trackReferences[clip.assetHash].insert(group.trackId);
             }
         }
-        for (const auto& [track, info] : project.tracks)
+        for (const auto& [track, info] : project.tracks) {
             if (info.frozen) trackReferences[info.frozen->assetHash].insert(track);
+            for (const auto& [note, pad] : info.drumPads) trackReferences[pad.assetHash].insert(track);
+        }
 
         for (const auto& [hash, asset] : project.assets) {
             const auto file = contentPath(ContentKind::audio, hash);

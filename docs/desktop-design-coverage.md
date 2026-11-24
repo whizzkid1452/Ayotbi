@@ -23,7 +23,11 @@
 
 [프로젝트 시작과 복구 #149](https://github.com/whizzkid1452/Ayotbi/pull/149)에서 1.1과 1.3의 빈 곡·복구 화면을 비교했다. 복구 취소와 다른 곡 열기 실패 시 현재 프로젝트와 저장 파일 보존을 검증했다.
 
+2.1~2.5의 최근 샘플·복합 필터와 드롭 위치를 두 창 크기에서 대조했다. 저장된 검색의 재실행과 클립 배치·Undo를 검증했다. [저장된 검색 상세 설계와 앱 캡처](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-3) · [샘플 탐색과 배치 #150](https://github.com/whizzkid1452/Ayotbi/pull/150)
+
 10.1·10.2·10.4·10.6·10.7의 무손실 출력 설정과 읽기 전용 믹스 파형을 비교했다. 세 포맷의 청취, 최근 프로젝트로 편집 복귀, 잘못된 믹스 해시 거부를 검증했다. [출력과 청취 #151](https://github.com/whizzkid1452/Ayotbi/pull/151)
+
+4.2·4.3·4.7의 단일 클립과 연결된 클립 두 개를 비교했다. 트림 수치 입력과 파형 드래그 결과, 서로 다른 샘플레이트의 페이드 시간, 그룹 Undo를 확인했다. [연결 트림·페이드 상세 설계와 앱 캡처](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-47) · [클립 상세와 폴더 연결 편집 #152](https://github.com/whizzkid1452/Ayotbi/pull/152)
 
 | 스펙 | 기능 | 앱 진입점 | Figma 대표 상태 |
 | --- | --- | --- | --- |
@@ -66,7 +70,7 @@
 | 4.8 | 송폼 편집 | 트랙 헤더·클립 메뉴 | [송폼과 전체 트랙 시간 편집](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
 | 4.9 | 전체 트랙 시간 삽입·삭제 | 트랙 헤더·클립 메뉴 | [송폼과 전체 트랙 시간 편집](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
 | 4.10 | 클립 통합·별칭·클립 자체 반복 | 트랙 헤더·클립 메뉴 | [클립 반복, 통합 및 원본 설정](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
-| 4.11 | Warp·Flex Time | 트랙 헤더·클립 메뉴 | [클립 반복, 통합 및 원본 설정](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
+| 4.11 | Warp·Flex Time | 오디오 클립 → 하단 클립 상세 → Warp 마커 | [양옆 박을 고정한 마커 편집](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-718) · [수동 Warp #155](https://github.com/whizzkid1452/Ayotbi/pull/155) |
 | 4.12 | 피치 보정·포먼트·Varispeed | 트랙 헤더·클립 메뉴 | [클립 반복, 통합 및 원본 설정](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=41-2) |
 | 5.1 | 오디오 입력·채널·대상 트랙 선택 | 입력 설정·테이크 레인 | [다중 입력 채널과 펀치 준비](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
 | 5.2 | 오디오 녹음·프로젝트 등록 | 입력 설정·테이크 레인 | [루프 패스 누적과 자산 등록 완료](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
@@ -86,7 +90,7 @@
 | 6.5 | SMF MIDI 파일 입출력 | MIDI 클립 → 피아노롤 | [SMF 가져오기와 저장](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.6 | 여러 클립 동시 피아노롤 편집 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.7 | 코드·스케일·키 도구 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
-| 6.13 | 화면 건반·패드·컴퓨터 키보드 연주 | MIDI 입력·피아노롤 | [MIDI 입력 선택과 건반·패드 연주](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) |
+| 6.13 | 화면 건반·패드·컴퓨터 키보드 연주 | [MIDI 입력·WAV 패드 배정](https://github.com/whizzkid1452/Ayotbi/pull/154) | [패드별 WAV 배정과 교체](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=81-560) |
 | 7.1 | 트랙 음량·팬·뮤트·솔로·활성화 | 하단 믹서·라우팅 | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
 | 7.2 | 트랙·마스터 출력 미터 | 하단 믹서·라우팅 | [믹서 · 피크와 과부하](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |
 | 7.3 | 버스·센드·Pre/Post Fader | 하단 믹서·라우팅 | [버스 · 볼륨 전후 센드](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=47-2) |

@@ -1,6 +1,8 @@
 #include "DesktopWorkflow.h"
 #include "MissingPluginFixture.h"
 #include "desktop/DesktopController.h"
+#include "desktop/BrowserPanel.h"
+#include "desktop/ClipDetail.h"
 #include "desktop/MidiFileExchange.h"
 #include "desktop/Timeline.h"
 #include "desktop/PianoRoll.h"
@@ -120,9 +122,34 @@ private:
                     ++phase_;
                     break;
                 }
-                case 7:
+                case 7: {
                     if (!thumbnail_->isFullyLoaded()) return;
                     require(thumbnail_->getApproximatePeak() > 0.01f, "Waveform worker did not read the imported asset");
+
+                    beforeDrop_ = current;
+                    Timeline timeline(controller_);
+                    timeline.refresh(1100, 450);
+                    const juce::Point<int> point { Timeline::headerWidth + juce::roundToInt(timeline.zoom()), timeline.trackTop(1) + 8 };
+                    auto placement = timeline.importPlacement(point);
+                    require(placement && placement->track == current.project->trackOrder.at(1) && placement->position.value == 1920,
+                        "Browser drop preview did not identify the target track and beat");
+                    const auto file = controller_.audioFile(current.project->assets.begin()->first);
+                    juce::DragAndDropTarget::SourceDetails drag(BrowserPanel::dragPrefix + file.getFullPathName(), nullptr, point);
+                    timeline.itemDragEnter(drag);
+                    timeline.itemDropped(drag);
+                    require(controller_.busy(), "Browser drop did not start importing the selected sample");
+                    ++phase_; break;
+                }
+                case 8: {
+                    const auto imported = std::ranges::find_if(current.project->audioClips, [&](const auto& entry) {
+                        return !beforeDrop_.project->audioClips.contains(entry.first);
+                    });
+                    require(imported != current.project->audioClips.end() && imported->second.trackId == beforeDrop_.project->trackOrder.at(1)
+                        && imported->second.assetHash == beforeDrop_.project->assets.begin()->first && imported->second.position.value == 1920,
+                        "Dropped sample, destination track or snapped beat differs from the preview");
+                    require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeDrop_.project,
+                        "Undo did not restore the project before sample placement");
+
                     foreignSong_ = saveMissingPluginSong(folder_.getChildFile("shared-song"));
                     generation_ = current.generation;
                     controller_.onMissingPlugins = [this](const auto& song, const auto& report) {
@@ -133,13 +160,14 @@ private:
                     controller_.open(folder_.getChildFile("shared-song"));
                     ++phase_;
                     break;
-                case 8: {
+                }
+                case 9: {
                     const auto read = storage::ProjectStore(storage::filePath(folder_.getChildFile("shared-song"))).load();
                     const auto* stored = std::get_if<storage::StoredProject>(&read);
                     require(missingReported_ && current.generation == generation_ && stored && stored->project == foreignSong_.project
                         && stored->documentHash == foreignSong_.documentHash, "Missing-plugin inspection changed the current or shared project");
                     stopTimer();
-                    completion_(true, "Audio editing, project recovery, waveform and missing VST3 impact passed");
+                    completion_(true, "Audio editing, project recovery, waveform, sample drop and missing VST3 impact passed");
                     ++phase_;
                     break;
                 }
@@ -382,6 +410,31 @@ private:
                 "Empty sample library did not persist new entries");
         }
         juce::PropertiesFile reopened(file, options);
+        const SampleSearches savedSearches {
+            { "Minor drums", { "loop", "recent", { sampleTags(juce::String::fromUTF8("드럼, Kick")), 120.0, 126.5, minor } } },
+            { "All favourites", { {}, "favourites", {} } },
+            { "Folder", { "kick", folder_.getFullPathName(), {} } }
+        };
+        require(readSampleSearches(reopened).empty() && writeSampleSearches(reopened, savedSearches),
+            "Could not save named sample searches");
+        juce::PropertiesFile searchReader(file, options);
+        require(readSampleSearches(searchReader) == savedSearches, "Saved query, place or metadata filters changed after reopen");
+        require(kick.create().wasOk() && pad.create().wasOk(), "Cannot create browser search fixture files");
+        searchReader.setValue("recentSounds", kick.getFullPathName() + "\n" + pad.getFullPathName());
+        {
+            BrowserPanel browser(controller_, searchReader);
+            auto menu = browser.savedSearchMenu();
+            for (juce::PopupMenu::MenuItemIterator entry(menu); entry.next();) {
+                const auto& item = entry.getItem();
+                if (item.text == "Minor drums" && item.isEnabled && item.action) item.action();
+            }
+            const auto* list = dynamic_cast<juce::ListBox*>(browser.findChildWithID("sample-results"));
+            require(list && list->getModel() && list->getModel()->getNumRows() == 1
+                && list->getModel()->getNameForRow(0) == kick.getFileName() && searchReader.getIntValue("soundPlace") == 1,
+                "Reopening a saved search from the browser menu did not restore its place and matching file");
+        }
+        require(writeSampleSearches(searchReader, {}) && readSampleSearches(searchReader).empty(),
+            "Deleted sample searches were retained");
         const auto loaded = readSampleLibrary(reopened);
         require(loaded == library, "Sample metadata did not survive reopening preferences");
         const SampleFilter filter { { "kick", "LOOP" }, 120.0, 130.0, minor };
@@ -905,7 +958,18 @@ private:
         timeline.mouseDown(event(leftHandle, first));
         timeline.mouseDrag(event(leftHandle + pixelsPerSecond, first));
         timeline.mouseUp(event(leftHandle + pixelsPerSecond, first));
-        require(controller_.snapshot().project->audioClips.at(clipId).sourceOffset.value == rate, "Left trim did not use source sample units");
+        const auto dragged = controller_.snapshot().project;
+        require(dragged->audioClips.at(clipId).sourceOffset.value == rate, "Left trim did not use source sample units");
+        undo();
+
+        timeline.selectClip(clipId);
+        ClipDetail detail(controller_, timeline);
+        DragNumberField* startField = nullptr;
+        for (auto* child : detail.getChildren())
+            if (child->getTitle() == juce::String::fromUTF8("트림 시작 초")) startField = dynamic_cast<DragNumberField*>(child);
+        require(startField && startField->isVisible() && startField->onCommit, "Clip detail is missing its numeric trim field");
+        startField->onCommit(project::secondsAtTicks(*dragged, dragged->audioClips.at(clipId).position));
+        require(*controller_.snapshot().project == *dragged, "Numeric trim and waveform drag changed different clip data");
         undo();
         const auto endSeconds = project::audioClipSecondsAtSample(*original.project, clip->second, clip->second.playbackLength().value);
         const auto rightHandle = static_cast<float>(Timeline::headerWidth + endSeconds * timeline.zoom()) - 3.0f;
@@ -1020,6 +1084,7 @@ private:
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 2 };
     std::unique_ptr<juce::AudioThumbnail> thumbnail_;
+    project::ProjectSnapshot beforeDrop_;
     project::Id generation_;
     int phase_ = 0;
     storage::StoredProject foreignSong_;

@@ -9,6 +9,7 @@
 #include "render/RenderJob.h"
 #include "plugin_probe/ChildRunner.h"
 #include "storage/FileIO.h"
+#include "storage/JuceFilePath.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 
@@ -222,10 +223,103 @@ private:
         }
     }
 
-    void verifyLiveSidechain(const project::Project& model, const storage::ProjectStore& store,
-        const engine::PluginRegistry& registry)
+    void verifyManualWarp()
     {
-        te::Engine liveEngine(std::make_unique<Properties>(root_.getChildFile("sidechain-live")), nullptr,
+        constexpr int rate = 48000;
+        constexpr int frames = 2 * rate;
+        auto file = root_.getChildFile("warp-source.wav");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(file.createOutputStream().release(), rate, 1, 24, {}, 0));
+        require(writer != nullptr, "Cannot write warp source");
+        juce::AudioBuffer<float> input(1, frames);
+        input.clear();
+        for (const int centre : { 19200, 52800, 76800 }) {
+            for (int i = -960; i < 960; ++i) {
+                const auto envelope = 1.0 - std::abs(i) / 960.0;
+                input.setSample(0, centre + i, static_cast<float>(envelope * std::sin(2.0 * std::numbers::pi * 440.0 * i / rate)));
+            }
+        }
+        require(writer->writeFromAudioSampleBuffer(input, 0, frames), "Cannot finish warp WAV");
+        writer.reset();
+
+        const auto folder = root_.getChildFile("warp-song");
+        storage::ProjectStore store(folder.getFullPathName().toStdString());
+        const auto hash = stored(store.importContent(storage::ContentKind::audio, file.getFullPathName().toStdString()));
+        project::Project model;
+        model.id = "manual-warp";
+        model.trackOrder = { "drums" };
+        model.tracks.emplace("drums", project::Track { "Drums" });
+        model.routes.emplace("out", project::Route { "drums" });
+        model.assets.emplace(hash, project::AudioAsset { rate, 1, { frames } });
+        model.audioClips.emplace("take", project::AudioClip { "drums", hash, {}, {}, { frames } });
+        project::Editor editor(model, "warp");
+        const auto mark = [&](int source, int target) {
+            const auto snapshot = editor.snapshot();
+            auto planned = project::planWarpMarker(*snapshot.project, "take", { source }, project::Ticks { target });
+            require(std::holds_alternative<project::Apply>(planned)
+                && editor.execute({ std::to_string(source), "warp", snapshot.revision, std::get<project::Apply>(std::move(planned)) }).accepted,
+                "Cannot place warp marker at " + std::to_string(source));
+        };
+        mark(19200, 768);
+        mark(76800, 3072);
+        mark(52800, 1920);
+        const auto saved = stored(store.save(editor.snapshot(), {}));
+        storage::RecoveryRecord record;
+        record.source = editor.snapshot();
+        record.baseDocumentHash = saved.documentHash;
+        storage::RecoveryStore recoveries(storage::filePath(folder));
+        const auto draft = stored(recoveries.save(record));
+        require(*stored(recoveries.read(draft.sequence)).source.project == *editor.snapshot().project,
+            "Recovering a draft lost manual warp markers");
+
+        const auto packedFolder = root_.getChildFile("packed-warp");
+        storage::ProjectStore packed(stored(store.pack(storage::filePath(packedFolder), saved.documentHash)));
+        auto reopened = stored(packed.load());
+        require(reopened.project == *editor.snapshot().project, "Packing and reopening lost warp markers");
+        require(juce::SHA256(storage::juceFile(packed.contentPath(storage::ContentKind::audio, hash))) == juce::SHA256(file),
+            "Packing warp markers changed the source audio");
+        const auto energyCentre = [](const juce::AudioBuffer<float>& audio, int centre) {
+            double energy = 0.0, moment = 0.0;
+            for (int i = centre - 8200; i < centre + 8200; ++i) {
+                const auto sample = audio.getSample(0, i);
+                const double power = sample * sample;
+                energy += power;
+                moment += power * i;
+            }
+            require(energy > 1.0, "Warped stroke disappeared near frame " + std::to_string(centre));
+            return moment / energy;
+        };
+        auto hashOnDisk = saved.documentHash;
+        const auto verify = [&](double duration) {
+            project::RenderSettings settings;
+            settings.endSeconds = duration;
+            const auto result = stored(render::exportProject(packedFolder, hashOnDisk, {}, settings, root_, [] { return false; }, progress_));
+            std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(result.folder.getChildFile("mix.wav").createInputStream().release(), true));
+            const int count = static_cast<int>(std::ceil(duration * rate));
+            juce::AudioBuffer<float> exported(2, count);
+            require(reader && reader->read(&exported, 0, count, 0, true, true), "Cannot decode warped output");
+            const auto live = capturePlayback(reopened.project, packed, {}, (count + 255) / 256);
+            for (const int tick : { 768, 1920, 3072 }) {
+                const int expected = static_cast<int>(std::round(project::secondsAtTicks(reopened.project, { tick }) * rate));
+                const auto offlineCentre = energyCentre(exported, expected);
+                const auto playbackCentre = energyCentre(live, expected);
+                const auto timing = "Warp stroke at " + std::to_string(expected) + " rendered at " + std::to_string(offlineCentre)
+                    + " and played at " + std::to_string(playbackCentre);
+                juce::Logger::writeToLog(timing);
+                require(std::abs(offlineCentre - expected) < 1 && std::abs(playbackCentre - expected) < 1
+                    && std::abs(playbackCentre - offlineCentre) < 1, timing);
+            }
+        };
+        verify(2.0);
+        reopened.project.tempoMap.push_back({ "slow", { 960 }, 90.0 });
+        hashOnDisk = stored(packed.save({ std::make_shared<const project::Project>(reopened.project), "tempo-edit", 1 }, hashOnDisk)).documentHash;
+        verify(2.5);
+    }
+
+    juce::AudioBuffer<float> capturePlayback(const project::Project& model, const storage::ProjectStore& store,
+        const engine::PluginRegistry& registry, int blocks)
+    {
+        te::Engine liveEngine(std::make_unique<Properties>(root_.getChildFile("live-" + juce::String(model.id))), nullptr,
             std::make_unique<Behaviour>());
         for (const auto& [id, description] : registry) {
             (void)id;
@@ -243,15 +337,14 @@ private:
         hosted.prepareToPlay(rate, blockSize);
         engine::flushDeviceUpdates(liveEngine);
 
-        const auto isolated = project::isolateRenderTrack(model, "carrier");
-        const project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(isolated), "sidechain-live", 0 };
+        const project::ProjectSnapshot snapshot { std::make_shared<const project::Project>(model), "live", 0 };
         engine::TracktionProjectRuntime native(liveEngine, snapshot, store, registry);
         auto& edit = native.edit();
         auto& transport = edit.getTransport();
         transport.ensureContextAllocated();
         edit.dispatchPendingUpdatesSynchronously();
 
-        juce::AudioBuffer<float> captured(2, 304 * blockSize);
+        juce::AudioBuffer<float> captured(2, blocks * blockSize);
         transport.play(false);
         std::thread audio([&] {
             juce::AudioBuffer<float> block(2, blockSize);
@@ -271,6 +364,13 @@ private:
         audio.join();
         transport.stop(false, false);
 
+        return captured;
+    }
+
+    void verifyLiveSidechain(const project::Project& model, const storage::ProjectStore& store,
+        const engine::PluginRegistry& registry)
+    {
+        const auto captured = capturePlayback(project::isolateRenderTrack(model, "carrier"), store, registry, 304);
         for (int channel = 0; channel < 2; ++channel) {
             require(std::abs(captured.getRMSLevel(channel, 24000, 4096) - 0.0625) < 0.002,
                 "Hosted solo playback lost sidechain detection or leaked the key");
@@ -534,6 +634,7 @@ private:
         verifyOutputFinishing();
         verifyLosslessOutputs();
         verifySampleTiming();
+        verifyManualWarp();
         verifySidechain();
         verifyMultiOutput();
         const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();

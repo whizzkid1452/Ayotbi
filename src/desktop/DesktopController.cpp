@@ -350,15 +350,17 @@ void DesktopController::addImported(const std::vector<ImportedAudio>& audio, std
 
 void DesktopController::importFile(const juce::File& file, std::optional<ImportPlacement> placement)
 {
-    startAudioImport(file, false, std::move(placement));
+    startAudioImport(file, false, [placement = std::move(placement)](DesktopController& self, const ImportedAudio& audio) {
+        self.addImported({ audio }, placement);
+    });
 }
 
 void DesktopController::recoverRecording(const juce::File& file)
 {
-    startAudioImport(file, true);
+    startAudioImport(file, true, [](DesktopController& self, const ImportedAudio& audio) { self.addImported({ audio }); });
 }
 
-void DesktopController::startAudioImport(const juce::File& file, bool recover, std::optional<ImportPlacement> placement)
+void DesktopController::startAudioImport(const juce::File& file, bool recover, AudioImportCompletion publish)
 {
     if (editingLocked()) { changed(juce::String::fromUTF8("진행 중인 작업을 마치거나 읽기 전용 청취를 종료해주세요.")); return; }
     if (busy()) return;
@@ -369,14 +371,14 @@ void DesktopController::startAudioImport(const juce::File& file, bool recover, s
     const auto store = store_;
     const auto scratch = folder_.getChildFile(".local/import");
     const auto cancel = cancelled_;
-    io_.addJob([target = std::weak_ptr(completion_), store, scratch, file, generation, cancel, recover, placement = std::move(placement)] {
+    io_.addJob([target = std::weak_ptr(completion_), store, scratch, file, generation, cancel, recover, publish = std::move(publish)] {
         const auto cancelled = [cancel] { return cancel->load(); };
         auto imported = recover ? recoverAudioRecording(file, scratch, *store, cancelled) : importAudio(file, scratch, *store, cancelled);
-        post(target, [result = std::move(imported), generation, placement](DesktopController& self) {
+        post(target, [result = std::move(imported), generation, publish](DesktopController& self) {
             self.busy_ = false;
             if (self.snapshot().generation != generation) { self.changed(juce::String::fromUTF8("이전 프로젝트의 가져오기를 무시했습니다.")); return; }
             if (const auto* error = std::get_if<storage::StoreError>(&result)) { self.changed(error->message); return; }
-            self.addImported({ std::get<ImportedAudio>(result) }, placement);
+            publish(self, std::get<ImportedAudio>(result));
         });
     });
 }

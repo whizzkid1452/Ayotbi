@@ -287,6 +287,8 @@ public:
     void importMidiFile(const juce::File&);
     void exportMidiFile(const juce::File&, int format);
     void exportMidiBackups(const juce::File& folder);
+    [[nodiscard]] bool canRecoverMidiPerformance() const;
+    void recoverMidiPerformance();
     [[nodiscard]] bool hasPendingMidiBackup() const { return !midiBackups_.empty(); }
     void saveRecovery();
     void refreshRecoveries();

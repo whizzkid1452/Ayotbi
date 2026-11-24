@@ -126,7 +126,16 @@ juce::Result MidiRecording::start(te::Edit& edit, const project::ProjectSnapshot
         if (instance->getInputDevice().getDeviceID() != inputId) continue;
         const auto route = instance->setTarget(targetItem_, true, &edit.getUndoManager(), 0);
         if (!route.has_value()) { const auto message = route.error(); detach(); return juce::Result::fail(message); }
-        instance->setRecordingEnabled(targetItem_, record); assigned = true;
+        instance->setRecordingEnabled(targetItem_, record);
+        if (!record) {
+            try {
+                monitored_ = std::make_unique<MidiRecoveryCapture>(*instance, source);
+            } catch (const std::exception& failure) {
+                detach();
+                return juce::Result::fail(juce::String::fromUTF8(failure.what()));
+            }
+        }
+        assigned = true;
     }
     if (!assigned) { detach(); return juce::Result::fail(juce::String::fromUTF8("MIDI 입력을 트랙에 연결하지 못했습니다.")); }
     stopAtSeconds_ = stopAtSeconds;
@@ -154,6 +163,49 @@ void MidiRecording::panic()
         for (auto* plugin : track->pluginList.getPlugins()) { plugin->midiPanic(); plugin->reset(); }
 }
 
+bool MidiRecording::canRecoverPerformance() const
+{
+    return monitored_ && !start_ && !stopRequested_ && !pending_
+        && edit_ && edit_->getTransport().isPlaying();
+}
+
+juce::Result MidiRecording::recoverPerformance(const project::ProjectSnapshot& current)
+{
+    if (!canRecoverPerformance() || current.generation != source_.generation || current.revision != source_.revision)
+        return juce::Result::fail(juce::String::fromUTF8("현재 곡의 MIDI 입력 듣기 중에 복원할 수 있습니다."));
+
+    const double position = edit_->getTransport().getPosition().inSeconds();
+    auto events = monitored_->recentPerformance(position);
+    if (monitored_->failed())
+        return juce::Result::fail(juce::String::fromUTF8("MIDI 입력이 버퍼 한도를 넘었거나 입력 시각이 잘못되어 연주를 복원할 수 없습니다."));
+    if (events.getNumEvents() == 0)
+        return juce::Result::fail(juce::String::fromUTF8("최근 30초 동안 복원할 MIDI 연주가 없습니다."));
+
+    const auto begin = tracktion::TimePosition::fromSeconds(events.getStartTime());
+    const auto last = edit_->tempoSequence.toBeats(tracktion::TimePosition::fromSeconds(events.getEndTime()));
+    const auto end = edit_->tempoSequence.toTime(last + tracktion::BeatDuration::fromBeats(1.0 / source_.project->ticksPerQuarter));
+    auto* track = te::findAudioTrackForID(*edit_, targetItem_);
+    if (!track) return juce::Result::fail(juce::String::fromUTF8("입력을 듣던 MIDI 트랙을 찾지 못했습니다."));
+
+    auto clip = track->insertMIDIClip("MIDI", { begin, end }, nullptr);
+    if (!clip) return juce::Result::fail(juce::String::fromUTF8("직전 연주를 MIDI 클립으로 변환하지 못했습니다."));
+    const juce::ScopeGuard removeRuntimeClip([&] { clip->removeFromParent(); });
+    MidiRecordingResult result;
+    try {
+        clip->getSequence().importMidiSequence(events, edit_, begin, nullptr);
+        appendTake(result, *clip, *source_.project, target_);
+    } catch (const std::exception& failure) {
+        return juce::Result::fail(juce::String::fromUTF8(failure.what()));
+    }
+    if (result.error) result.commands.commands.clear();
+    if (!result.error && result.commands.commands.empty())
+        return juce::Result::fail(juce::String::fromUTF8("복원할 노트나 MIDI 표현 이벤트가 없습니다."));
+
+    stop();
+    pending_ = std::move(result);
+    return juce::Result::ok();
+}
+
 void MidiRecording::stop()
 {
     if (!edit_) return;
@@ -165,6 +217,7 @@ void MidiRecording::stop()
 
 void MidiRecording::detach()
 {
+    monitored_.reset();
     stopAtSeconds_.reset();
     stopTimer(); start_.reset(); latencyGuard_.reset(); recovery_.reset(); recoveryError_.reset();
     if (edit_) {
@@ -213,6 +266,7 @@ void MidiRecording::recordingFinished(te::InputDeviceInstance& input, te::EditIt
 void MidiRecording::timerCallback()
 {
     if (!edit_) return;
+    if (monitored_) monitored_->drainRecent(edit_->getTransport().getPosition().inSeconds());
     if (recovery_) {
         try { recovery_->drain(); }
         catch (const std::exception& error) { recoveryError_ = storage::StoreError { "midi_recovery_capture", error.what(), {} }; }

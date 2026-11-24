@@ -554,6 +554,50 @@ private:
                         return !cleared.project->tracks.at(track).drumPads.contains(36)
                             && projectController.execute(project::Undo {}) && *projectController.snapshot().project == *source.project;
                     } },
+                    { "midi-monitored-performance", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        controller.prepareKeyboard();
+                        for (const auto& device : controller.midiDeviceChoices()) {
+                            if (device.name == "Ayotbi Keyboard") {
+                                controller.startMidiInput(device.id, w.timeline().selectedTrack(), false);
+                                break;
+                            }
+                        }
+                    }, [](Workspace& w) {
+                        auto& controller = w.controller();
+                        if (!controller.midiInputActive() || !controller.performanceKeyboardAvailable()) return false;
+
+                        for (auto* child : w.getChildren()) {
+                            auto* viewport = dynamic_cast<juce::Viewport*>(child);
+                            if (!viewport || !viewport->isVisible() || !viewport->getViewedComponent()) continue;
+                            for (auto* control : viewport->getViewedComponent()->getChildren()) {
+                                auto* button = dynamic_cast<juce::TextButton*>(control);
+                                if (!button || button->getButtonText() != tr("MIDI 입력 듣기")) continue;
+
+                                viewport->setViewPosition(0, button->getY() - button->getHeight());
+                                controller.sendKeyboardNote(36, 0.8f, true, KeyboardSource::pad);
+                                return true;
+                            }
+                        }
+                        return false;
+                    } },
+                    { "midi-recovered-performance", [](Workspace& w) {
+                        auto& controller = w.controller();
+                        controller.releaseKeyboardNotes(KeyboardSource::pad);
+                        controller.recoverMidiPerformance();
+                    }, [](Workspace& w) {
+                        const auto source = w.controller().snapshot();
+                        const auto track = w.timeline().selectedTrack();
+                        const auto clip = std::ranges::find_if(source.project->midiClips, [&](const auto& item) {
+                            return item.second.trackId == track;
+                        });
+                        if (clip == source.project->midiClips.end() || w.controller().midiInputActive()) return false;
+
+                        w.showSidebar(SidebarView::browser);
+                        w.timeline().selectClip(clip->first);
+                        w.openDetail(Workspace::DetailTab::clip);
+                        return true;
+                    } },
                     { "vst3-presets", [](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
                         auto& projectController = w.controller();

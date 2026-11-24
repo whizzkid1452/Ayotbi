@@ -1,5 +1,6 @@
 #pragma once
 #include "DesktopController.h"
+#include "MidiStepCapture.h"
 
 #include <array>
 
@@ -11,6 +12,7 @@ public:
     void setComparisonClips(std::set<project::Id>);
     void setFolded(bool);
     void setStepInput(bool enabled) { stepInput_ = enabled; }
+    void insertStepChord(std::span<const MidiStepNote>);
     [[nodiscard]] int pitchAtY(int y) const;
     [[nodiscard]] int yForPitch(int pitch) const;
     void refresh();
@@ -49,7 +51,6 @@ private:
     [[nodiscard]] juce::Rectangle<float> noteRectangle(long double ticks, project::Ticks length,
         int pitch, int ticksPerQuarter) const;
     void refreshPitches(const project::Project&, const project::Pattern*);
-    void insertStepNote(int pitch);
     void navigateNote(int direction);
     void nudgeNotes(int timeDirection, int pitchDirection);
     void updateAccessibleSelection(bool announce = false);

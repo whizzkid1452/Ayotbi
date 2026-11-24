@@ -120,7 +120,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/PluginController.cpp src/desktop/PresetController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp src/desktop/MediaRepairPanel.cpp
-        src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/AudioInputPanel.cpp
+        src/desktop/MidiInputPanel.cpp src/desktop/PianoRoll.cpp src/desktop/PianoRollPanel.cpp src/desktop/MidiStepCapture.cpp src/desktop/AudioInputPanel.cpp
         src/engine/TracktionPluginStateSource.cpp src/engine/TracktionProjectRuntime.cpp src/engine/WarpAudio.cpp
         src/engine/MixerRuntime.cpp src/engine/RoutingRuntime.cpp src/engine/AutomationRuntime.cpp src/engine/PluginLatency.cpp src/engine/LevelTap.cpp src/engine/AudioRecording.cpp src/engine/MidiRecording.cpp src/engine/MidiRecoveryCapture.cpp
         src/plugins/PluginCatalogue.cpp src/plugins/PluginAvailability.cpp src/plugin_probe/ChildRunner.cpp)
@@ -229,7 +229,7 @@ if(AYOTBI_BUILD_DESKTOP)
         target_sources(Ayotbi PRIVATE tests/VersionWorkflow.cpp tests/UiSnapshot.cpp tests/SourceControlWorkflow.cpp)
         target_sources(Ayotbi PRIVATE tests/BranchWorkflow.cpp tests/VersionMergeWorkflow.cpp)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_PROCESS_FIXTURE="$<TARGET_FILE:ayotbi-process-fixture>")
-        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MixedRecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp tests/PdcWorkflow.cpp tests/RecoveryWorkflow.cpp)
+        target_sources(Ayotbi PRIVATE tests/DesktopWorkflow.cpp tests/RecordingWorkflow.cpp tests/MixedRecordingWorkflow.cpp tests/MidiWorkflow.cpp tests/MidiStepWorkflow.cpp tests/MixerWorkflow.cpp tests/RoutingWorkflow.cpp tests/AutomationWorkflow.cpp tests/PdcWorkflow.cpp tests/RecoveryWorkflow.cpp)
         target_include_directories(Ayotbi PRIVATE tests)
         target_compile_definitions(Ayotbi PRIVATE AYOTBI_DESKTOP_TESTING=1)
         juce_add_plugin(AyotbiTestGain
@@ -367,6 +367,10 @@ if(BUILD_TESTING)
         add_test(NAME mixer-workflow COMMAND Ayotbi --mixer-workflow-test)
         set_tests_properties(mixer-workflow PROPERTIES TIMEOUT 25)
         add_test(NAME midi-workflow COMMAND Ayotbi --midi-workflow-test)
+        if(APPLE)
+            add_test(NAME midi-step-workflow COMMAND Ayotbi --midi-step-workflow-test)
+            set_tests_properties(midi-step-workflow PROPERTIES TIMEOUT 20)
+        endif()
         set_tests_properties(midi-workflow PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "retrospective performance, two-pad drum performance, and three loop passes passed")
         add_test(NAME audio-recording-workflow COMMAND Ayotbi --recording-workflow-test)
         add_test(NAME audio-recording-count-in-workflow COMMAND Ayotbi --recording-count-in-workflow-test)

@@ -10,7 +10,7 @@
 
 namespace ayotbi::project {
 namespace {
-MidiEditResult failure(const Id& id, const char* code, const char* message)
+ValidationIssues failure(const Id& id, const char* code, const char* message)
 {
     return ValidationIssues { { "midiClips/" + id, code, message } };
 }
@@ -278,10 +278,22 @@ MidiEditResult planMidiEdit(const Project& project, const MidiEdit& edit)
                 return result;
             } else {
                 auto pattern = found->second;
-                if constexpr (std::is_same_v<Operation, AddMidiNote>) {
-                    if (!freshId(project, operation.noteId)) return failure(operation.clipId, "duplicate_id", "New MIDI note requires a unique ID");
-                    if (!validMidiNote(operation.note, pattern.length)) return failure(operation.clipId, "invalid_note", "Note must fit the pattern with pitch 0-127 and velocity 1-127");
-                    pattern.notes.emplace(operation.noteId, operation.note);
+                if constexpr (std::is_same_v<Operation, AddMidiNote> || std::is_same_v<Operation, AddMidiNotes>) {
+                    const auto insert = [&](const Id& id, const Note& note) -> ValidationIssues {
+                        if (!freshId(project, id)) return failure(operation.clipId, "duplicate_id", "New MIDI note requires a unique ID");
+                        if (!validMidiNote(note, pattern.length))
+                            return failure(operation.clipId, "invalid_note", "Note must fit the pattern with pitch 0-127 and velocity 1-127");
+
+                        pattern.notes.emplace(id, note);
+                        return {};
+                    };
+                    if constexpr (std::is_same_v<Operation, AddMidiNote>) {
+                        if (auto errors = insert(operation.noteId, operation.note); !errors.empty()) return errors;
+                    } else {
+                        if (operation.notes.empty()) return failure(operation.clipId, "missing_notes", "MIDI notes required");
+                        for (const auto& [id, note] : operation.notes)
+                            if (auto errors = insert(id, note); !errors.empty()) return errors;
+                    }
                 } else if constexpr (std::is_same_v<Operation, SetMidiControl>) {
                     if ((operation.mode != PutMode::create && operation.mode != PutMode::replace)
                         || (operation.mode == PutMode::create && !freshId(project, operation.eventId))

@@ -99,7 +99,7 @@
 | 5.8 | 테이크 구간 선택 컴핑 | 입력 설정·테이크 레인 | [테이크 레인과 연결 트랙 컴핑](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
 | 5.9 | 스와이프 컴핑·테이크 레인 | 입력 설정·테이크 레인 | [테이크 레인과 연결 트랙 컴핑](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
 | 5.10 | 여러 트랙 동시 컴핑 | 입력 설정·테이크 레인 | [테이크 레인과 연결 트랙 컴핑](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=42-2) |
-| 5.11 | MIDI 입력 퀀타이즈·스텝 녹음·오버덥 | MIDI 입력·피아노롤 | [스텝 입력과 기존 클립 덧녹음](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) |
+| 5.11 | MIDI 입력 퀀타이즈·스텝 녹음·오버덥 | MIDI 입력·피아노롤 | [스텝 입력과 기존 클립 덧녹음](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=44-2) · [외부 건반 스텝 입력](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=93-55) |
 | 6.1 | 피아노롤 노트 편집 | MIDI 클립 → 피아노롤 | [노트 편집 · 여러 클립 비교와 Fold](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |
 | 6.2 | 기본 노트 퀀타이즈 | 편곡 → 마커·클립 상세 | [피아노롤 · 기본 노트 퀀타이즈](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=2-2) |
 | 6.3 | 고급 퀀타이즈·그루브 | MIDI 클립 → 피아노롤 | [퀀타이즈 미리보기와 사용자 그루브](https://www.figma.com/design/1CDTOFUkgc27FzQd769D2L?node-id=43-2) |

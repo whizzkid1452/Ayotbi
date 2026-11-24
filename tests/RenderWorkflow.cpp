@@ -628,6 +628,75 @@ private:
         }
     }
 
+    void verifyMixingStems()
+    {
+        auto model = source_;
+        const auto parent = root_.getChildFile("mixing-stems");
+        storage::ProjectStore store(parent.getFullPathName().toStdString());
+        storage::ProjectStore original(song_.getFullPathName().toStdString());
+        for (const auto& [hash, asset] : model.assets) {
+            (void) asset;
+            const auto file = original.contentPath(storage::ContentKind::audio, hash);
+            require(stored(store.importContent(storage::ContentKind::audio, file)) == hash, "Mixing stem fixture media differs");
+        }
+        const auto effect = model.plugins.at("gain-plugin");
+        const auto state = original.contentPath(storage::ContentKind::pluginState, *effect.stateHash);
+        require(stored(store.importContent(storage::ContentKind::pluginState, state)) == *effect.stateHash, "Mixing stem fixture state differs");
+
+        model.masterGainDb = -20;
+        model.tracks.at("a").gainDb = -6;
+        model.tracks.at("bus").gainDb = -6;
+        model.plugins.emplace("return-effect", effect);
+        model.tracks.at("bus").pluginChain = { "return-effect" };
+        model.routes.at("a-out").destinationTrackId.reset();
+        model.routes.at("a-out").gainDb = -18;
+        model.routes.at("bus-out").gainDb = -18;
+        model.routes.emplace("a-send", project::Route { "a", "bus", project::RouteKind::send, -6, true });
+
+        project::RenderSettings settings;
+        settings.beginSeconds = 0.125;
+        settings.endSeconds = 1.125;
+        settings.mixingStems = project::MixingStems { "a", "bus" };
+        const auto saved = stored(store.save({ std::make_shared<const project::Project>(model), "mixing-stems", 0 }, {}));
+        const auto rendered = stored(render::exportProject(parent, saved.documentHash, registry_, settings, root_, {}, progress_));
+        const double minusSixDb = std::pow(10.0, -6.0 / 20.0);
+        const double processed = 0.1 * minusSixDb;
+        const double preFaderReturn = 0.1 * minusSixDb * 0.4 * minusSixDb;
+        const auto manifest = nlohmann::json::parse(rendered.folder.getChildFile("render.json").loadFileAsString().toStdString());
+        require(rendered.source == model && rendered.plan.firstFrame == 6000 && rendered.plan.frames == 48000
+            && rendered.mixFile().getFileName() == "processed-a.wav"
+            && manifest.at("version") == render::mixingStemsRenderPackageVersion && manifest.at("outputs").size() == 3,
+            "Mixing stem manifest, source or alignment differs");
+        sample(rendered.folder.getChildFile("dry-a.wav"), 0.25, 0.5);
+        sample(rendered.folder.getChildFile("processed-a.wav"), processed, 0.5);
+        sample(rendered.folder.getChildFile("return-bus.wav"), preFaderReturn, 0.5);
+        require(!rendered.folder.getChildFile("mix.wav").exists(), "Mixed master signal was included in the delivery");
+
+        model.masterGainDb = -30;
+        model.routes.at("a-send").preFader = false;
+        const auto postSaved = stored(store.save({ std::make_shared<const project::Project>(model), "mixing-stems", 1 }, saved.documentHash));
+        const auto post = stored(render::exportProject(parent, postSaved.documentHash, registry_, settings, root_, {}, progress_));
+        sample(post.folder.getChildFile("dry-a.wav"), 0.25, 0.5);
+        sample(post.folder.getChildFile("processed-a.wav"), processed, 0.5);
+        sample(post.folder.getChildFile("return-bus.wav"), preFaderReturn * minusSixDb, 0.5);
+        juce::WavAudioFormat wav;
+        for (const auto* file : { "dry-a.wav", "processed-a.wav" }) {
+            std::unique_ptr<juce::AudioFormatReader> first(wav.createReaderFor(
+                rendered.folder.getChildFile(file).createInputStream().release(), true));
+            std::unique_ptr<juce::AudioFormatReader> second(wav.createReaderFor(
+                post.folder.getChildFile(file).createInputStream().release(), true));
+            const auto frames = static_cast<int>(rendered.plan.frames);
+            juce::AudioBuffer<float> before(2, frames), after(2, frames);
+            require(first && second && first->read(&before, 0, frames, 0, true, true)
+                && second->read(&after, 0, frames, 0, true, true), "Cannot read mixing stem PCM");
+            for (int channel = 0; channel < 2; ++channel) {
+                const auto* samples = before.getReadPointer(channel);
+                require(std::equal(samples, samples + frames, after.getReadPointer(channel)),
+                    "Master gain or send tap changed the track stem PCM");
+            }
+        }
+    }
+
     void exports()
     {
         prepare();
@@ -637,6 +706,7 @@ private:
         verifyManualWarp();
         verifySidechain();
         verifyMultiOutput();
+        verifyMixingStems();
         const auto before = session_->editor().snapshot(); auto* runtime = &session_->runtime();
         project::RenderSettings settings; settings.endSeconds = 2; settings.stems = { "a", "b", "bus" };
         full_ = stored(render::exportProject(song_, documentHash_, registry_, settings, root_, [] { return false; }, progress_));
@@ -756,16 +826,24 @@ private:
 
     void verifyExportPanel()
     {
+        const auto original = controller_->snapshot();
+        require(controller_->editRouting(project::CreateBus { "delivery-test-bus", "delivery-test-out", "Reverb" }, original),
+            "Cannot prepare the mixing export panel fixture");
+        const juce::ScopeGuard restore([&] { controller_->execute(project::Undo {}); });
         auto panel = createRenderPanel(*controller_);
         juce::ComboBox* format = nullptr;
         juce::ComboBox* stems = nullptr;
+        juce::ComboBox* mixingSource = nullptr;
+        juce::ComboBox* mixingReturn = nullptr;
         juce::TextEditor* files = nullptr;
         for (auto* child : panel->getChildren()) {
             if (child->getTitle() == juce::String::fromUTF8("오디오 파일 포맷")) format = dynamic_cast<juce::ComboBox*>(child);
             if (child->getTitle() == juce::String::fromUTF8("트랙별 파일 선택")) stems = dynamic_cast<juce::ComboBox*>(child);
+            if (child->getTitle() == juce::String::fromUTF8("원음·처리음 트랙")) mixingSource = dynamic_cast<juce::ComboBox*>(child);
+            if (child->getTitle() == juce::String::fromUTF8("리턴 버스")) mixingReturn = dynamic_cast<juce::ComboBox*>(child);
             if (child->getTitle() == juce::String::fromUTF8("예정 파일과 신호")) files = dynamic_cast<juce::TextEditor*>(child);
         }
-        require(format && stems && files, "Output panel did not expose its file choices");
+        require(format && stems && mixingSource && mixingReturn && files, "Output panel did not expose its file choices");
         format->setSelectedId(3, juce::sendNotificationSync);
         stems->setSelectedId(2, juce::sendNotificationSync);
         require(files->getText().contains("mix.flac"), "Output list omitted the selected mix format");
@@ -773,6 +851,13 @@ private:
             if (track.kind != project::TrackKind::bus)
                 require(files->getText().contains(juce::String("stem-" + id + ".flac")), "Output list omitted a requested stem");
         }
+        stems->setSelectedId(3, juce::sendNotificationSync);
+        require(mixingSource->isVisible() && mixingReturn->isVisible() && mixingSource->getNumItems() == 1
+            && mixingReturn->getNumItems() == 1, "Handoff track choices are absent or have the wrong kinds");
+        mixingSource->setSelectedId(1, juce::sendNotificationSync);
+        mixingReturn->setSelectedId(1, juce::sendNotificationSync);
+        require(files->getText().contains("dry-audio.flac") && files->getText().contains("processed-audio.flac")
+            && files->getText().contains("return-delivery-test-bus.flac"), "The mixing package preview omitted an output");
         for (int width : { 466, 818, 1398 }) {
             panel->setSize(width, static_cast<int>(panel->getProperties()[width == 466 ? "detailStackedHeight" : "detailMinimumHeight"]));
             for (auto* a : panel->getChildren()) {
@@ -1060,7 +1145,7 @@ private:
                 "Template did not open as an independent saved project");
             require(!templateCopy.getChildFile(".git").exists(), "Template copied Git history");
             stopTimer();
-            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, packing, media relink, reusable project templates, cancellation and reopen");
+            completion_(true, juce::String(checks) + " render checks passed: full mix/stems, mixing delivery stems, saved VST3 state, sample timing, loops, consolidation, VST3 sidechain and multi-output, pre-fader bounce and freeze, tails, peak normalisation, dither, 16/24/32 WAV, AIFF and FLAC, packing, media relink, reusable project templates, cancellation and reopen");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }
     }
     std::shared_ptr<const project::Project> beforeConsolidation_, consolidatedProject_;

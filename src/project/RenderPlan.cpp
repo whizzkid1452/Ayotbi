@@ -57,6 +57,16 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     std::set<Id> tracks;
     for (const auto& id : input.stems)
         if (!model.tracks.contains(id) || !tracks.insert(id).second) reject("stems", "트랙이 없거나 중복 선택되었습니다.");
+    if (input.mixingStems) {
+        const auto source = model.tracks.find(input.mixingStems->sourceTrackId);
+        const auto bus = model.tracks.find(input.mixingStems->returnBusId);
+        if (source == model.tracks.end() || source->second.kind == TrackKind::bus)
+            reject("mixingStems/sourceTrackId", "원음과 처리음을 출력할 오디오·MIDI 트랙을 선택해주세요.");
+        if (bus == model.tracks.end() || bus->second.kind != TrackKind::bus)
+            reject("mixingStems/returnBusId", "리턴으로 출력할 버스를 선택해주세요.");
+        if (!input.stems.empty() || input.normalisePeak)
+            reject("mixingStems", "전달용 스템은 별도 파일로 출력하며 원래 신호 레벨을 유지합니다.");
+    }
     if (!issues.empty()) return issues;
 
     RenderPlan result; result.settings = input;
@@ -67,7 +77,7 @@ std::variant<RenderPlan, ValidationIssues> planRender(const Project& model, cons
     constexpr std::uintmax_t headerAllowance = 65536;
     const auto bytes = static_cast<std::uintmax_t>(result.frames) * input.channels * (input.bitDepth / 8) + headerAllowance;
     if (mainFrames <= 0 || bytes >= 0xffffffffULL) return ValidationIssues { { "range", "render_size", "샘플 단위로 유효한 범위와 4GiB 미만의 출력을 선택해주세요." } };
-    result.estimatedBytes = bytes * (1 + input.stems.size());
+    result.estimatedBytes = bytes * input.outputCount();
     result.settings.beginSeconds = static_cast<double>(result.firstFrame) / input.sampleRateHz;
     result.settings.endSeconds = static_cast<double>(result.firstFrame + mainFrames) / input.sampleRateHz;
     result.settings.tailSeconds = static_cast<double>(tailFrames) / input.sampleRateHz;
@@ -85,6 +95,28 @@ Project isolateRenderTrack(const Project& model, const Id& id)
         const auto& route = entry.second;
         return route.sourceTrackId == id && route.instrumentOutput.has_value();
     });
+    return isolated;
+}
+
+Project isolateMixingStem(const Project& model, const Id& id)
+{
+    auto isolated = isolateRenderTrack(model, id);
+    if (!isolated.tracks.at(id).enabled) {
+        // A disabled solo target otherwise leaves the routing engine with no solo selection.
+        for (auto& [trackId, track] : isolated.tracks) {
+            (void) trackId;
+            track.muted = true;
+        }
+    }
+
+    std::erase_if(isolated.routes, [&](const auto& entry) {
+        return entry.second.sourceTrackId == id && entry.second.kind != RouteKind::output;
+    });
+    for (auto& [routeId, route] : isolated.routes) {
+        (void) routeId;
+        if (route.sourceTrackId == id) route = Route { id, {} };
+    }
+    isolated.masterGainDb = 0.0;
     return isolated;
 }
 

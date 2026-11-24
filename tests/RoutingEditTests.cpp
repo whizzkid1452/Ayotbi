@@ -1,4 +1,5 @@
 #include "project/RoutingEdit.h"
+#include "project/MissingPlugins.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -28,6 +29,57 @@ void reject(const Project& project, RoutingEdit edit, const char* code = nullptr
     const auto result = planRoutingEdit(project, edit); const auto* errors = std::get_if<ValidationIssues>(&result);
     require(errors && !errors->empty(), "Invalid routing edit accepted"); if (code) require(errors->front().code == code, "Unexpected routing error");
 }
+void missingPluginSignals()
+{
+    auto project = fixture();
+    project.schemaVersion = sidechainProjectSchema;
+    Track independent;
+    independent.name = "Keys";
+    project.tracks.emplace("keys", independent);
+    project.trackOrder.push_back("keys");
+    project.routes.emplace("keys-out", Route { "keys" });
+    Plugin effect;
+    effect.identifier = "VST3:Maker:Effect:41";
+    project.plugins.emplace("missing", effect);
+    project.tracks.at("a").pluginChain = { "missing" };
+    Plugin compressor;
+    compressor.identifier = "VST3:Maker:Compressor:42";
+    compressor.sidechainSource = "a";
+    project.plugins.emplace("detector", compressor);
+    project.tracks.at("b").pluginChain = { "detector" };
+    require(validateProject(project).empty(), "Missing-plugin fixture is invalid");
+
+    const auto original = project;
+    const auto report = missingPluginImpact(project, { "missing" });
+    require(project == original && report.ownerByInstance.at("missing") == "a", "Inspection must preserve the complete model");
+    for (const auto* track : { "a", "b", "bus", "fx" })
+        require(report.signalsByTrack.at(track).contains("missing"), "Missing device did not propagate to a signal consumer");
+    require(!report.signalsByTrack.contains("keys") && report.masterSignal.contains("missing"), "Independent track was marked or master omitted");
+
+    project.tracks.at("a").muted = true;
+    const auto muted = missingPluginImpact(project, { "missing" });
+    require(muted.signalsByTrack.contains("b") && muted.signalsByTrack.contains("fx")
+        && !muted.signalsByTrack.contains("bus"), "Muted detector key followed its regular audio output");
+    project.plugins.at("detector").bypassed = true;
+    require(missingPluginImpact(project, { "missing" }).masterSignal.empty(), "Bypassed detector introduced a dependency");
+    project.plugins.at("missing").bypassed = true;
+    const auto bypassed = missingPluginImpact(project, { "missing" });
+    require(bypassed.ownerByInstance.contains("missing") && bypassed.signalsByTrack.empty(), "Bypass lost instance ownership or affected audible paths");
+
+    auto multiOut = fixture();
+    multiOut.schemaVersion = instrumentOutputProjectSchema;
+    multiOut.tracks.at("a").kind = TrackKind::midi;
+    multiOut.plugins = { { "kit", effect }, { "insert", effect } };
+    multiOut.tracks.at("a").pluginChain = { "kit", "insert" };
+    multiOut.routes.erase("a-fx");
+    multiOut.routes.emplace("aux", Route { "a", "fx", RouteKind::instrumentOutput, 0, false, InstrumentOutput { "kit", 1 } });
+    require(validateProject(multiOut).empty(), "Multi-output fixture invalid");
+    const auto ports = missingPluginImpact(multiOut, { "kit", "insert" });
+    require(ports.signalsByTrack.at("fx") == std::set<Id> { "kit" }
+        && ports.signalsByTrack.at("bus") == std::set<Id> { "kit", "insert" }, "Post-instrument insert leaked into auxiliary output");
+
+}
+
 void run()
 {
     const auto original = fixture(); Editor editor(original, "generation"); int requests = 0;
@@ -93,6 +145,6 @@ void run()
 }
 int main()
 {
-    try { run(); std::cout << checks << " routing edit checks passed\n"; return 0; }
+    try { missingPluginSignals(); run(); std::cout << checks << " routing edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

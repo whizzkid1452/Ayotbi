@@ -249,6 +249,31 @@ Workspace::Workspace(juce::File folder, bool demo) : controller_(std::move(folde
         }
     };
     controller_.onMissingMedia = [this] { showMissingMedia(); };
+    controller_.onMissingPlugins = [this](const project::Project& song, const project::MissingPluginImpact& impact) {
+        juce::StringArray lines;
+        for (const auto& [id, owner] : impact.ownerByInstance) {
+            juce::StringArray affected;
+            for (const auto& track : song.trackOrder) {
+                const auto dependencies = impact.signalsByTrack.find(track);
+                if (dependencies != impact.signalsByTrack.end() && dependencies->second.contains(id))
+                    affected.add(juce::String::fromUTF8(song.tracks.at(track).name.c_str()));
+            }
+            if (impact.masterSignal.contains(id)) affected.add(tr("마스터"));
+            lines.add(juce::String::fromUTF8(song.tracks.at(owner).name.c_str()) + tr(" · ") + juce::String::fromUTF8(song.plugins.at(id).identifier.c_str()));
+            lines.add(tr("인스턴스 ID  ") + juce::String::fromUTF8(id.c_str()));
+            lines.add(affected.isEmpty() ? tr("현재 신호에서 사용하지 않음") : tr("영향받는 신호 (솔로 해제 기준)  ") + affected.joinIntoString(", "));
+            lines.add({});
+        }
+
+        auto report = std::make_unique<juce::TextEditor>();
+        report->setMultiLine(true);
+        report->setReadOnly(true);
+        report->setScrollbarsShown(true);
+        report->setTitle(tr("누락된 VST3와 영향받는 트랙"));
+        report->setText(lines.joinIntoString("\n"), false);
+        report->getProperties().set("detailFlexible", true);
+        showTool(std::move(report), nullptr, tr("누락된 VST3"));
+    };
     controller_.onHistoryShortcut = [this](const juce::KeyPress& key) -> std::optional<bool> {
         const auto action = shortcuts_.actionFor(key);
         if (action == ShortcutAction::undo) return false;
@@ -273,6 +298,7 @@ Workspace::~Workspace()
     controller_.onChange = {};
     controller_.onAudioTakesCommitted = {};
     controller_.onMissingMedia = {};
+    controller_.onMissingPlugins = {};
     controller_.onHistoryShortcut = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);

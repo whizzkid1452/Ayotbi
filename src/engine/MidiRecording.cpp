@@ -201,6 +201,10 @@ juce::Result MidiRecording::begin(te::Edit& edit, const project::ProjectSnapshot
             transport.setPosition(cycle->getStart());
         }
         edit.setCountInMode(countInMode(countIn, record));
+    } else if (transport.isPlayContextActive()) {
+        // This stopped context may have been created while the MIDI endpoint was disabled.
+        // Rebuild the device instances before the audio owner binds its input channels.
+        transport.freePlaybackContext();
     }
     transport.ensureContextAllocated();
     bool assigned = false;

@@ -242,7 +242,45 @@ private:
                     "The audio source was lost after MIDI disconnect");
                 require(folder_.getChildFile(".local/midi").findChildFiles(juce::File::findFiles, false, "*.mid").size() >= 2,
                     "The MIDI sources were not preserved");
-                finish(true, "Shared audio and MIDI count-in, recording, Undo, reopen and disconnect recovery passed");
+                require(controller_->setPlaybackLoop({}, { 3840 }), "Could not set the shared recording loop");
+                begin(false);
+                stage_ = Stage::loopFirst;
+                return;
+            }
+            case Stage::loopFirst:
+                if (!controller_->playing() || controller_->positionSeconds() < 0.10) return;
+
+                inject_.store(3);
+                stage_ = Stage::loopSecond;
+                return;
+            case Stage::loopSecond:
+                if (controller_->positionSeconds() > 1.75) reachedLoopEnd_ = true;
+                if (!reachedLoopEnd_ || completedNotes_.load() != 3 || controller_->positionSeconds() > 0.30) return;
+
+                inject_.store(4);
+                stage_ = Stage::loopStop;
+                return;
+            case Stage::loopStop:
+                if (completedNotes_.load() != 4 || controller_->positionSeconds() < 0.50) return;
+
+                controller_->stopInput();
+                stage_ = Stage::loopPublished;
+                return;
+            case Stage::loopPublished: {
+                if (controller_->inputActive() || controller_->busy()) return;
+
+                const auto current = controller_->snapshot();
+                const auto& takes = current.project->takeGroups;
+                const auto audio = std::ranges::find_if(takes, [&](const auto& item) { return item.second.trackId == audio_; });
+                const auto midi = std::ranges::find_if(takes, [&](const auto& item) { return item.second.trackId == midi_; });
+                if (audio == takes.end() || midi == takes.end())
+                    throw std::runtime_error("Mixed loop did not produce a take group on each track. " + controller_->status().toStdString());
+
+                require(audio->second.audioTakes.size() == 2 && midi->second.midiTakes.size() == 2,
+                    "Mixed loop dropped the full or partial pass");
+                require(controller_->execute(project::Undo {}) && *controller_->snapshot().project == *before_,
+                    "Mixed loop did not undo both take groups together");
+                finish(true, "Shared count-in, linear and loop recording, Undo, reopen and disconnect recovery passed");
                 return;
             }
             }
@@ -258,7 +296,10 @@ private:
         done(ok, std::move(result));
     }
 
-    enum class Stage { scan, playing, stop, published, save, reopen, injectFault, disconnect, verifyFault };
+    enum class Stage {
+        scan, playing, stop, published, save, reopen, injectFault, disconnect, verifyFault,
+        loopFirst, loopSecond, loopStop, loopPublished
+    };
     Stage stage_ = Stage::scan;
     std::function<void(bool, juce::String)> done_;
     juce::File folder_;
@@ -270,6 +311,7 @@ private:
     std::atomic_bool stopping_ { false };
     std::atomic_int inject_ { 0 }, completedNotes_ { 0 };
     bool sawCountIn_ = false;
+    bool reachedLoopEnd_ = false;
     int rawWavCount_ = 0;
     const juce::uint32 started_ = juce::Time::getMillisecondCounter();
 };

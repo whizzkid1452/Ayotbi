@@ -180,7 +180,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     bindTool(automation_, [this] {
         return createAutomationPanel(controller_, [this](project::Id lane) {
             timeline_.showAutomationLane(std::move(lane));
-            timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+            refreshTimeline();
         });
     });
     bindTool(routing_, [this, trackSelection] { return createRoutingPanel(controller_, trackSelection); });
@@ -373,7 +373,7 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
 {
     if (activeTab_ == &automation_ && tab != &automation_) {
         timeline_.showAutomationLane({});
-        timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+        refreshTimeline();
     }
     toolViewport_.setViewedComponent(nullptr, false);
 
@@ -402,7 +402,7 @@ void Workspace::closeTool()
     if (activeTab_ == &render_) controller_.stopPreview();
     if (activeTab_ == &automation_) {
         timeline_.showAutomationLane({});
-        timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+        refreshTimeline();
     }
     toolViewport_.setViewedComponent(nullptr, false);
     tool_.reset();
@@ -546,9 +546,15 @@ void Workspace::refresh()
     projectTitle_.setText(projectName + tr(" · ") + state, juce::dontSendNotification);
     projectTitle_.setTooltip(controller_.dirty() && !empty ? tr("저장하지 않은 편집이 있습니다.") : controller_.folder().getFullPathName());
     refreshSourceControlStatus();
-    timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    refreshTimeline();
     if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
     repaint();
+}
+
+void Workspace::refreshTimeline()
+{
+    timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    emptyProject_->setBounds(viewport_.getLocalBounds().withTrimmedLeft(Timeline::headerWidth).withTrimmedTop(timeline_.rulerHeight()));
 }
 
 void Workspace::timerCallback()
@@ -887,8 +893,7 @@ void Workspace::resized()
         compare_->setBounds(bounds);
     }
     viewport_.setBounds(bounds);
-    emptyProject_->setBounds(viewport_.getLocalBounds().withTrimmedLeft(Timeline::headerWidth).withTrimmedTop(Timeline::rulerHeight));
-    timeline_.refresh(viewport_.getMaximumVisibleWidth(), viewport_.getMaximumVisibleHeight());
+    refreshTimeline();
     sidebarHandle_.toFront(false);
 }
 

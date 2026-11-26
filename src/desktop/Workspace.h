@@ -56,6 +56,7 @@ private:
     bool playComputerKey(const juce::KeyPress&);
     void releaseComputerKeys();
     void refresh();
+    void refreshTimeline();
     void refreshProjectPreferences();
     void storeProjectPreferences();
     void storeLayoutPreferences();

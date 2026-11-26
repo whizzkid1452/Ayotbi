@@ -12,13 +12,18 @@
 namespace ayotbi::desktop {
 
 class Timeline final : public juce::Component, public juce::DragAndDropTarget, private juce::ChangeListener {
+    static constexpr int barLabelHeight = 20;
+    static constexpr int markerLabelHeight = 13;
+    static constexpr int rulerTicksHeight = 20;
+    static constexpr int rangeLineHeight = 2;
+
 public:
     static constexpr int headerWidth = 196;
-    static constexpr int rulerHeight = 60;
 
     explicit Timeline(DesktopController&);
     ~Timeline() override;
     void refresh(int minimumWidth, int minimumHeight);
+    [[nodiscard]] int rulerHeight() const { return rulerTicksTop_ + rulerTicksHeight; }
     void setZoom(double pixelsPerSecond);
     void paint(juce::Graphics&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
@@ -93,13 +98,8 @@ private:
     void paintSongRange(juce::Graphics&, const project::Project&) const;
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
     void paintTimeGrid(juce::Graphics&, const project::Project&) const;
-    struct TimeLabel {
-        project::Ticks position;
-        juce::String text;
-        juce::Rectangle<int> bounds;
-    };
-    void refreshTimeLabels(const project::Project&);
-    std::vector<TimeLabel> timeLabels_;
+    void paintPlayhead(juce::Graphics&) const;
+    int rulerTicksTop_ = barLabelHeight;
     class TrackHeader;
     void refreshTrackHeaders(const project::ProjectSnapshot&);
     void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
@@ -144,6 +144,8 @@ private:
     };
     [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
         const project::Project&, float x, project::GridDivision) const;
+    [[nodiscard]] std::optional<project::Ticks> tempoPointAtRuler(
+        const project::Project&, project::Ticks cursor, float x) const;
     void paintPlaybackLoop(juce::Graphics&, const project::Project&) const;
     void previewMove(Gesture&, const juce::MouseEvent&, double delta);
     int rowTop(std::size_t index) const;
@@ -172,8 +174,6 @@ private:
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
     std::optional<project::TakeRange> songRange_;
-    static constexpr int timeLabelTop = 18;
-    static constexpr int timeLabelHeight = 17;
     static constexpr int automationHeight = 124;
 };
 

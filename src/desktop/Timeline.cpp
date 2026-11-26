@@ -355,13 +355,14 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         const auto stored = trackHeights_.find(row.id);
         rowHeights_.push_back(row.folder ? minimumTrackHeight : stored == trackHeights_.end() ? defaultTrackHeight : stored->second);
     }
+
+    rulerTicksTop_ = barLabelHeight + (project.markers.empty() ? 0 : markerLabelHeight);
     refreshTrackHeaders(snapshot);
     if (compSource_ != snapshot.project) {
         comp_ = project::compileCompClips(project);
         compSource_ = snapshot.project;
     }
 
-    refreshTimeLabels(project);
     double duration = 16;
     const auto lastTimePoint = std::max(project.tempoMap.back().position, project.timeSignatures.back().position);
     duration = std::max(duration, project::secondsAtTicks(project, lastTimePoint) + 4);
@@ -418,7 +419,7 @@ int Timeline::rowHeight(std::size_t index) const
 int Timeline::rowTop(std::size_t index) const
 {
     const auto addedHeight = automationTrack_ && index > *automationTrack_ ? automationHeight : 0;
-    int top = rulerHeight + addedHeight;
+    int top = rulerHeight() + addedHeight;
     for (std::size_t row = 0; row < index; ++row) top += rowHeight(row);
     return top;
 }
@@ -471,7 +472,7 @@ std::optional<std::size_t> Timeline::rowFor(const project::Id& id) const
 
 std::optional<std::size_t> Timeline::trackRowAt(int y) const
 {
-    if (y < rulerHeight) return {};
+    if (y < rulerHeight()) return {};
 
     if (automationTrack_) {
         const auto automationTop = rowTop(*automationTrack_) + rowHeight(*automationTrack_);
@@ -479,7 +480,7 @@ std::optional<std::size_t> Timeline::trackRowAt(int y) const
         if (y >= automationTop + automationHeight) y -= automationHeight;
     }
 
-    int top = rulerHeight;
+    int top = rulerHeight();
     for (std::size_t row = 0; row < rows_.size(); ++row) {
         top += rowHeight(row);
         if (y < top) return rows_[row].folder ? std::nullopt : std::optional { row };
@@ -759,7 +760,7 @@ const Clip& Timeline::clipForPaint(const project::Id& id, const Clip& stored) co
 
 std::optional<DesktopController::ImportPlacement> Timeline::importPlacement(juce::Point<int> point) const
 {
-    if (point.x < headerWidth || point.y < rulerHeight) return {};
+    if (point.x < headerWidth || point.y < rulerHeight()) return {};
 
     const auto source = controller_.snapshot();
     const auto position = tickAtRuler(*source.project, static_cast<float>(point.x), controller_.gridDivision());
@@ -1014,12 +1015,14 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
     const bool punch = controller_.punchRange().has_value();
     const auto colour = punch ? workspaceColours::punchColour : accent;
     const bool active = punch || loop->enabled;
+    constexpr int rangeCapHeight = 2 * rangeLineHeight;
+
     g.setColour(colour.withAlpha(active ? 0.055f : 0.02f));
-    g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
+    g.fillRect(left, rulerHeight(), right - left, getHeight() - rulerHeight());
     g.setColour(colour.withAlpha(active ? 0.9f : 0.35f));
-    g.fillRect(left, rulerHeight - 5, right - left, 3);
-    g.fillRect(left, rulerHeight - 10, 2, 8);
-    g.fillRect(right - 2, rulerHeight - 10, 2, 8);
+    g.fillRect(left, rulerTicksTop_, right - left, rangeLineHeight);
+    g.fillRect(left, rulerTicksTop_, 2, rangeCapHeight);
+    g.fillRect(right - 2, rulerTicksTop_, 2, rangeCapHeight);
 }
 
 void Timeline::paintSongRange(juce::Graphics& g, const project::Project& project) const
@@ -1035,9 +1038,9 @@ void Timeline::paintSongRange(juce::Graphics& g, const project::Project& project
     if (right <= left) return;
 
     g.setColour(markerColour.withAlpha(0.14f));
-    g.fillRect(left, rulerHeight, right - left, getHeight() - rulerHeight);
+    g.fillRect(left, rulerHeight(), right - left, getHeight() - rulerHeight());
     g.setColour(markerColour);
-    g.fillRect(left, rulerHeight - 3, right - left, 3);
+    g.fillRect(left, rulerTicksTop_ + rangeLineHeight, right - left, rangeLineHeight);
 }
 
 std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& project, float x, project::GridDivision division) const
@@ -1048,27 +1051,23 @@ std::optional<project::Ticks> Timeline::tickAtRuler(const project::Project& proj
     return {};
 }
 
-void Timeline::refreshTimeLabels(const project::Project& project)
+std::optional<project::Ticks> Timeline::tempoPointAtRuler(const project::Project& project, project::Ticks cursor, float x) const
 {
-    std::map<project::Ticks, juce::String> labels;
-    for (const auto& tempo : project.tempoMap)
-        labels.emplace(tempo.position, juce::String(tempo.bpm) + " BPM");
-    for (const auto& meter : project.timeSignatures) {
-        auto& label = labels[meter.position];
-        if (label.isNotEmpty()) label += juce::String::fromUTF8(" · ");
-        label += juce::String(meter.numerator) + "/" + juce::String(meter.denominator);
+    constexpr double tempoHitRadius = 4.0;
+    const auto distanceFromClick = [&](const project::TempoPoint& tempo) {
+        const auto tempoX = headerWidth + project::secondsAtTicks(project, tempo.position) * zoom();
+        return std::abs(tempoX - x);
+    };
+
+    const auto& tempos = project.tempoMap;
+    auto closest = std::ranges::lower_bound(tempos, cursor, {}, &project::TempoPoint::position);
+    if (closest != tempos.begin()) {
+        const auto previous = std::prev(closest);
+        if (closest == tempos.end() || distanceFromClick(*previous) < distanceFromClick(*closest)) closest = previous;
     }
 
-    timeLabels_.clear();
-    for (const auto& [position, label] : labels) {
-        const auto x = headerWidth + static_cast<int>(project::secondsAtTicks(project, position) * zoom());
-        if (!timeLabels_.empty()) {
-            auto& previous = timeLabels_.back().bounds;
-            previous.setWidth(std::clamp(x - previous.getX() - 3, 0, previous.getWidth()));
-        }
-        const auto width = label.getNumBytesAsUTF8() < 12 ? 73 : 113;
-        timeLabels_.push_back({ position, label, { x, timeLabelTop, width, timeLabelHeight } });
-    }
+    if (closest != tempos.end() && distanceFromClick(*closest) <= tempoHitRadius) return closest->position;
+    return {};
 }
 
 void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project) const
@@ -1081,42 +1080,86 @@ void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project)
     const auto xAt = [&](project::Ticks tick) {
         return headerWidth + static_cast<int>(project::secondsAtTicks(project, tick) * zoom());
     };
+    constexpr float barTickHeight = 14.0f, beatTickHeight = 9.0f, subdivisionTickHeight = 5.0f;
+    constexpr int minimumTickSpacing = 8;
+    const auto tickBottom = static_cast<float>(rulerHeight() - 1);
+    const auto tickColour = secondary.withAlpha(0.55f);
+    const auto subdivisionGridColour = grid.withMultipliedAlpha(0.55f);
     const auto gridChoice = controller_.gridDivision();
+
     for (auto bar = project::barAt(project, *from); bar && bar->start <= *to;) {
         if (bar->start.value > std::numeric_limits<std::int64_t>::max() - bar->length.value) break;
         const auto startX = xAt(bar->start);
         const auto end = project::Ticks { bar->start.value + bar->length.value };
         const auto endX = xAt(end);
+
         g.setColour(grid);
         g.drawVerticalLine(startX, 0, static_cast<float>(getHeight()));
         g.setColour(secondary);
+        g.drawVerticalLine(startX, tickBottom - barTickHeight, tickBottom);
         g.drawText(juce::String(static_cast<juce::int64>(bar->index + 1)), startX + 6, 0,
-            std::max(0, endX - startX - 8), timeLabelTop, juce::Justification::centredLeft);
+            std::max(0, endX - startX - 8), barLabelHeight, juce::Justification::centredLeft);
+
+        const auto meter = std::prev(std::ranges::upper_bound(project.timeSignatures, bar->start, {}, &project::TimeSignature::position));
+        const auto beatLength = bar->length.value / meter->numerator;
+        g.setColour(tickColour);
+        auto lastBeatX = startX;
+        for (auto offset = beatLength; offset < bar->length.value; offset += beatLength) {
+            const auto x = xAt({ bar->start.value + offset });
+            if (x - lastBeatX < minimumTickSpacing || endX - x < minimumTickSpacing) continue;
+
+            g.drawVerticalLine(x, tickBottom - beatTickHeight, tickBottom);
+            lastBeatX = x;
+        }
 
         const auto division = project::timelineGridDivision(project, *bar, gridChoice, zoom());
         const auto subdivision = division == project::GridDivision::bar
-            ? bar->length : project::gridStep(project, division).value_or(project::Ticks {});
-        if (subdivision.value > 0 && subdivision < bar->length) {
-            g.setColour(grid.withMultipliedAlpha(0.55f));
+            ? 0 : project::gridStep(project, division).value_or(project::Ticks {}).value;
+        if (subdivision > 0) {
             auto lastX = startX;
-            for (auto offset = subdivision.value; offset < bar->length.value; offset += subdivision.value) {
+            for (auto offset = subdivision; offset < bar->length.value; offset += subdivision) {
                 const auto x = xAt({ bar->start.value + offset });
-                if (x - lastX < 8 || endX - x < 8) continue;
-                g.drawVerticalLine(x, static_cast<float>(rulerHeight), static_cast<float>(getHeight()));
+                if (x - lastX < minimumTickSpacing || endX - x < minimumTickSpacing) continue;
+
+                g.setColour(subdivisionGridColour);
+                g.drawVerticalLine(x, static_cast<float>(rulerHeight()), static_cast<float>(getHeight()));
+                if (offset % beatLength != 0) {
+                    g.setColour(tickColour);
+                    g.drawVerticalLine(x, tickBottom - subdivisionTickHeight, tickBottom);
+                }
                 lastX = x;
             }
         }
         bar = project::barAt(project, end);
     }
+}
 
-    for (const auto& label : timeLabels_) {
-        if (!label.bounds.intersects(visible)) continue;
+void Timeline::paintPlayhead(juce::Graphics& g) const
+{
+    const auto pixel = headerWidth + static_cast<int>(controller_.positionSeconds() * zoom());
+    const auto x = static_cast<float>(pixel) + 0.5f;
+    const auto tip = static_cast<float>(rulerHeight());
+    const auto top = static_cast<float>(rulerTicksTop_ + 2);
+    constexpr float halfWidth = 7.0f, corner = 2.0f, tipHeight = 6.0f;
 
-        g.setColour(accent.withAlpha(0.15f));
-        g.fillRoundedRectangle(label.bounds.toFloat(), 3.0f);
-        g.setColour(accent);
-        g.drawText(label.text, label.bounds.reduced(5, 0), juce::Justification::centredLeft, true);
-    }
+    juce::Path handle;
+    handle.startNewSubPath(x - halfWidth + corner, top);
+    handle.lineTo(x + halfWidth - corner, top);
+    handle.quadraticTo(x + halfWidth, top, x + halfWidth, top + corner);
+    handle.lineTo(x + halfWidth, tip - tipHeight);
+    handle.lineTo(x, tip);
+    handle.lineTo(x - halfWidth, tip - tipHeight);
+    handle.lineTo(x - halfWidth, top + corner);
+    handle.quadraticTo(x - halfWidth, top, x - halfWidth + corner, top);
+    handle.closeSubPath();
+
+    g.setColour(secondary.interpolatedWith(background, 0.38f));
+    g.fillPath(handle);
+    g.setColour(secondary);
+    g.strokePath(handle, juce::PathStrokeType(1.0f));
+    g.setColour(text);
+    g.drawVerticalLine(pixel, top + 3.0f, tip - 4.0f);
+    g.drawVerticalLine(pixel, tip, static_cast<float>(getHeight()));
 }
 
 void Timeline::paint(juce::Graphics& g)
@@ -1126,15 +1169,19 @@ void Timeline::paint(juce::Graphics& g)
     const auto visible = g.getClipBounds();
     g.setColour(surface);
     g.fillRect(0, 0, headerWidth, getHeight());
-    g.fillRect(0, 0, getWidth(), rulerHeight);
+    g.fillRect(0, 0, getWidth(), rulerHeight());
+    g.setColour(sidebar);
+    g.fillRect(headerWidth, rulerTicksTop_, getWidth() - headerWidth, rulerTicksHeight);
+    g.setColour(grid);
+    g.drawHorizontalLine(rulerHeight() - 1, static_cast<float>(headerWidth), static_cast<float>(getWidth()));
+
     paintPlaybackLoop(g, project);
     paintSongRange(g, project);
     g.setFont(juce::FontOptions(12.0f));
     g.setColour(secondary);
-    g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, timeLabelTop, juce::Justification::centredLeft);
-    g.drawText(juce::String::fromUTF8("BPM · 박자표"), 20, timeLabelTop, headerWidth - 28, timeLabelHeight,
-        juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, barLabelHeight, juce::Justification::centredLeft);
     paintTimeGrid(g, project);
+
     for (const auto& [id, marker] : project.markers) {
         (void)id;
         const auto seconds = project::secondsAtTicks(project, marker.position);
@@ -1144,8 +1191,8 @@ void Timeline::paint(juce::Graphics& g)
         if (x < visible.getX() - 140 || x > visible.getRight()) continue;
 
         g.setColour(workspaceColours::markerColour);
-        g.fillRect(x, 39, 2, 14);
-        g.drawText(juce::String(marker.name), x + 5, 36, 135, 20, juce::Justification::centredLeft, true);
+        g.fillRect(x, barLabelHeight + 1, 2, markerLabelHeight - 2);
+        g.drawText(juce::String(marker.name), x + 5, barLabelHeight, 135, markerLabelHeight, juce::Justification::centredLeft, true);
     }
 
     for (std::size_t index = 0; index < rows_.size(); ++index) {
@@ -1363,7 +1410,7 @@ void Timeline::paint(juce::Graphics& g)
             g.setColour(accent.withAlpha(0.12f));
             g.fillRect(headerWidth, top, getWidth() - headerWidth, height);
             g.setColour(accent);
-            g.fillRect(x - 1, rulerHeight, 2, getHeight() - rulerHeight);
+            g.fillRect(x - 1, rulerHeight(), 2, getHeight() - rulerHeight());
 
             const auto label = existing ? juce::String::fromUTF8(project.tracks.at(placement->track).name.c_str())
                                         : juce::String::fromUTF8("새 오디오 트랙");
@@ -1375,9 +1422,7 @@ void Timeline::paint(juce::Graphics& g)
             g.drawText(label, bounds.reduced(5, 0), juce::Justification::centredLeft);
         }
     }
-    const int playhead = headerWidth + static_cast<int>(controller_.positionSeconds() * zoom());
-    g.setColour(accent); g.drawVerticalLine(playhead, 0, static_cast<float>(getHeight()));
-    g.fillEllipse(static_cast<float>(playhead - 4), 8, 8, 8);
+    paintPlayhead(g);
 }
 
 void Timeline::showTempoEditor(project::Ticks position)
@@ -1511,17 +1556,15 @@ juce::PopupMenu Timeline::songFormMenu(project::Ticks atBar, const project::Proj
 void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::ProjectSnapshot& source)
 {
     const auto& model = *source.project;
-    const auto hit = std::ranges::find_if(timeLabels_, [&](const auto& label) { return label.bounds.contains(event.getPosition()); });
-    const auto cursor = hit == timeLabels_.end()
-        ? tickAtRuler(model, event.position.x, project::GridDivision::off) : std::optional(hit->position);
+    const auto cursor = tickAtRuler(model, event.position.x, project::GridDivision::off);
     if (!cursor) return;
 
     const auto meterPosition = project::snapTimelineTicks(model, *cursor, project::GridDivision::bar);
     const auto bar = project::barAt(model, meterPosition);
     if (!bar) return;
 
-    const auto tempoPosition = hit == timeLabels_.end()
-        ? controller_.snapArrangementPosition(model, *cursor) : *cursor;
+    const auto snappedPosition = controller_.snapArrangementPosition(model, *cursor);
+    const auto tempoPosition = tempoPointAtRuler(model, *cursor, event.position.x).value_or(snappedPosition);
     const auto tempo = std::ranges::find(model.tempoMap, tempoPosition, &project::TempoPoint::position);
     const auto meter = std::ranges::find(model.timeSignatures, meterPosition, &project::TimeSignature::position);
     const bool available = !controller_.busy() && !controller_.inputActive() && !controller_.editingLocked();
@@ -1545,15 +1588,15 @@ void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::Projec
 
     menu.addSeparator();
     menu.addSubMenu(juce::String::fromUTF8("곡 구간·전체 트랙 시간"), songFormMenu(meterPosition, source), available);
-    menu.addItem(juce::String::fromUTF8("여기에 마커 추가"), available, false, [safe, tempoPosition] {
+    menu.addItem(juce::String::fromUTF8("여기에 마커 추가"), available, false, [safe, snappedPosition] {
         if (!safe) return;
         const auto current = safe->controller_.snapshot();
         const auto name = juce::String::fromUTF8("마커 ") + juce::String(static_cast<int>(current.project->markers.size()) + 1);
         safe->controller_.execute(project::Apply { { project::Put<project::TimelineMarker> {
-            juce::Uuid().toString().toStdString(), { name.toStdString(), tempoPosition } } } });
+            juce::Uuid().toString().toStdString(), { name.toStdString(), snappedPosition } } } });
     });
-    menu.addItem(juce::String::fromUTF8("여기로 재생 위치 이동"), !controller_.inputActive(), false, [safe, tempoPosition] {
-        if (safe) safe->controller_.seek(project::secondsAtTicks(*safe->controller_.snapshot().project, tempoPosition));
+    menu.addItem(juce::String::fromUTF8("여기로 재생 위치 이동"), !controller_.inputActive(), false, [safe, snappedPosition] {
+        if (safe) safe->controller_.seek(project::secondsAtTicks(*safe->controller_.snapshot().project, snappedPosition));
     });
     menu.addItem(juce::String::fromUTF8("루프 켜기·끄기"), available, false, [safe] {
         if (safe) safe->controller_.togglePlaybackLoop();
@@ -1567,10 +1610,6 @@ void Timeline::mouseDoubleClick(const juce::MouseEvent& event)
 {
     if (!event.mods.isLeftButtonDown() || controller_.inputActive()) return;
     const auto source = controller_.snapshot();
-    if (std::ranges::any_of(timeLabels_, [&](const auto& label) { return label.bounds.contains(event.getPosition()); })) {
-        showTimeMenu(event, source);
-        return;
-    }
     if (onMidiEdit)
         if (const auto* hit = clipAt(*source.project, source.project->midiClips, event.getPosition())) onMidiEdit(hit->first);
 }
@@ -1582,7 +1621,7 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     if (isShowing()) grabKeyboardFocus();
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
-    if (popup && event.x < headerWidth && event.y >= rulerHeight) {
+    if (popup && event.x < headerWidth && event.y >= rulerHeight()) {
         const auto row = trackRowAt(event.y);
         if (row) {
             const auto screen = event.getScreenPosition();
@@ -1592,9 +1631,9 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     }
     if (!popup && event.x < headerWidth) {
         if (const auto row = trackRowAt(event.y)) selectTrack(rows_[*row].id);
-        if (event.y >= rulerHeight) return;
+        if (event.y >= rulerHeight()) return;
     }
-    if (event.y < rulerHeight) {
+    if (event.y < rulerHeight()) {
         if (event.x < headerWidth) return;
         if (popup) {
             showTimeMenu(event, source);
@@ -1763,7 +1802,7 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
     }
 
     if (!gesture_) {
-        const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight };
+        const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight() };
         if (event.mods.isLeftButtonDown() && event.mouseWasClicked()
             && ruler.contains(event.getMouseDownPosition()) && ruler.contains(event.getPosition())) {
             controller_.seek((event.x - headerWidth) / zoom());

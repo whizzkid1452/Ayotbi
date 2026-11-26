@@ -1,0 +1,20 @@
+# 어엿비 한국어 편집 보조
+
+macOS 개발 빌드에서 지원합니다. Node.js 22 이상과 OpenAI API 키가 필요합니다.
+
+```sh
+npm ci --prefix tools/ai-edit
+npm run build --prefix tools/ai-edit
+```
+
+앱을 `--control` 옵션으로 실행하고, [앱 제어 CLI](../../docs/app-control.md)의 `sessions`에서 세션 ID를 확인합니다. 로컬 환경에 `OPENAI_API_KEY`를 설정한 뒤 아래처럼 요청합니다.
+
+```sh
+npm run assist --prefix tools/ai-edit -- --control /absolute/path/to/ayotbi-control --session INSTANCE_ID "선택한 트랙을 3dB 내려줘"
+```
+
+현재 트랙과 오디오 클립의 게인을 조회하고, 트랙 게인·음소거·솔로와 오디오 클립 게인을 미리 볼 수 있습니다. 이름이 같거나 일치하는 대상이 여러 개면 터미널에서 번호를 선택합니다. 클립은 선택 상태 또는 소속 트랙 이름으로 찾습니다.
+
+`@langchain/openai`는 요청 문장을 편집 의도로 해석합니다. 모델에는 입력한 문장만 전송합니다. 현재 곡, 선택한 대상의 ID와 값, 제어 토큰은 로컬에서 관리합니다. 어엿비가 현재 프로젝트의 값을 기준으로 편집을 검증하고 변경 전후를 계산합니다. 기본 모델은 `gpt-5.4-mini-2026-03-17`이며 `AYOTBI_ASSIST_MODEL`로 변경할 수 있습니다.
+
+`npm test --prefix tools/ai-edit`는 고정 모델 응답으로 한국어 요청의 해석 결과를 검증합니다. 실제 모델의 품질·속도는 별도 실행에서 확인합니다.

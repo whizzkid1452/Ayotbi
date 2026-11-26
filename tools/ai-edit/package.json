@@ -1,0 +1,21 @@
+{
+  "name": "@ayotbi/ai-edit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test dist/*.test.js",
+    "assist": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@langchain/core": "1.5.1",
+    "@langchain/openai": "1.8.5",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}

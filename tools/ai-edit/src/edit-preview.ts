@@ -6,6 +6,19 @@ import { intentSchema, type EditOperation, type InterpretEdit } from "./edit-int
 
 const decimal = z.string().regex(/^\d+$/);
 
+export const approvalSchema = z.object({
+  generation: z.string(),
+  baseRevision: decimal,
+  commandVersion: z.number().int(),
+  requestId: z.uuid(),
+  commands: z.array(z.union([
+    z.object({ name: z.literal("track.set_gain"), args: z.object({ trackId: z.string(), gainDb: z.number() }).strict() }),
+    z.object({ name: z.literal("track.set_mute"), args: z.object({ trackId: z.string(), muted: z.boolean() }).strict() }),
+    z.object({ name: z.literal("track.set_solo"), args: z.object({ trackId: z.string(), solo: z.boolean() }).strict() }),
+    z.object({ name: z.literal("audio.set_gain"), args: z.object({ clipId: z.string(), gainDb: z.number() }).strict() }),
+  ])).min(1).max(8),
+});
+
 export const snapshotSchema = z.object({
   projectId: z.string(),
   generation: z.string(),
@@ -52,11 +65,11 @@ type Target = { id: string; name: string; label: string; values: Partial<Record<
 type Change = { label: string; field: Field; before: Value; after: Value };
 type Reading = { label: string; values: Partial<Record<Field, Value>> };
 
-type Review =
+export type Review =
   | { kind: "clarify" | "unsupported"; message: string }
   | { kind: "choice"; message: string; operationIndex: number; options: Array<{ id: string; label: string }>; choice: Choice }
   | { kind: "reading"; values: Reading[] }
-  | { kind: "preview"; changes: Change[] };
+  | { kind: "preview"; changes: Change[]; approval: z.infer<typeof approvalSchema> };
 
 export function verifySnapshot(expected: Snapshot, current: Snapshot) {
   if (expected.projectId !== current.projectId || expected.generation !== current.generation ||
@@ -181,14 +194,14 @@ export async function previewIntent({ call, choice }: { call: ControlCall; choic
   if (new Set(edits.map(({ target, field }) => target.path + "/" + field)).size !== edits.length)
     return { kind: "clarify", message: "한 대상의 같은 값은 한 번만 지정해주세요." };
 
-  const appPreview = previewSchema.parse(await call("edit.preview", {
+  const approval = approvalSchema.parse({
     generation: snapshot.generation,
     baseRevision: snapshot.revision,
     commandVersion: snapshot.commandVersion,
     requestId: randomUUID(),
     commands: edits.map(({ command }) => command),
-    prepare: false,
-  }));
+  });
+  const appPreview = previewSchema.parse(await call("edit.preview", { ...approval, prepare: false }));
   if (appPreview.changesTruncated)
     throw new ControlError("preview_truncated", "전체 변경을 표시할 수 없습니다. 요청을 나눠주세요.");
 
@@ -205,7 +218,7 @@ export async function previewIntent({ call, choice }: { call: ControlCall; choic
     const label = formatTarget({ target, duplicate: targets.some((other) => other.id !== target.id && other.label === target.label) });
     return [{ label, field, before, after }];
   });
-  return { kind: "preview", changes };
+  return { kind: "preview", changes, approval };
 }
 
 const fieldNames = { gainDb: "게인", muted: "음소거", solo: "솔로" };

@@ -47,10 +47,7 @@ function(ayotbi_add_mac_updates target)
     set_property(SOURCE src/desktop/MacUpdateChecks.mm APPEND PROPERTY COMPILE_OPTIONS -fobjc-arc)
     target_compile_definitions(${target} PRIVATE AYOTBI_MAC_UPDATES=1)
     target_link_libraries(${target} PRIVATE "${sparkle_framework}")
-    set_target_properties(${target} PROPERTIES
-        BUILD_WITH_INSTALL_RPATH TRUE
-        INSTALL_RPATH "@executable_path/../Frameworks"
-    )
+    set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@executable_path/../Frameworks")
 
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${contents}/Frameworks" "${contents}/Resources"

@@ -27,6 +27,7 @@
 #include "GitHubReviews.h"
 #include "project/TrackFolderEdit.h"
 
+#include <ayotbi/BuildInfo.h>
 #include <cmath>
 
 namespace ayotbi::desktop {
@@ -1166,12 +1167,18 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
             menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
+
+            menu.addSeparator();
             if (checkForUpdates_) {
-                menu.addSeparator();
                 add(tr("업데이트 확인…"), [](Workspace& w) {
                     if (!w.checkForUpdates_()) w.showStatus(tr("업데이트 확인이 진행 중입니다."));
                 });
             }
+            add(tr("Ayotbi 정보"), [](Workspace& w) {
+                const auto message = tr("버전 ") + juce::String(build::version.data())
+                    + "\nPowered by Tracktion Engine\nSoundTouch, Copyright (c) Olli Parviainen (LGPL 2.1+)";
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Ayotbi", message, tr("확인"), &w);
+            });
             break;
         default: break;
     }

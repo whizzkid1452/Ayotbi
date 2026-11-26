@@ -44,6 +44,7 @@ plugin_probe="$helpers/Ayotbi Plugin Probe.app"
 audio_probe="$helpers/Ayotbi Audio Probe.app"
 renderer="$helpers/Ayotbi Render Worker.app"
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
+soundtouch="$app/Contents/Frameworks/libSoundTouch.dylib"
 
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
 architecture="$(lipo -archs "$app/Contents/MacOS/Ayotbi" | tr ' ' '-')"
@@ -54,6 +55,7 @@ done
 for tool in ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control; do
     test -x "$helpers/$tool"
 done
+test -f "$soundtouch"
 
 sign() {
     local target="$1"
@@ -69,6 +71,7 @@ sign() {
 }
 
 sign "$sine" no
+sign "$soundtouch" no
 sign "$audio_probe" no
 sign "$plugin_probe" yes
 sign "$renderer" yes

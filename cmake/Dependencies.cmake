@@ -14,9 +14,11 @@ set(AYOTBI_TRACKTION_SIDECHAIN_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/track
 set(AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-instrument-output-routing.patch")
 set(AYOTBI_TRACKTION_FREEZE_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-skip-frozen-plugins.patch")
 set(AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-render-source-end.patch")
+set(AYOTBI_TRACKTION_SOUNDTOUCH_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/tracktion-shared-soundtouch.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${AYOTBI_TRACKTION_PATCH}" "${AYOTBI_TRACKTION_MIDI_PATCH}" "${AYOTBI_TRACKTION_WAVE_PATCH}" "${AYOTBI_TRACKTION_COUNT_IN_PATCH}" "${AYOTBI_TRACKTION_CYCLE_PATCH}"
-    "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}" "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}" "${AYOTBI_TRACKTION_FREEZE_PATCH}" "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}")
+    "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}" "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}" "${AYOTBI_TRACKTION_FREEZE_PATCH}" "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}"
+    "${AYOTBI_TRACKTION_SOUNDTOUCH_PATCH}")
 file(SHA256 "${AYOTBI_TRACKTION_PATCH}" tracktion_flush_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_MIDI_PATCH}" tracktion_midi_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_WAVE_PATCH}" tracktion_wave_patch_hash)
@@ -26,7 +28,8 @@ file(SHA256 "${AYOTBI_TRACKTION_SIDECHAIN_PATCH}" tracktion_sidechain_patch_hash
 file(SHA256 "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}" tracktion_instrument_output_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_FREEZE_PATCH}" tracktion_freeze_patch_hash)
 file(SHA256 "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}" tracktion_render_source_end_patch_hash)
-string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}:${tracktion_wave_patch_hash}:${tracktion_count_in_patch_hash}:${tracktion_cycle_patch_hash}:${tracktion_sidechain_patch_hash}:${tracktion_instrument_output_patch_hash}:${tracktion_freeze_patch_hash}:${tracktion_render_source_end_patch_hash}")
+file(SHA256 "${AYOTBI_TRACKTION_SOUNDTOUCH_PATCH}" tracktion_soundtouch_patch_hash)
+string(SHA256 AYOTBI_TRACKTION_PATCH_SHA256 "${tracktion_flush_patch_hash}:${tracktion_midi_patch_hash}:${tracktion_wave_patch_hash}:${tracktion_count_in_patch_hash}:${tracktion_cycle_patch_hash}:${tracktion_sidechain_patch_hash}:${tracktion_instrument_output_patch_hash}:${tracktion_freeze_patch_hash}:${tracktion_render_source_end_patch_hash}:${tracktion_soundtouch_patch_hash}")
 
 function(ayotbi_apply_tracktion_patch source patch)
     get_filename_component(source_parent "${source}" DIRECTORY)
@@ -102,6 +105,7 @@ function(ayotbi_load_audio_dependencies)
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_INSTRUMENT_OUTPUT_PATCH}")
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_FREEZE_PATCH}")
     ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_RENDER_SOURCE_END_PATCH}")
+    ayotbi_apply_tracktion_patch("${tracktion_engine_SOURCE_DIR}" "${AYOTBI_TRACKTION_SOUNDTOUCH_PATCH}")
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp" patched_graph_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/graph/tracktion_NodeRenderContext.cpp" patched_render_context_hash)
     file(SHA256 "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/playback/tracktion_TransportControl.cpp" patched_transport_hash)
@@ -122,6 +126,20 @@ function(ayotbi_load_audio_dependencies)
         OR NOT patched_render_context_hash STREQUAL "16b954b23fe91e2a32f7e686e942351bf31b9b65196703701560afc7f8420202")
         message(FATAL_ERROR "Tracktion patch source verification failed")
     endif()
+
+    if(APPLE)
+        set(ayotbi_soundtouch_source "${tracktion_engine_SOURCE_DIR}/modules/tracktion_engine/3rd_party/soundtouch")
+        set(soundtouch_build_scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../packaging/macos/soundtouch")
+        add_subdirectory("${soundtouch_build_scripts}" "${CMAKE_CURRENT_BINARY_DIR}/soundtouch")
+        target_compile_definitions(tracktion_engine INTERFACE AYOTBI_USE_SHARED_SOUNDTOUCH=1)
+        target_link_libraries(tracktion_engine INTERFACE ayotbi_soundtouch)
+
+        set(soundtouch_source_destination "Ayotbi.app/Contents/Resources/SoundTouch-source")
+        install(TARGETS ayotbi_soundtouch LIBRARY DESTINATION "Ayotbi.app/Contents/Frameworks" COMPONENT Desktop)
+        install(DIRECTORY "${ayotbi_soundtouch_source}/" DESTINATION "${soundtouch_source_destination}" COMPONENT Desktop)
+        install(FILES "${soundtouch_build_scripts}/CMakeLists.txt" "${soundtouch_build_scripts}/COPYING"
+            DESTINATION "${soundtouch_source_destination}" COMPONENT Desktop)
+    endif()
 endfunction()
 
 function(ayotbi_load_hash_dependency)
@@ -134,4 +152,53 @@ function(ayotbi_load_hash_dependency)
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     )
     FetchContent_MakeAvailable(picosha2)
+endfunction()
+
+function(ayotbi_load_macos_vst3_sdk)
+    include(FetchContent)
+
+    # JUCE compiles these SDK sources directly. Register the include path without building the SDK's own targets.
+    FetchContent_Declare(steinberg_vst3
+        GIT_REPOSITORY "https://github.com/steinbergmedia/vst3sdk.git"
+        GIT_TAG 9fad9770f2ae8542ab1a548a68c1ad1ac690abe0
+        GIT_SUBMODULES base pluginterfaces public.sdk
+        GIT_SUBMODULES_RECURSE FALSE
+        SOURCE_SUBDIR pluginterfaces/base
+    )
+    FetchContent_MakeAvailable(steinberg_vst3)
+    juce_set_vst3_sdk_path("${steinberg_vst3_SOURCE_DIR}")
+
+    install(FILES "${steinberg_vst3_SOURCE_DIR}/LICENSE.txt"
+        DESTINATION "Ayotbi.app/Contents/Resources" RENAME "VST3-SDK-LICENSE.txt" COMPONENT Desktop)
+endfunction()
+
+function(ayotbi_install_macos_dependency_notices)
+    include(FetchContent)
+
+    FetchContent_GetProperties(juce SOURCE_DIR juce_source)
+    FetchContent_GetProperties(tracktion_engine SOURCE_DIR tracktion_source)
+    FetchContent_GetProperties(nlohmann_json SOURCE_DIR json_source)
+    FetchContent_GetProperties(picosha2 SOURCE_DIR picosha2_source)
+
+    set(notices "Ayotbi.app/Contents/Resources/ThirdPartyLicenses")
+    install(FILES "${juce_source}/LICENSE.md" DESTINATION "${notices}" RENAME "JUCE.md" COMPONENT Desktop)
+    install(FILES "${tracktion_source}/LICENSE.md" DESTINATION "${notices}" RENAME "Tracktion-Engine.md" COMPONENT Desktop)
+    install(FILES "${json_source}/LICENSE.MIT" DESTINATION "${notices}" RENAME "nlohmann-json.txt" COMPONENT Desktop)
+    install(FILES "${picosha2_source}/LICENSE" DESTINATION "${notices}" RENAME "PicoSHA2.txt" COMPONENT Desktop)
+    install(FILES
+        "${juce_source}/modules/juce_audio_formats/codecs/flac/Flac Licence.txt"
+        "${juce_source}/modules/juce_audio_formats/codecs/oggvorbis/Ogg Vorbis Licence.txt"
+        DESTINATION "${notices}" COMPONENT Desktop)
+    install(FILES "${juce_source}/modules/juce_graphics/image_formats/pnglib/LICENSE"
+        DESTINATION "${notices}" RENAME "libpng.txt" COMPONENT Desktop)
+    install(FILES "${juce_source}/modules/juce_graphics/fonts/harfbuzz/COPYING"
+        DESTINATION "${notices}" RENAME "HarfBuzz.txt" COMPONENT Desktop)
+    install(FILES "${juce_source}/modules/juce_graphics/unicode/sheenbidi/LICENSE"
+        DESTINATION "${notices}" RENAME "SheenBidi.txt" COMPONENT Desktop)
+    install(FILES "${tracktion_source}/modules/tracktion_graph/3rd_party/farbot/LICENSE"
+        DESTINATION "${notices}" RENAME "farbot.txt" COMPONENT Desktop)
+    install(FILES "${tracktion_source}/modules/3rd_party/choc/LICENSE.md"
+        DESTINATION "${notices}" RENAME "CHOC.md" COMPONENT Desktop)
+    install(FILES "${tracktion_source}/modules/3rd_party/crill/LICENSE.txt"
+        DESTINATION "${notices}" RENAME "crill.txt" COMPONENT Desktop)
 endfunction()

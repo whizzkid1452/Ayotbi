@@ -106,6 +106,7 @@ if(AYOTBI_BUILD_DESKTOP)
 
     ayotbi_load_audio_dependencies()
     if(APPLE)
+        ayotbi_load_macos_vst3_sdk()
         include(cmake/MacUpdates.cmake)
     endif()
 
@@ -224,11 +225,15 @@ if(AYOTBI_BUILD_DESKTOP)
     set(ayotbi_package_tools ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control)
     set(ayotbi_sine_package "${CMAKE_CURRENT_BINARY_DIR}/AyotbiSine_artefacts/$<CONFIG>/VST3/Ayotbi Sine.vst3")
     if(APPLE)
+        set_property(TARGET Ayotbi PROPERTY INSTALL_RPATH "@executable_path/../Frameworks")
+        set_property(TARGET AyotbiAudioProbe AyotbiRenderWorker APPEND PROPERTY INSTALL_RPATH "@executable_path/../../../../Frameworks")
+
         install(TARGETS Ayotbi BUNDLE DESTINATION "." COMPONENT Desktop)
         install(TARGETS AyotbiAudioProbe AyotbiPluginProbe AyotbiRenderWorker
             BUNDLE DESTINATION "Ayotbi.app/Contents/Helpers" COMPONENT Desktop)
         install(TARGETS ${ayotbi_package_tools} RUNTIME DESTINATION "Ayotbi.app/Contents/Helpers" COMPONENT Desktop)
         install(DIRECTORY "${ayotbi_sine_package}" DESTINATION "Ayotbi.app/Contents/PlugIns" COMPONENT Desktop)
+        ayotbi_install_macos_dependency_notices()
     elseif(WIN32)
         install(TARGETS Ayotbi AyotbiAudioProbe AyotbiPluginProbe AyotbiRenderWorker ${ayotbi_package_tools}
             RUNTIME DESTINATION "." COMPONENT Desktop)

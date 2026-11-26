@@ -1,0 +1,66 @@
+--- a/modules/tracktion_engine/timestretch/tracktion_TempoDetect.h
++++ b/modules/tracktion_engine/timestretch/tracktion_TempoDetect.h
+@@ -7,6 +7,10 @@
+
+     Tracktion Engine uses a GPL/commercial licence - see LICENCE.md for details.
+ */
++
++#if defined(AYOTBI_USE_SHARED_SOUNDTOUCH)
++ #include <BPMDetect.h>
++#endif
+
+ namespace tracktion { inline namespace engine
+ {
+@@ -37,7 +41,9 @@
+  #pragma GCC diagnostic ignored "-Wunknown-pragmas"
+ #endif
+
+-#include "../3rd_party/soundtouch/include/BPMDetect.h"
++#if ! defined(AYOTBI_USE_SHARED_SOUNDTOUCH)
++ #include "../3rd_party/soundtouch/include/BPMDetect.h"
++#endif
+
+ #ifdef __clang__
+  #pragma clang diagnostic pop
+--- a/modules/tracktion_engine/timestretch/tracktion_TimeStretch.cpp
++++ b/modules/tracktion_engine/timestretch/tracktion_TimeStretch.cpp
+@@ -24,6 +24,10 @@
+
+ #if JUCE_WINDOWS
+  #define NOMINMAX
++#endif
++
++#if defined(AYOTBI_USE_SHARED_SOUNDTOUCH) && TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH
++ #include <SoundTouch.h>
+ #endif
+
+ namespace tracktion { inline namespace engine
+@@ -474,7 +478,9 @@
+ //==============================================================================
+ #if TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH
+
+-#include "../3rd_party/soundtouch/include/SoundTouch.h"
++#if ! defined(AYOTBI_USE_SHARED_SOUNDTOUCH)
++ #include "../3rd_party/soundtouch/include/SoundTouch.h"
++#endif
+
+ struct SoundTouchStretcher  : public TimeStretcher::Stretcher,
+                               private soundtouch::SoundTouch
+--- a/modules/tracktion_engine/tracktion_engine_timestretch.cpp
++++ b/modules/tracktion_engine/tracktion_engine_timestretch.cpp
+@@ -72,6 +72,7 @@
+ #include "timestretch/tracktion_TimeStretch.test.cpp"
+ #include "timestretch/tracktion_ReadAheadTimeStretcher.cpp"
+
++#if ! defined(AYOTBI_USE_SHARED_SOUNDTOUCH)
+ namespace tracktion { inline namespace engine
+ {
+     #include "3rd_party/soundtouch/source/SoundTouch/BPMDetect.cpp"
+@@ -95,6 +96,7 @@
+     #include "3rd_party/soundtouch/source/SoundTouch/TDStretch.cpp"
+    #endif
+ }} // namespace tracktion { inline namespace engine
++#endif
+
+ #ifdef JUCE_MSVC
+  #pragma warning (pop)

@@ -68,7 +68,12 @@ export async function withControl<T>({
 
     if (response.done) throw disconnected;
 
-    const envelope = responseEnvelope.parse(JSON.parse(response.value));
+    let envelope;
+    try {
+      envelope = responseEnvelope.parse(JSON.parse(response.value));
+    } catch {
+      throw new ControlError("invalid_response", "어엿비 제어 응답을 읽을 수 없습니다.");
+    }
     if (envelope.error) throw new ControlError(envelope.error.code, envelope.error.message);
     if (envelope.id !== 1 || envelope.result === undefined)
       throw new ControlError("invalid_response", "어엿비 제어 응답을 읽을 수 없습니다.");

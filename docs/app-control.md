@@ -40,6 +40,8 @@ build/macos-debug/ayotbi-control undo
 
 `preview --file REQUEST.json`은 변경 경로와 전후 값, 적용에 사용할 `prepared` 객체를 출력합니다. 그 객체를 JSON 파일에 저장해 `apply --file PREPARED.json`으로 적용합니다. 묶음은 한 번에 Undo할 수 있습니다. 이미 적용한 티켓을 다시 보낼 때는 같은 결과가 반환됩니다. 응답을 받지 못했다면 `result GENERATION REQUEST_ID`로 확인합니다. 곡이나 리비전이 바뀌면 최신 상태에서 미리보기부터 진행합니다.
 
+브리지에서 `edit.preview`의 `prepare`를 `false`로 보내면 미리보기만 계산하고 적용 티켓을 보관하지 않습니다. 한국어 요청에는 [어엿비 편집 보조 CLI](../tools/ai-edit/README.md)를 사용할 수 있습니다.
+
 연결 정보는 계정별 앱 데이터 폴더의 `Ayotbi/Control`에 기록됩니다. 앱이 닫히면 연결 정보가 지워집니다. 로컬 통합 테스트에서는 `AYOTBI_CONTROL_DIR`에 별도의 절대 경로를 지정할 수 있습니다.
 
 `ctest --preset macos-debug -R '^desktop-control$'`은 별도 데모 프로젝트에서 트랙 선택, -6 dB 편집, Undo/Redo, 적용 요청 재전송과 오래된 미리보기 거절을 검증합니다.

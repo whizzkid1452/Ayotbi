@@ -230,7 +230,13 @@ int verify(const std::string& application)
         edit["commands"] = Json::array({ { { "name", "track.set_gain" }, { "args", { { "trackId", track }, { "gainDb", -6.0 } } } } });
         auto stale = edit;
         stale["requestId"] = newId();
+        auto readOnly = edit;
+        readOnly["prepare"] = false;
+        const auto inspected = request("edit.preview", readOnly);
+        require(inspected.at("ok") == true && !inspected.contains("prepared")
+            && request("context.get").at("revision") == edit.at("baseRevision"), "Read-only preview leaves no prepared ticket");
         const auto prepared = request("edit.preview", edit);
+        require(inspected.at("changes") == prepared.at("changes"), "Read-only and prepared previews show the same changes");
         require(prepared.at("ok") == true && request("context.get").at("revision") == edit.at("baseRevision"), "Preview leaves the song unchanged");
         const auto staleTicket = request("edit.preview", stale).at("prepared");
         const auto ticket = prepared.at("prepared");

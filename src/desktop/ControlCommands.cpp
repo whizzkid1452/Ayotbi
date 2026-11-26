@@ -176,6 +176,7 @@ Json ControlCommands::preview(const Json& params)
 {
     const auto source = controller_.snapshot();
     auto request = requestFor(params, Apply {});
+    const auto prepare = params.value("prepare", true);
     if (request.generation != source.generation) return failure("wrong_generation", "Project activation changed");
     if (preparedGeneration_ != source.generation) {
         prepared_.clear();
@@ -191,7 +192,7 @@ Json ControlCommands::preview(const Json& params)
             return failure("request_id_conflict", "Request ID already belongs to an executed edit");
         if (request.baseRevision != source.revision)
             return failure("stale_revision", "Project changed before preview");
-        if (prepared_.size() >= 128) {
+        if (prepare && prepared_.size() >= 128) {
             std::erase_if(prepared_, [&](const auto& edit) { return edit.second.request.baseRevision != source.revision; });
             if (prepared_.size() >= 128) return failure("preview_capacity", "Too many prepared edits at this revision");
         }
@@ -222,12 +223,16 @@ Json ControlCommands::preview(const Json& params)
     if (const auto* errors = std::get_if<ValidationIssues>(&checked)) return editError(*errors, source.revision);
 
     const auto& preview = std::get<EditPreview>(checked);
-    const auto [found, inserted] = prepared_.try_emplace(request.requestId, PreparedEdit { params, request, newId() });
-    (void)inserted;
     bool truncated = false;
     auto changes = previewChanges(preview, truncated);
-    return { { "ok", true }, { "changedPaths", preview.changedPaths }, { "changes", std::move(changes) },
-        { "changesTruncated", truncated }, { "prepared", { { "generation", request.generation }, { "requestId", request.requestId }, { "ticket", found->second.ticket } } } };
+    Json response { { "ok", true }, { "changedPaths", preview.changedPaths }, { "changes", std::move(changes) },
+        { "changesTruncated", truncated } };
+    if (prepare) {
+        const auto [found, inserted] = prepared_.try_emplace(request.requestId, PreparedEdit { params, request, newId() });
+        (void)inserted;
+        response["prepared"] = { { "generation", request.generation }, { "requestId", request.requestId }, { "ticket", found->second.ticket } };
+    }
+    return response;
 }
 
 Json ControlCommands::apply(const Json& params)

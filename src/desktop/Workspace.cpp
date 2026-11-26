@@ -1,6 +1,7 @@
 #include "Workspace.h"
 
 #include "ControlCommands.h"
+#include "AssistantPanel.h"
 #include "ControlServer.h"
 #include "WorkspaceColours.h"
 #include "AudioInputPanel.h"
@@ -698,6 +699,12 @@ void Workspace::openBranchPicker()
     QuickPick::show(*this, tr("전환할 브랜치 선택"), std::move(items));
 }
 
+void Workspace::showAssistant()
+{
+    if (controlServer_)
+        showTool(makeAssistantPanel(controlServer_->instanceId()), nullptr, tr("AI 편집"));
+}
+
 void Workspace::openCommandPalette()
 {
     std::vector<QuickPickItem> items;
@@ -1165,6 +1172,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         case 5:
             add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
             add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
+            if (controlServer_) add(tr("AI 편집"), [](Workspace& w) { w.showAssistant(); });
             menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
 

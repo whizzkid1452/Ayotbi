@@ -48,6 +48,7 @@ public:
     // Opens the branch picker the status bar branch item shows.
     void showBranchPicker() { requestBranchPicker(); }
     void showCommandPalette() { openCommandPalette(); }
+    void showAssistant();
     void showComparison() { openCompare(std::nullopt, true); }
     [[nodiscard]] Timeline& timeline() { return timeline_; }
     [[nodiscard]] SidebarView sidebarView() const { return sidebarView_; }

@@ -137,7 +137,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(ayotbi-control PRIVATE ayotbi_control_wire)
 
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
-        src/desktop/ControlServer.cpp src/desktop/ControlCommands.cpp src/control/EditCommands.cpp
+        src/desktop/AssistantPanel.cpp src/desktop/ControlServer.cpp src/desktop/ControlCommands.cpp src/control/EditCommands.cpp
         src/desktop/DesktopController.cpp
         src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp

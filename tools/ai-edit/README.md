@@ -26,3 +26,16 @@ npm run assist --prefix tools/ai-edit -- --control /absolute/path/to/ayotbi-cont
 ```sh
 AYOTBI_TEST_APP=/absolute/path/to/Ayotbi AYOTBI_TEST_CONTROL=/absolute/path/to/ayotbi-control npm test --prefix tools/ai-edit
 ```
+
+## macOS DAW 패널
+
+터미널에서 다음처럼 Debug 앱을 실행한 뒤 명령 팔레트에서 **AI 편집**을 엽니다. 모델과 제어 경로는 같은 편집 보조 CLI를 사용합니다.
+
+```sh
+export AYOTBI_ASSIST_NODE="$(command -v node)"
+export AYOTBI_ASSIST_ENTRY="$PWD/tools/ai-edit/dist/desktop.js"
+export AYOTBI_ASSIST_CONTROL="$PWD/build/macos-debug/ayotbi-control"
+build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi --control --demo
+```
+
+요청을 입력하고 변경 전후를 확인한 뒤 **적용**합니다. 요청을 확인하는 동안 취소하거나 앱에서 편집을 계속할 수 있습니다. 적용 후 **실행 취소**는 해당 편집이 아직 마지막 작업일 때 사용할 수 있습니다. 명령 팔레트의 항목은 `--control`로 연 개발 세션에 표시됩니다.

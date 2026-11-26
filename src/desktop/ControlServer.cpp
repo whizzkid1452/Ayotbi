@@ -36,7 +36,7 @@ ControlServer::ControlServer(Dispatch dispatch)
         throw std::runtime_error("Could not listen on loopback for CLI requests");
 
     descriptor_ = control::sessionDirectory().getChildFile(juce::String(instanceId_) + ".json");
-    control::publishSession(descriptor_, { { "protocolVersion", control::protocolVersion },
+    control::writePrivateJson(descriptor_, { { "protocolVersion", control::protocolVersion },
         { "instanceId", instanceId_ }, { "port", listener_.getBoundPort() }, { "token", token_ } });
     if (!startThread()) {
         descriptor_.deleteFile();

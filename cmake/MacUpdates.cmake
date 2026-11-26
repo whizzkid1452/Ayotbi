@@ -12,7 +12,12 @@ if(NOT AYOTBI_MAC_APPCAST_URL STREQUAL "" OR NOT AYOTBI_MAC_UPDATE_PUBLIC_KEY ST
     endif()
 
     string(REPLACE "&" "&amp;" appcast_url_xml "${AYOTBI_MAC_APPCAST_URL}")
-    string(CONCAT ayotbi_mac_update_plist "<plist><dict>"
+    set(minimum_system_version_xml "")
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(minimum_system_version_xml "<key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>")
+    endif()
+
+    string(CONCAT ayotbi_mac_update_plist "<plist><dict>" "${minimum_system_version_xml}"
         "<key>SUFeedURL</key><string>${appcast_url_xml}</string>"
         "<key>SUPublicEDKey</key><string>${AYOTBI_MAC_UPDATE_PUBLIC_KEY}</string>"
         "<key>SUEnableAutomaticChecks</key><true/>"

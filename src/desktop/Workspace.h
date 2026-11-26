@@ -9,6 +9,9 @@
 #include "SourceControlPanel.h"
 #include "ShortcutSettings.h"
 
+#include <functional>
+#include <utility>
+
 namespace ayotbi::desktop {
 
 struct WorkspaceLayout;
@@ -30,6 +33,7 @@ public:
     ~Workspace() override;
 
     void startControl();
+    void setCheckForUpdates(std::function<bool()> action) { checkForUpdates_ = std::move(action); }
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;
@@ -52,6 +56,7 @@ public:
     void menuItemSelected(int, int) override {}
 
 private:
+    std::function<bool()> checkForUpdates_;
     void timerCallback() override;
     bool playComputerKey(const juce::KeyPress&);
     void releaseComputerKeys();

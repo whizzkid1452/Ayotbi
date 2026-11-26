@@ -3,6 +3,9 @@
 #include "Workspace.h"
 #include "AyotbiLook.h"
 #include "WorkspaceColours.h"
+#if defined(AYOTBI_MAC_UPDATES)
+#include "MacUpdateChecks.h"
+#endif
 #if AYOTBI_DESKTOP_TESTING
 #include "DesktopWorkflow.h"
 #include "RecordingWorkflow.h"
@@ -47,6 +50,9 @@ public:
                 juce::Logger::writeToLog("Ayotbi CLI: " + juce::String::fromUTF8(error.what()));
             }
         }
+#if defined(AYOTBI_MAC_UPDATES)
+        if (!isolated) workspace_->setCheckForUpdates(desktop::startMacUpdateChecks());
+#endif
     }
 
     void closeButtonPressed() override

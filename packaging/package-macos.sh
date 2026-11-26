@@ -43,6 +43,7 @@ sine="$app/Contents/PlugIns/Ayotbi Sine.vst3"
 plugin_probe="$helpers/Ayotbi Plugin Probe.app"
 audio_probe="$helpers/Ayotbi Audio Probe.app"
 renderer="$helpers/Ayotbi Render Worker.app"
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
 
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
 architecture="$(lipo -archs "$app/Contents/MacOS/Ayotbi" | tr ' ' '-')"
@@ -50,19 +51,20 @@ plutil -lint "$entitlements"
 for path in "$app" "$sine" "$plugin_probe" "$audio_probe" "$renderer"; do
     test -d "$path"
 done
-for tool in ayotbi-project ayotbi-version ayotbi-build-info; do
+for tool in ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control; do
     test -x "$helpers/$tool"
 done
 
 sign() {
     local target="$1"
     local plugin_host="$2"
+    shift 2
     if [[ "$mode" == local ]]; then
-        codesign --force --sign - "$target"
+        codesign --force --sign - "$@" "$target"
     elif [[ "$plugin_host" == yes ]]; then
-        codesign --force --sign "$identity" --timestamp --options runtime --entitlements "$entitlements" "$target"
+        codesign --force --sign "$identity" --timestamp --options runtime --entitlements "$entitlements" "$@" "$target"
     else
-        codesign --force --sign "$identity" --timestamp --options runtime "$target"
+        codesign --force --sign "$identity" --timestamp --options runtime "$@" "$target"
     fi
 }
 
@@ -70,9 +72,20 @@ sign "$sine" no
 sign "$audio_probe" no
 sign "$plugin_probe" yes
 sign "$renderer" yes
-for tool in ayotbi-project ayotbi-version ayotbi-build-info; do
+for tool in ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control; do
     sign "$helpers/$tool" no
 done
+if /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist" >/dev/null 2>&1; then
+    test -d "$sparkle"
+    if [[ "$mode" != local ]]; then
+        sparkle_version="$sparkle/Versions/Current"
+        sign "$sparkle_version/XPCServices/Installer.xpc" no
+        sign "$sparkle_version/XPCServices/Downloader.xpc" no --preserve-metadata=entitlements
+        sign "$sparkle_version/Autoupdate" no
+        sign "$sparkle_version/Updater.app" no
+        sign "$sparkle" no
+    fi
+fi
 sign "$app" yes
 codesign --verify --deep --strict "$app"
 

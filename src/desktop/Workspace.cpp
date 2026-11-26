@@ -1166,6 +1166,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
             menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
+            if (checkForUpdates_) {
+                menu.addSeparator();
+                add(tr("업데이트 확인…"), [](Workspace& w) {
+                    if (!w.checkForUpdates_()) w.showStatus(tr("업데이트 확인이 진행 중입니다."));
+                });
+            }
             break;
         default: break;
     }

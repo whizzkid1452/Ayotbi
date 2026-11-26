@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Ayotbi VERSION 0.1.0 LANGUAGES C CXX)
+project(Ayotbi VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -105,6 +105,9 @@ if(AYOTBI_BUILD_DESKTOP)
     endif()
 
     ayotbi_load_audio_dependencies()
+    if(APPLE)
+        include(cmake/MacUpdates.cmake)
+    endif()
 
     juce_add_gui_app(Ayotbi
         PRODUCT_NAME "Ayotbi"
@@ -113,7 +116,11 @@ if(AYOTBI_BUILD_DESKTOP)
         VERSION "${PROJECT_VERSION}"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
+        PLIST_TO_MERGE "${ayotbi_mac_update_plist}"
     )
+    if(APPLE)
+        ayotbi_add_mac_updates(Ayotbi)
+    endif()
     add_library(ayotbi_control_wire STATIC src/control/ControlWire.cpp)
     target_include_directories(ayotbi_control_wire PUBLIC src)
     target_compile_definitions(ayotbi_control_wire PRIVATE JUCE_USE_CURL=0)

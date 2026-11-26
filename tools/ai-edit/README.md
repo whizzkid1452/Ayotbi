@@ -39,3 +39,13 @@ build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi --cont
 ```
 
 요청을 입력하고 변경 전후를 확인한 뒤 **적용**합니다. 요청을 확인하는 동안 취소하거나 앱에서 편집을 계속할 수 있습니다. 적용 후 **실행 취소**는 해당 편집이 아직 마지막 작업일 때 사용할 수 있습니다. 명령 팔레트의 항목은 `--control`로 연 개발 세션에 표시됩니다.
+
+### macOS 설치본
+
+Node.js 22 이상이 설치된 환경에서 `OPENAI_API_KEY`를 설정하고, 별도의 터미널에서 설치본을 열어 명령 팔레트의 **AI 편집**을 선택합니다.
+
+```sh
+AYOTBI_ASSIST_NODE="$(command -v node)" /Applications/Ayotbi.app/Contents/MacOS/Ayotbi --control
+```
+
+설치본은 번들에 포함된 편집 보조 스크립트와 제어 도구를 사용합니다.

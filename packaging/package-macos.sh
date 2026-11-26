@@ -57,6 +57,27 @@ for tool in ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control; do
 done
 test -f "$soundtouch"
 
+assistant_source="$root/tools/ai-edit"
+assistant_build="$output/assistant-build"
+assistant="$app/Contents/Resources/ai-edit"
+node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)' || {
+    printf 'AI 편집을 패키징하려면 Node.js 22 이상이 필요합니다.\n' >&2
+    exit 1
+}
+mkdir -p "$assistant_build" "$assistant/dist"
+cp "$assistant_source"/{package.json,package-lock.json,tsconfig.json} "$assistant_build/"
+cp -R "$assistant_source/src" "$assistant_build/src"
+npm --prefix "$assistant_build" ci --ignore-scripts --no-audit --no-fund
+npm --prefix "$assistant_build" run build
+npm --prefix "$assistant_build" ci --omit=dev --ignore-scripts --no-audit --no-fund
+cp "$assistant_build/package.json" "$assistant/"
+for entry in "$assistant_build"/dist/*.js; do
+    case "${entry##*/}" in *.test.js|cli.js) continue ;; esac
+    cp "$entry" "$assistant/dist/"
+done
+mv "$assistant_build/node_modules" "$assistant/node_modules"
+(cd "$assistant" && node --input-type=module -e 'await import("@langchain/openai")')
+
 sign() {
     local target="$1"
     local plugin_host="$2"

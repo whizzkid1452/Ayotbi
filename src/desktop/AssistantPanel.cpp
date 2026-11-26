@@ -21,13 +21,23 @@ struct AssistantLaunch {
 
 std::optional<AssistantLaunch> assistantLaunch(std::string session)
 {
-    const auto configuredFile = [](const juce::String& name) {
+    const auto configuredFile = [](const juce::String& name, juce::File fallback = {}) {
         const auto path = juce::SystemStats::getEnvironmentVariable(name, {});
+        if (path.isEmpty()) return fallback;
+
         return juce::File::isAbsolutePath(path) ? juce::File(path) : juce::File();
     };
 
-    AssistantLaunch launch { configuredFile("AYOTBI_ASSIST_NODE"), configuredFile("AYOTBI_ASSIST_ENTRY"),
-        configuredFile("AYOTBI_ASSIST_CONTROL"), std::move(session) };
+    juce::File entry, control;
+#if JUCE_MAC
+    const auto contents = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+        .getParentDirectory().getParentDirectory();
+    entry = contents.getChildFile("Resources/ai-edit/dist/desktop.js");
+    control = contents.getChildFile("Helpers/ayotbi-control");
+#endif
+
+    AssistantLaunch launch { configuredFile("AYOTBI_ASSIST_NODE"), configuredFile("AYOTBI_ASSIST_ENTRY", entry),
+        configuredFile("AYOTBI_ASSIST_CONTROL", control), std::move(session) };
     if (!launch.node.existsAsFile() || !launch.entry.existsAsFile() || !launch.control.existsAsFile()) return std::nullopt;
 
     return launch;

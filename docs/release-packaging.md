@@ -10,7 +10,7 @@ cmake --build --preset macos-release
 packaging/package-macos.sh build/macos-release .local/ayotbi-macos-candidate
 ```
 
-스크립트는 설치 트리와 DMG를 만들고 앱 내부 코드 서명, Sine 검색, Git·LFS, DMG 및 SHA-256을 검사한다. 기본 실행은 로컬 확인용 임시 서명을 쓴다.
+스크립트는 설치 트리와 DMG를 만들고 앱 내부 코드 서명, Sine 검색, Git·LFS, DMG 및 SHA-256을 검사한다. 기본 실행은 로컬 확인용 임시 서명을 쓴다. Node.js 22 이상을 사용해 AI 편집 실행 파일과 런타임 패키지도 설치 트리에 넣는다.
 
 배포 서명은 `--sign`과 `AYOTBI_MAC_SIGN_IDENTITY`의 Developer ID Application 인증서를 사용한다. 플러그인을 불러오는 앱과 작업자에는 Hardened Runtime과 플러그인 호스트용 권한을 적용한다. `--notarize`는 `AYOTBI_NOTARY_PROFILE`의 키체인 프로필로 DMG를 공증하고 티켓을 붙인 뒤 Gatekeeper로 확인한다. 인증서나 공증 프로필은 저장소에 기록하지 않는다. [Apple macOS 공증](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 

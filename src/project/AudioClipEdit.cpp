@@ -170,7 +170,7 @@ AudioClipEditResult planWarpMarker(const Project& project, const Id& id, Samples
         const auto anchorAt = [&](std::int64_t frame) -> std::optional<WarpAnchor> {
             const long double ticks = clip.sourceBpm ? frame * ticksPerSample(project, clip, asset.sampleRateHz)
                 : rawTicks(zeroSeconds + static_cast<double>(frame) / asset.sampleRateHz) - originTick;
-            if (!std::isfinite(ticks) || ticks < 0 || ticks >= std::numeric_limits<std::int64_t>::max()) return {};
+            if (!std::isfinite(ticks) || ticks < 0 || ticks >= static_cast<long double>(std::numeric_limits<std::int64_t>::max())) return {};
             return WarpAnchor { { frame }, { static_cast<std::int64_t>(std::round(ticks)) } };
         };
         const auto last = anchorAt(asset.length.value);

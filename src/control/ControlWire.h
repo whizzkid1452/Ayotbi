@@ -14,7 +14,7 @@ inline constexpr int responseTimeoutMs = 30000;
 
 [[nodiscard]] juce::File sessionDirectory();
 [[nodiscard]] std::string secureToken();
-void publishSession(const juce::File&, const Json&);
+void writePrivateJson(const juce::File&, const Json&);
 [[nodiscard]] Json readSession(const juce::File&);
 [[nodiscard]] Json readFrame(juce::StreamingSocket&, int timeoutMs, const StopRequested& = {});
 void writeFrame(juce::StreamingSocket&, const Json&, const StopRequested& = {});

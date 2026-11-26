@@ -32,6 +32,17 @@ juce::TextButton* findButton(juce::Component& parent, const juce::String& label)
     return nullptr;
 }
 
+juce::TextEditor* findTextEditor(juce::Component& parent, const juce::String& id)
+{
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible()) continue;
+        if (child->getComponentID() == id) return dynamic_cast<juce::TextEditor*>(child);
+        if (auto* editor = findTextEditor(*child, id)) return editor;
+    }
+
+    return nullptr;
+}
+
 class UiSnapshot final : public juce::Timer {
 public:
     UiSnapshot(juce::File output, std::function<void(bool, juce::String)> completion)
@@ -97,6 +108,7 @@ private:
         juce::String name;
         std::function<void(Workspace&)> prepare;
         std::function<bool(Workspace&)> afterLoad {};
+        std::function<bool(Workspace&)> ready {};
     };
 
     void timerCallback() override
@@ -153,6 +165,10 @@ private:
             }
             case Phase::edited:
                 if (--waitTicks_ > 0) return;
+                if (juce::SystemStats::getEnvironmentVariable("AYOTBI_ASSIST_SNAPSHOT", {}) == "1") {
+                    captureAssistant();
+                    return;
+                }
                 shots_ = {
                     { "sample-drop-target", [this](Workspace& w) {
                         w.showSidebar(SidebarView::browser);
@@ -869,6 +885,46 @@ private:
         }
     }
 
+    void captureAssistant()
+    {
+        const auto source = workspace_->controller().snapshot();
+        const auto track = source.project->trackOrder.front();
+        const auto gainDb = source.project->tracks.at(track).gainDb;
+        const auto report = [](Workspace& w, const juce::String& text) {
+            const auto* output = findTextEditor(w, "ai-edit-output");
+            return output && output->getText().contains(text);
+        };
+        const auto currentGain = [track](Workspace& w) { return w.controller().snapshot().project->tracks.at(track).gainDb; };
+        shots_ = {
+            { "ai-edit-preview", [track](Workspace& w) {
+                w.timeline().selectTrack(track);
+                w.startControl();
+                w.showAssistant();
+                if (auto* input = findTextEditor(w, "ai-edit-input")) {
+                    input->setText(tr("선택한 보컬을 3dB 내려줘"), false);
+                    if (input->onReturnKey) input->onReturnKey();
+                }
+            }, {}, [=](Workspace& w) {
+                return report(w, tr("→")) && currentGain(w) == gainDb;
+            } },
+            { "ai-edit-applied", [](Workspace& w) {
+                if (auto* apply = findButton(w, tr("적용"))) apply->triggerClick();
+            }, {}, [=](Workspace& w) {
+                return report(w, tr("편집을 적용했습니다.")) && currentGain(w) == gainDb - 3.0;
+            } },
+            { "ai-edit-undone", [](Workspace& w) {
+                const auto* output = findTextEditor(w, "ai-edit-output");
+                if (output != nullptr) {
+                    auto* panel = output->getParentComponent();
+                    if (auto* undo = findButton(*panel, tr("실행 취소"))) undo->triggerClick();
+                }
+            }, {}, [=](Workspace& w) {
+                return report(w, tr("편집을 되돌렸습니다.")) && currentGain(w) == gainDb;
+            } },
+        };
+        phase_ = Phase::capturing;
+    }
+
     void resizeDetail(int delta)
     {
         for (auto* component : workspace_->getChildren()) {
@@ -923,6 +979,8 @@ private:
             waitTicks_ = 4;
             return;
         }
+
+        if (shot.ready && !shot.ready(*workspace_)) return;
 
         auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds(), true, 1.0f);
         if (shot.name == "warp-marker-editor") {

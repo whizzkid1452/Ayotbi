@@ -58,26 +58,26 @@ std::string secureToken()
     return juce::Base64::toBase64(bytes.data(), bytes.size()).toStdString();
 }
 
-void publishSession(const juce::File& file, const Json& data)
+void writePrivateJson(const juce::File& file, const Json& data)
 {
     if (file.getParentDirectory().createDirectory().failed())
-        throw std::runtime_error("Cannot create the control session directory");
+        throw std::runtime_error("Cannot create the private JSON directory");
 
     const auto bytes = data.dump();
     juce::TemporaryFile temporary(file);
     const auto& path = temporary.getFile();
 #if JUCE_MAC
     const int fd = open(path.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) throw std::runtime_error("Cannot create private control descriptor");
+    if (fd < 0) throw std::runtime_error("Cannot create private JSON file");
     const auto written = write(fd, bytes.data(), bytes.size());
     const auto closed = close(fd);
     if (written != static_cast<ssize_t>(bytes.size()) || closed != 0)
-        throw std::runtime_error("Cannot write control descriptor");
+        throw std::runtime_error("Cannot write private JSON file");
 #elif JUCE_WINDOWS
     // OWNER RIGHTS grants access only to the owner of the newly created file.
     PSECURITY_DESCRIPTOR descriptor {};
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
-        throw std::runtime_error("Cannot create private control descriptor permissions");
+        throw std::runtime_error("Cannot create private JSON file permissions");
     SECURITY_ATTRIBUTES security { sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE };
     {
         const Handle handle { CreateFileW(path.getFullPathName().toWideCharPointer(), GENERIC_WRITE, 0,
@@ -91,7 +91,7 @@ void publishSession(const juce::File& file, const Json& data)
     }
 #endif
     if (!temporary.overwriteTargetFileWithTemporary())
-        throw std::runtime_error("Cannot publish control descriptor");
+        throw std::runtime_error("Cannot publish private JSON file");
 }
 
 Json readSession(const juce::File& file)

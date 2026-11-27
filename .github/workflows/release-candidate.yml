@@ -25,8 +25,28 @@ jobs:
       - name: Test
         run: ctest --preset headless-debug
 
-  package:
+  draft:
     needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+    steps:
+      - name: Create unpublished candidate
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="candidate-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Desktop candidate $tag" --notes "Internal candidate, not signed or approved for distribution. Confirm both packaging jobs, signing, notarization, and license conditions before publishing."
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: draft
     if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
@@ -40,6 +60,8 @@ jobs:
             platform: windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -86,16 +108,23 @@ jobs:
             if (-not (Test-Path -LiteralPath $path)) { throw 'Inno Setup 6 is required on the runner' }
           }
           ./packaging/package-windows.ps1 -BuildDirectory build/windows-release -OutputDirectory .local/desktop-candidate -IsccPath $path
-      - name: Store verified installation candidate (private)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Ayotbi-${{ matrix.platform }}-${{ github.sha }}
-          path: |
-            .local/desktop-candidate/Ayotbi-*.dmg
-            .local/desktop-candidate/Ayotbi-*.exe
-            .local/desktop-candidate/SHA256SUMS.txt
-            .local/desktop-candidate/build-info.json
-            .local/desktop-candidate/git-tools.json
-            .local/desktop-candidate/sine-scan.json
-          if-no-files-found: error
-          retention-days: 5
+      - name: Attach candidate only to unpublished release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.draft.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = true
+          folder=.local/desktop-candidate
+          staging="$RUNNER_TEMP/desktop-candidate-assets"
+          mkdir -p "$staging"
+          if [[ "$PLATFORM" == macos-arm64 ]]; then
+            cp "$folder"/Ayotbi-*.dmg "$staging/"
+          else
+            cp "$folder"/Ayotbi-*.exe "$staging/"
+          fi
+          for file in SHA256SUMS.txt build-info.json git-tools.json sine-scan.json; do
+            cp "$folder/$file" "$staging/$PLATFORM-$file"
+          done
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$staging"/*

@@ -279,7 +279,6 @@ ValidationIssues validateProject(const Project& project)
             check(project.schemaVersion >= manualWarpProjectSchema, warpedPath, "unsupported_warp", "Manual warp requires schema 14 or newer");
             check(clip.warp.size() >= 2 && first.source.value == 0 && first.beat.value == 0, warpedPath,
                   "invalid_warp_start", "Warp must map the start and end of the source file");
-            const auto asset = project.assets.find(clip.assetHash);
             if (asset != project.assets.end())
                 check(clip.warp.back().source == asset->second.length, warpedPath, "invalid_warp_end", "Warp must reach the end of the source file");
             for (std::size_t i = 1; i < clip.warp.size(); ++i)

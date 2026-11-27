@@ -10,6 +10,12 @@
 #include <regex>
 
 #if JUCE_MAC
+#include "render/RenderJob.h"
+#include <curl/curl.h>
+#include <fstream>
+#endif
+
+#if JUCE_MAC
 #include <Security/Security.h>
 #elif JUCE_WINDOWS
 #include <windows.h>
@@ -50,7 +56,7 @@ bool tokenFormat(const juce::String& value)
     return value.length() == 43 && value.containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
 }
 
-Json request(const juce::String& origin, const juce::String& path, const juce::String& token, const Json* payload = nullptr)
+Json request(const juce::String& origin, const juce::String& path, const juce::String& token, const Json* payload = nullptr, const juce::String& idempotency = {})
 {
     int status = 0;
     auto url = juce::URL(origin + path);
@@ -58,7 +64,8 @@ Json request(const juce::String& origin, const juce::String& path, const juce::S
     const auto body = post ? payload->dump() : std::string();
     const auto headers = juce::String("Accept: application/json\r\n") +
         (token.isNotEmpty() ? "Authorization: Bearer " + token + "\r\n" : juce::String()) +
-        (post ? "Content-Type: application/json\r\n" : "");
+        (post ? "Content-Type: application/json\r\n" : "") +
+        (idempotency.isNotEmpty() ? "Idempotency-Key: " + idempotency + "\r\n" : juce::String());
     if (post)
         url = url.withPOSTData(juce::String(body));
 
@@ -68,6 +75,8 @@ Json request(const juce::String& origin, const juce::String& path, const juce::S
     auto stream = url.createInputStream(options);
     if (status == 401)
         throw AccountError("session_rejected");
+    if (status == 410 && post)
+        throw AccountError("upload_session_expired");
     if (!stream || status < 200 || status >= 300)
         throw AccountError(status == 0 ? "network_unavailable" : "server_rejected");
     if (status == 204)
@@ -296,5 +305,203 @@ void revokeAccount(const juce::String& origin)
 
     eraseCredential(origin);
 }
+
+#if JUCE_MAC
+namespace {
+
+bool publishUuid(const juce::String& value)
+{
+    static const std::regex uuid(R"(^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)");
+    return std::regex_match(value.toStdString(), uuid);
+}
+
+juce::String publishId(const juce::String& key)
+{
+    auto hash = juce::SHA256(key.toRawUTF8(), static_cast<std::size_t>(key.getNumBytesAsUTF8())).toHexString();
+    return hash.substring(0, 8) + "-" + hash.substring(8, 12) + "-5" + hash.substring(13, 16)
+        + "-a" + hash.substring(17, 20) + "-" + hash.substring(20, 32);
+}
+
+struct UploadTransfer {
+    std::ifstream file;
+    const std::atomic_bool& cancelled;
+    std::atomic_int& progress;
+};
+
+std::size_t readUpload(char* output, std::size_t size, std::size_t count, void* context)
+{
+    auto& transfer = *static_cast<UploadTransfer*>(context);
+    if (transfer.cancelled.load())
+        return CURL_READFUNC_ABORT;
+
+    const auto capacity = size * count;
+    const auto read = transfer.file.read(output, static_cast<std::streamsize>(capacity)).gcount();
+    return transfer.file.bad() ? CURL_READFUNC_ABORT : static_cast<std::size_t>(read);
+}
+
+int reportUpload(void* context, curl_off_t, curl_off_t, curl_off_t total, curl_off_t sent)
+{
+    auto& transfer = *static_cast<UploadTransfer*>(context);
+    if (total > 0)
+        transfer.progress.store(static_cast<int>(100 * sent / total));
+    return transfer.cancelled.load() ? 1 : 0;
+}
+
+void putRenderFile(const Json& upload, const juce::File& file, const std::atomic_bool& cancelled, std::atomic_int& progress)
+{
+    const auto signedUrl = upload.at("url").get<std::string>();
+    const juce::URL target { juce::String(signedUrl) };
+    const auto base = target.getScheme() + "://" + target.getDomain()
+        + (target.getPort() > 0 ? ":" + juce::String(target.getPort()) : juce::String());
+    if (!validOrigin(base) || signedUrl.find_first_of("\r\n") != std::string::npos)
+        throw AccountError("invalid_upload_destination");
+
+    UploadTransfer transfer { std::ifstream(file.getFullPathName().toStdString(), std::ios::binary), cancelled, progress };
+    if (!transfer.file)
+        throw AccountError("render_read_failed");
+
+    static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
+    if (initialized != CURLE_OK)
+        throw AccountError("network_unavailable");
+    const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> client(curl_easy_init(), curl_easy_cleanup);
+    if (!client)
+        throw AccountError("network_unavailable");
+
+    const auto& signedHeaders = upload.at("headers");
+    if (!signedHeaders.is_object())
+        throw AccountError("invalid_response");
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
+    for (const auto& [name, values] : signedHeaders.items()) {
+        if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos
+            || !values.is_array())
+            throw AccountError("invalid_response");
+        for (const auto& entry : values) {
+            const auto value = entry.get<std::string>();
+            if (value.find_first_of("\r\n") != std::string::npos)
+                throw AccountError("invalid_response");
+            auto* appended = curl_slist_append(headers.get(), (name + ": " + value).c_str());
+            if (!appended)
+                throw AccountError("network_unavailable");
+            headers.release();
+            headers.reset(appended);
+        }
+    }
+
+    auto* handle = client.get();
+    curl_easy_setopt(handle, CURLOPT_URL, signedUrl.c_str());
+    curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers.get());
+    curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(handle, CURLOPT_TIMEOUT, 900L);
+    curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(handle, CURLOPT_UPLOAD, 1L);
+    curl_easy_setopt(handle, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(file.getSize()));
+    curl_easy_setopt(handle, CURLOPT_READFUNCTION, &readUpload);
+    curl_easy_setopt(handle, CURLOPT_READDATA, &transfer);
+    curl_easy_setopt(handle, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, &reportUpload);
+    curl_easy_setopt(handle, CURLOPT_XFERINFODATA, &transfer);
+    curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, +[](char*, std::size_t size, std::size_t count, void*) { return size * count; });
+
+    const auto result = curl_easy_perform(handle);
+    long status = 0;
+    curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status);
+    if (cancelled.load())
+        throw AccountError("publish_cancelled");
+    if (result != CURLE_OK || status < 200 || status >= 300)
+        throw AccountError("render_transfer_failed");
+}
+
+}
+
+std::vector<PublishItem> readPublishItems(const juce::String& origin, const juce::String& project, const std::atomic_bool& cancelled)
+{
+    if (!validOrigin(origin) || !publishUuid(project))
+        throw AccountError("invalid_login_settings");
+
+    const auto token = readCredential(origin);
+    if (!tokenFormat(token))
+        throw AccountError("no_session");
+
+    const auto path = "/v1/projects/" + project + "/media?archived=false";
+    std::vector<PublishItem> items;
+    juce::String cursor;
+    while (!cancelled.load()) {
+        const auto page = request(origin, path + (cursor.isEmpty() ? juce::String() : "&before=" + cursor), token);
+        if (!page.is_array())
+            throw AccountError("invalid_response");
+        for (const auto& item : page) {
+            const juce::String id(item.at("id").get<std::string>());
+            if (!publishUuid(id) || id == cursor)
+                throw AccountError("invalid_response");
+            items.push_back({ id, juce::String(item.at("title").get<std::string>()) });
+        }
+        if (page.size() < 100)
+            return items;
+        cursor = items.back().id;
+    }
+    throw AccountError("publish_cancelled");
+}
+
+juce::String publishRender(const PublishRenderRequest& input, const std::atomic_bool& cancelled, std::atomic_int& progress)
+{
+    if (!validOrigin(input.origin) || !publishUuid(input.project)
+        || (input.item.isNotEmpty() && !publishUuid(input.item)))
+        throw AccountError("invalid_login_settings");
+
+    const auto token = readCredential(input.origin);
+    if (!tokenFormat(token))
+        throw AccountError("no_session");
+
+    const auto verified = render::verifyPackage(input.folder, [&cancelled] { return cancelled.load(); });
+    const auto file = verified.mixFile();
+    if (cancelled.load())
+        throw AccountError("publish_cancelled");
+    if (!file.hasFileExtension("wav") || !file.existsAsFile() || file.getSize() <= 0 || file.getSize() > 500000000)
+        throw AccountError("invalid_publish_audio");
+
+    const auto snapshot = verified.sourceDocumentHash.value_or(verified.sourceHash);
+    const auto path = "/v1/projects/" + input.project;
+    const auto renderKey = snapshot + ":" + verified.mixHash;
+    auto item = input.item;
+    if (item.isEmpty()) {
+        const auto title = input.title.trim();
+        if (title.isEmpty())
+            throw AccountError("missing_publish_title");
+        item = publishId(input.project + ":" + juce::String(renderKey) + ":" + title);
+        const Json itemPayload { { "id", item.toStdString() }, { "title", title.toStdString() } };
+        static_cast<void>(request(input.origin, path + "/media", token, &itemPayload));
+    }
+
+    if (cancelled.load())
+        throw AccountError("publish_cancelled");
+    const auto uploadId = publishId(item + ":" + juce::String(renderKey) + ":" + input.commit
+        + ":" + input.review + ":" + input.retry);
+    Json source { { "snapshot_id", snapshot }, { "audio_sha256", verified.mixHash },
+        { "settings", render::settingsJson(verified.plan.settings) } };
+    if (input.commit.isNotEmpty())
+        source["commit_oid"] = input.commit.toStdString();
+    if (input.review.isNotEmpty())
+        source["review_id"] = input.review.toStdString();
+    const Json payload { { "request_id", uploadId.toStdString() }, { "filename", file.getFileName().toStdString() },
+        { "bytes", file.getSize() }, { "source", std::move(source) } };
+
+    const auto upload = request(input.origin, path + "/media/" + item + "/uploads", token, &payload);
+    const juce::String id(upload.at("id").get<std::string>());
+    if (id != uploadId)
+        throw AccountError("invalid_response");
+
+    if (!upload.contains("version_id")) {
+        putRenderFile(upload, file, cancelled, progress);
+        progress.store(101);
+        const auto completion = Json::object();
+        const auto registered = request(input.origin, path + "/uploads/" + id + "/complete", token, &completion, id);
+        if (registered.at("id") != id.toStdString())
+            throw AccountError("invalid_response");
+    }
+
+    return input.origin + "/projects/" + input.project + "/media/" + item + "/versions/" + id;
+}
+#endif
 
 }

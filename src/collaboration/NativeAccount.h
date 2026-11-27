@@ -47,4 +47,19 @@ void eraseCredential(const juce::String& origin);
 [[nodiscard]] RemoteAccount readAccount(const juce::String& origin);
 void revokeAccount(const juce::String& origin);
 
+#if JUCE_MAC
+struct PublishItem {
+    juce::String id, title;
+};
+
+struct PublishRenderRequest {
+    juce::String origin, project, item, title, commit, review, retry;
+    juce::File folder;
+};
+
+[[nodiscard]] std::vector<PublishItem> readPublishItems(const juce::String& origin, const juce::String& project,
+    const std::atomic_bool& cancelled);
+[[nodiscard]] juce::String publishRender(const PublishRenderRequest&, const std::atomic_bool& cancelled, std::atomic_int& progress);
+#endif
+
 }

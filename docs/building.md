@@ -79,7 +79,7 @@ Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존�
 - `plugin-probe`: 테스트 VST3의 상태 복원과 자식 프로세스 실패·시간 초과를 검사한다. macOS 전용 `audio-unit-probe`는 기본 AU의 복원을 검사한다.
 - `audio-probe-startup`: Tracktion 생성·종료와 장치 미개방, 잘못된 명령의 실패 처리를 확인한다. 실제 장치 측정은 [오디오 진단 안내](audio-probe.md)를 따른다.
 - 빌드·시작 검사는 청취·녹음·루프백 지연·플러그인 호환성·서명/공증 검증을 대체하지 않는다.
-- GitHub Actions는 기존 사용량 제한 기록을 고려해 수동 실행으로 구성한다. macOS·Windows·Linux 경로가 있으며, 실행하지 않은 환경은 통과로 기록하지 않는다. 자동 실행은 계정 사용량 정책 확인 후 별도 변경한다.
+- 전체 네이티브 Debug 검사는 수동 `Native` 워크플로우를 유지한다. `main`에 반영되면 `Desktop release candidate`는 Linux 헤드리스 검사를 거쳐 macOS·Windows 설치 후보를 생성한다. GitHub Actions의 기존 사용량 차단 정책을 변경하지 않으며 실행하지 않은 환경은 통과로 기록하지 않는다.
 
 ## 배포 조건
 

@@ -143,4 +143,6 @@ npm test --prefix tools/ai-edit
 | 협업 서버 | [계정](docs/collaboration-identity.md) · [원격 동기화](docs/desktop-remote-sync.md) · [백업·복원](docs/collaboration-operations.md) |
 | 릴리스 | [빌드 안내](docs/building.md) · [패키징](docs/release-packaging.md) · [진행 기록](docs/implementation-progress.md) |
 
-이 저장소는 비공개 개발 프로젝트입니다. JUCE와 Tracktion Engine 등 외부 의존성의 배포 조건은 [빌드 안내의 라이선스 항목](docs/building.md#배포-조건)을 참고하세요.
+## 라이선스 및 배포
+
+JUCE와 Tracktion Engine은 오픈소스 및 상업용 라이선스 옵션을 제공합니다. 저장소 공개 여부와 별개로 외부 배포 시에는 선택한 라이선스의 조건을 준수해야 합니다. 자세한 내용은 [빌드 안내의 라이선스 항목](docs/building.md#배포-조건)을 참고하세요.

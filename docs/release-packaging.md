@@ -2,6 +2,12 @@
 
 macOS와 Windows용 Release 빌드는 CMake 프리셋을 사용한다. 설치 구성에는 데스크톱 앱, 오디오·플러그인 진단, Sine VST3, 렌더 작업자와 헤드리스 프로젝트·Git 도구가 들어간다. Git과 Git LFS는 각 PC에 설치하고 패키지 검사에서 실행 경로를 확인한다.
 
+## main 자동 패키징
+
+`main`에 커밋이 반영되면 GitHub Actions의 `Desktop release candidate`가 헤드리스 테스트 후 macOS arm64와 Windows x64 Release 후보를 빌드하고 설치 파일·SHA-256·검증 결과를 비공개 Actions Artifacts에 남긴다. 중복 실행은 이전 실행을 취소하고 후보 파일 보존 기간은 5일로 제한한다.
+
+후보는 배포 서명 및 공증이 적용되지 않은 내부 검증용 파일이다. 공개 릴리스·Sparkle 업데이트 피드 게시를 자동화하지 않으며, 배포 권한·인증서·공증 등 출시 조건을 먼저 충족해야 한다. 무료 Actions 한도 소진 시 실행이 차단될 수 있다. 현재 예산 상한은 변경하지 않는다.
+
 ## macOS arm64
 
 ```bash

@@ -1,5 +1,6 @@
 #include "AyotbiLook.h"
 #include "WorkspaceColours.h"
+#include <AyotbiBrandFonts.h>
 
 namespace ayotbi::desktop {
 
@@ -7,9 +8,10 @@ using namespace workspaceColours;
 
 AyotbiLook::AyotbiLook()
 {
-    static const bool hasDesignTypeface = juce::Font::findAllTypefaceNames().contains("Noto Sans KR");
-    if (hasDesignTypeface)
-        setDefaultSansSerifTypefaceName("Noto Sans KR");
+    static const auto bodyTypeface = juce::Typeface::createSystemTypefaceFor(
+        AyotbiBrandFonts::GyunMyeongjoRegular_otf, AyotbiBrandFonts::GyunMyeongjoRegular_otfSize);
+    if (bodyTypeface != nullptr)
+        setDefaultSansSerifTypefaceName(bodyTypeface->getName());
 
     setColourScheme({ surface, background, surface, separator, text, raised, accentText, accent, text });
 

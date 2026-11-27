@@ -4,6 +4,7 @@
 #include "AssistantPanel.h"
 #include "ControlServer.h"
 #include "WorkspaceColours.h"
+#include "BrandWordmark.h"
 #include "AudioInputPanel.h"
 #include "InputPanel.h"
 #include "MidiInputPanel.h"
@@ -39,6 +40,9 @@ using namespace workspaceColours;
 juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
 
 constexpr int menuBarHeight = 37;
+constexpr int brandWidth = 66;
+constexpr int brandGap = 12;
+constexpr int menuInset = 8;
 constexpr int transportHeight = 64;
 constexpr int transportActionsWidth = 220;
 constexpr int fullTransportWidth = 1100 + transportActionsWidth;
@@ -857,6 +861,7 @@ void Workspace::paint(juce::Graphics& g)
     g.fillAll(background);
     g.setColour(surface);
     g.fillRect(getLocalBounds().withHeight(menuBarHeight + transportHeight));
+    drawBrandWordmark(g, juce::Rectangle<float>(menuInset, 0.0f, brandWidth, menuBarHeight).reduced(0.0f, 6.0f), text);
     g.setColour(separator);
     g.fillRect(0, menuBarHeight + transportHeight - 1, getWidth(), 1);
     if (sidebarView_ != SidebarView::none) {
@@ -907,7 +912,8 @@ void Workspace::resized()
 
 void Workspace::layoutMenuBar(juce::Rectangle<int> area)
 {
-    area = area.reduced(8, 2);
+    area = area.reduced(menuInset, 2);
+    area.removeFromLeft(brandWidth + brandGap);
     projectTitle_.setBounds(area.removeFromLeft(juce::jmin(260, area.getWidth() / 4)));
     if (getWidth() < fullTransportWidth)
         layoutEditActions(area.removeFromRight(transportActionsWidth));

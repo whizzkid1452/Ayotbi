@@ -87,3 +87,7 @@ JUCE와 Tracktion은 각각 별도의 라이선스 조건을 가진다. 이 저�
 
 - [고정 JUCE 라이선스](https://github.com/juce-framework/JUCE/blob/19edd538429c93d277bf95b55aaa7e3eb545f951/LICENSE.md)
 - [고정 Tracktion 라이선스](https://github.com/Tracktion/tracktion_engine/blob/0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6/LICENSE.md)
+
+### UI 글꼴
+
+데스크톱 빌드는 [균명조 v0.1](https://github.com/ssayuz/gyun-fonts/releases/tag/v0.1) Regular 원본의 SHA-256을 검증한 후 앱 바이너리에 포함합니다. 배포 패키지에 [균 글꼴 라이선스 1.0 전문](../licenses/Gyun-Font-License.md)을 동봉합니다. 로고는 농심 [안성탕면체](https://brand.nongshim.com/ansung/fonts/index) Bold의 벡터 그래픽이며 폰트 파일을 포함하지 않습니다.

@@ -454,15 +454,20 @@ juce::String publishRender(const PublishRenderRequest& input, const std::atomic_
         throw AccountError("no_session");
 
     const auto verified = render::verifyPackage(input.folder, [&cancelled] { return cancelled.load(); });
-    const auto file = verified.mixFile();
     if (cancelled.load())
         throw AccountError("publish_cancelled");
+
+    if (!verified.plan.settings.includeMix || verified.plan.settings.mixingStems)
+        throw AccountError("invalid_publish_audio");
+
+    const auto file = verified.listeningFile();
+    const auto& audioHash = verified.listeningHash;
     if (!file.hasFileExtension("wav") || !file.existsAsFile() || file.getSize() <= 0 || file.getSize() > 500000000)
         throw AccountError("invalid_publish_audio");
 
     const auto snapshot = verified.sourceDocumentHash.value_or(verified.sourceHash);
     const auto path = "/v1/projects/" + input.project;
-    const auto renderKey = snapshot + ":" + verified.mixHash;
+    const auto renderKey = snapshot + ":" + audioHash;
     auto item = input.item;
     if (item.isEmpty()) {
         const auto title = input.title.trim();
@@ -477,7 +482,7 @@ juce::String publishRender(const PublishRenderRequest& input, const std::atomic_
         throw AccountError("publish_cancelled");
     const auto uploadId = publishId(item + ":" + juce::String(renderKey) + ":" + input.commit
         + ":" + input.review + ":" + input.retry);
-    Json source { { "snapshot_id", snapshot }, { "audio_sha256", verified.mixHash },
+    Json source { { "snapshot_id", snapshot }, { "audio_sha256", audioHash },
         { "settings", render::settingsJson(verified.plan.settings) } };
     if (input.commit.isNotEmpty())
         source["commit_oid"] = input.commit.toStdString();

@@ -6,13 +6,24 @@ namespace ayotbi::desktop {
 
 using namespace workspaceColours;
 
+juce::Typeface::Ptr AyotbiLook::getTypefaceForFont(const juce::Font& font)
+{
+    if (font.getTypefaceName() == juce::Font::getDefaultSansSerifFontName() && !font.isItalic()) {
+        static const auto light = juce::Typeface::createSystemTypefaceFor(
+            AyotbiBrandFonts::DaeguBukseongroLight_ttf, AyotbiBrandFonts::DaeguBukseongroLight_ttfSize);
+        static const auto extraBold = juce::Typeface::createSystemTypefaceFor(
+            AyotbiBrandFonts::DaeguBukseongroExtraBold_ttf, AyotbiBrandFonts::DaeguBukseongroExtraBold_ttfSize);
+        const auto& selected = font.isBold() ? extraBold : light;
+
+        if (selected != nullptr)
+            return selected;
+    }
+
+    return juce::LookAndFeel_V4::getTypefaceForFont(font);
+}
+
 AyotbiLook::AyotbiLook()
 {
-    static const auto bodyTypeface = juce::Typeface::createSystemTypefaceFor(
-        AyotbiBrandFonts::GyunMyeongjoRegular_otf, AyotbiBrandFonts::GyunMyeongjoRegular_otfSize);
-    if (bodyTypeface != nullptr)
-        setDefaultSansSerifTypefaceName(bodyTypeface->getName());
-
     setColourScheme({ surface, background, surface, separator, text, raised, accentText, accent, text });
 
     setColour(juce::ResizableWindow::backgroundColourId, background);

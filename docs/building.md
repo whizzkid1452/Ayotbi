@@ -90,4 +90,4 @@ JUCE와 Tracktion은 각각 별도의 라이선스 조건을 가진다. 이 저�
 
 ### UI 글꼴
 
-데스크톱 빌드는 [균명조 v0.1](https://github.com/ssayuz/gyun-fonts/releases/tag/v0.1) Regular 원본의 SHA-256을 검증한 후 앱 바이너리에 포함합니다. 배포 패키지에 [균 글꼴 라이선스 1.0 전문](../licenses/Gyun-Font-License.md)을 동봉합니다. 로고는 농심 [안성탕면체](https://brand.nongshim.com/ansung/fonts/index) Bold의 벡터 그래픽이며 폰트 파일을 포함하지 않습니다.
+대구광역시 중구청의 대구북성로 Light·ExtraBold를 앱에 포함합니다. [공공누리 제1유형 출처표시 및 서체 이용 안내](../licenses/Daegu-Bukseongro.md)를 패키지에 동봉합니다. 웹폰트를 TrueType으로 복원하고 실제 윤곽선이 없는 한글 8,392자의 문자 매핑만 제거해 기본 한글 폰트가 표시하도록 했습니다. 시간 및 숫자 표시는 고정폭으로 유지합니다. 로고는 농심 [안성탕면체](https://brand.nongshim.com/ansung/fonts/index) Bold 벡터 그래픽이며 폰트 파일은 포함하지 않습니다.

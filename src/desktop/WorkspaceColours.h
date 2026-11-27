@@ -70,8 +70,8 @@ inline constexpr float titleSize = 15.0f;
 
 [[nodiscard]] inline juce::FontOptions numericFont(float size, int style = juce::Font::plain)
 {
-    // The embedded Gyun Myeongjo uses equal-width decimal digits.
-    return juce::FontOptions(size, style);
+    // Timecodes retain fixed-width digits; Daegu Bukseongro uses proportional digits.
+    return juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), size, style);
 }
 
 // Spacing follows a 4 px grid.

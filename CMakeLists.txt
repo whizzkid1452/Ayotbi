@@ -115,6 +115,7 @@ if(AYOTBI_BUILD_DESKTOP)
         COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.desktop"
         VERSION "${PROJECT_VERSION}"
+        ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/app-icon.png"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
         PLIST_TO_MERGE "${ayotbi_mac_update_plist}"

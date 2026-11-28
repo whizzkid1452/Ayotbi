@@ -46,6 +46,11 @@ constexpr int menuInset = 8;
 constexpr int transportHeight = 64;
 constexpr int transportActionsWidth = 220;
 constexpr int fullTransportWidth = 1100 + transportActionsWidth;
+constexpr int minimumArrangementWidth = 480;
+constexpr int minimumArrangementHeight = 200;
+constexpr int dockHeaderHeight = 38;
+constexpr int minimumAssistantContentWidth = 320;
+constexpr int collapseThreshold = 6;
 
 class EmptyProject final : public juce::Component {
 public:
@@ -103,8 +108,9 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     auto* settings = preferences_.getUserSettings();
     shortcuts_.load(*settings);
     recentProjects_.addLines(settings->getValue("recentProjects"));
-    sidebarWidth_ = juce::jlimit(minimumSidebarWidth, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
-    detailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
+    sidebarWidth_ = juce::jlimit(1, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
+    detailHeight_ = lastDetailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
+    assistantWidth_ = lastAssistantWidth_ = juce::jlimit(320, 640, settings->getIntValue("assistantWidth", assistantWidth_));
     const auto storedView = settings->getIntValue("sidebarView", static_cast<int>(SidebarView::browser));
     sidebarView_ = storedView >= 0 && storedView <= static_cast<int>(SidebarView::reviews)
         ? static_cast<SidebarView>(storedView) : SidebarView::browser;
@@ -112,9 +118,11 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
 
     browser_ = std::make_unique<BrowserPanel>(controller_, *settings);
     browser_->targetTrack = [this] { return timeline_.selectedTrack(); };
-    addChildComponent(*browser_);
-    addChildComponent(sourceControl_);
-    addChildComponent(reviews_);
+    addAndMakeVisible(sidebarContent_);
+    sidebarContent_.setComponentID("workspace-sidebar");
+    sidebarContent_.addChildComponent(*browser_);
+    sidebarContent_.addChildComponent(sourceControl_);
+    sidebarContent_.addChildComponent(reviews_);
     sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel, juce::String title) { showTool(std::move(panel), nullptr, title); };
     sourceControl_.onReveal = [this](const project::MusicObject& object) { revealObject(object); };
     sourceControl_.onCompare = [this](const project::MusicObject& object) { openCompare(object, true); };
@@ -150,13 +158,74 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     sourceControl_.onShowOutput = [this] { showTool(createGitOutputPanel(controller_), nullptr, tr("Git 출력")); };
     statusBar_.onSync = sourceControl_.onSync;
     addAndMakeVisible(sidebarHandle_);
-    sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
-    sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(minimumSidebarWidth, 480, dragOrigin_ + delta); resized(); };
-    sidebarHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
+    sidebarHandle_.setComponentID("resize-sidebar");
+    sidebarHandle_.onDragStart = [this] {
+        sidebarDragOrigin_ = sidebarContent_.getWidth();
+        sidebarRestoreWidth_ = juce::jmax(minimumSidebarWidth, sidebarWidth_);
+    };
+    sidebarHandle_.onDrag = [this](int delta) {
+        const auto maximum = juce::jlimit(0, 480, getWidth() - ActivityBar::width - minimumArrangementWidth - assistantContent_.getWidth());
+        const auto candidate = juce::jlimit(0, maximum, sidebarDragOrigin_ + delta);
+        const auto width = candidate <= collapseThreshold ? 0 : candidate;
+        if (sidebarView_ == SidebarView::none && width == 0) return;
+        sidebarWidth_ = width;
+        if (sidebarView_ == SidebarView::none) showSidebar(lastSidebarView_);
+        else { resized(); repaint(); }
+    };
+    sidebarHandle_.onDragEnd = [this] {
+        if (sidebarWidth_ == 0) {
+            sidebarWidth_ = sidebarRestoreWidth_;
+            showSidebar(SidebarView::none);
+        }
+        storeLayoutPreferences();
+    };
     addChildComponent(detailHandle_);
-    detailHandle_.onDragStart = [this] { dragOrigin_ = detailHeight_; };
-    detailHandle_.onDrag = [this](int delta) { detailHeight_ = juce::jmax(140, dragOrigin_ - delta); resized(); };
-    detailHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
+    detailHandle_.setComponentID("resize-detail");
+    detailHandle_.onDragStart = [this] {
+        detailDragOrigin_ = detailHeight_ < dockHeaderHeight ? detailHeight_ : toolViewport_.getHeight() + dockHeaderHeight;
+    };
+    detailHandle_.onDrag = [this](int delta) {
+        const auto maximum = juce::jmax(0, getHeight() - menuBarHeight - transportHeight - StatusBar::height - minimumArrangementHeight);
+        const auto candidate = juce::jlimit(0, maximum, detailDragOrigin_ - delta);
+        detailHeight_ = candidate <= collapseThreshold ? 0 : candidate;
+        resized(); repaint();
+    };
+    detailHandle_.onDragEnd = [this] {
+        if (detailHeight_ >= 140) lastDetailHeight_ = detailHeight_;
+        if (detailHeight_ == 0) timeline_.grabKeyboardFocus();
+        storeLayoutPreferences();
+    };
+
+    addChildComponent(assistantContent_);
+    assistantContent_.setComponentID("workspace-assistant");
+    assistantContent_.addAndMakeVisible(assistantTitle_);
+    assistantTitle_.setText(tr("AI 채팅"), juce::dontSendNotification);
+    assistantTitle_.setFont(strongFont(captionSize));
+    assistantTitle_.setColour(juce::Label::textColourId, secondary);
+    assistantContent_.addAndMakeVisible(closeAssistant_);
+    closeAssistant_.onClick = [this] { closeAssistant(); };
+    addAndMakeVisible(assistantButton_);
+    assistantButton_.setComponentID("toggle-assistant");
+    assistantButton_.setTooltip(tr("AI 채팅 열기·닫기"));
+    assistantButton_.setEnabled(false);
+    assistantButton_.onClick = [this] {
+        if (assistant_ && assistantWidth_ > 0) closeAssistant();
+        else showAssistant();
+    };
+    addChildComponent(assistantHandle_);
+    assistantHandle_.setComponentID("resize-assistant");
+    assistantHandle_.onDragStart = [this] { assistantDragOrigin_ = assistantContent_.getWidth(); };
+    assistantHandle_.onDrag = [this](int delta) {
+        const auto maximum = juce::jlimit(0, 640, getWidth() - ActivityBar::width - minimumArrangementWidth - sidebarContent_.getWidth());
+        const auto candidate = juce::jlimit(0, maximum, assistantDragOrigin_ - delta);
+        assistantWidth_ = candidate <= collapseThreshold ? 0 : candidate;
+        resized(); repaint();
+    };
+    assistantHandle_.onDragEnd = [this] {
+        if (assistantWidth_ >= 320) lastAssistantWidth_ = assistantWidth_;
+        if (assistantWidth_ == 0) timeline_.grabKeyboardFocus();
+        storeLayoutPreferences();
+    };
     addChildComponent(detailTitle_);
     detailTitle_.setFont(strongFont(captionSize));
     detailTitle_.setColour(juce::Label::textColourId, secondary);
@@ -165,7 +234,8 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
         button.onClick = [this, &button, create] {
             const bool tab = isDetailTab(&button);
             if (activeTab_ == &button) {
-                if (!tab) closeTool();
+                if (detailHeight_ < dockHeaderHeight) restoreDetailHeight();
+                else if (!tab) closeTool();
                 return;
             }
             detailDismissed_ = false;
@@ -215,6 +285,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     automation_.setTooltip(tr("자동화 · 오토메이션 레인 편집과 기록"));
 
     addChildComponent(toolViewport_);
+    toolViewport_.setComponentID("workspace-detail");
     toolViewport_.setScrollBarsShown(true, true);
     addChildComponent(closeTool_);
     closeTool_.onClick = [this] { detailDismissed_ = true; closeTool(); timeline_.grabKeyboardFocus(); };
@@ -232,6 +303,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     redo_.onClick = [this] { controller_.execute(project::Redo {}); };
     demo_.onClick = [this] { controller_.createDemo(); };
     addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
+    viewport_.setComponentID("workspace-arrangement");
     viewport_.setScrollBarsShown(true, true);
     emptyProject_ = std::make_unique<EmptyProject>([this] { browser_->chooseAudio(); }, [this] { controller_.addMidiTrack(); });
     viewport_.addChildComponent(*emptyProject_);
@@ -246,7 +318,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     timeline_.onSoundDropped = [this](const juce::File& file) { browser_->noteImported(file); };
     timeline_.onZoomChanged = [this] { storeProjectPreferences(); };
     timeline_.onSelection = [this] {
-        if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : isDetailTab(activeTab_)))
+        if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : detailHeight_ > 0 && isDetailTab(activeTab_)))
             showDetail(clipTab_);
         else if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
     };
@@ -327,10 +399,12 @@ void Workspace::startControl()
     });
     controlCommands_ = std::move(commands);
     controlServer_ = std::move(server);
+    assistantButton_.setEnabled(true);
 }
 
 Workspace::~Workspace()
 {
+    assistant_.reset();
     controlServer_.reset();
     controlCommands_.reset();
     stopTimer();
@@ -365,8 +439,9 @@ void Workspace::showSidebar(SidebarView view)
 void Workspace::storeLayoutPreferences()
 {
     auto* settings = preferences_.getUserSettings();
-    settings->setValue("sidebarWidth", sidebarWidth_);
-    settings->setValue("detailHeight", detailHeight_);
+    settings->setValue("sidebarWidth", sidebarWidth_ > 0 ? sidebarWidth_ : sidebarRestoreWidth_);
+    settings->setValue("detailHeight", detailHeight_ >= 140 ? detailHeight_ : lastDetailHeight_);
+    settings->setValue("assistantWidth", assistantWidth_ >= 320 ? assistantWidth_ : lastAssistantWidth_);
     settings->setValue("sidebarView", static_cast<int>(sidebarView_));
 }
 
@@ -386,6 +461,7 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
     activeTab_ = tab;
     if (isDetailTab(tab)) lastDetailTab_ = tab;
 
+    if (detailHeight_ < dockHeaderHeight) detailHeight_ = lastDetailHeight_;
     tool_ = std::move(component);
     toolGeneration_ = controller_.snapshot().generation;
     toolViewport_.setViewedComponent(tool_.get(), false);
@@ -412,6 +488,7 @@ void Workspace::closeTool()
     }
     toolViewport_.setViewedComponent(nullptr, false);
     tool_.reset();
+    if (detailHeight_ < dockHeaderHeight) detailHeight_ = lastDetailHeight_;
 
     activeTab_ = nullptr;
     toolViewport_.setVisible(false);
@@ -511,6 +588,12 @@ void Workspace::refresh()
             closeTool();
     }
 
+    const auto source = controller_.snapshot();
+    if (assistant_ && assistantGeneration_ != source.generation) {
+        assistant_.reset();
+        closeAssistant();
+    }
+
     const bool inputActive = controller_.inputActive();
     const bool editingLocked = inputActive || controller_.automationRecording() || controller_.editingLocked();
     const bool available = !controller_.busy() && !inputActive;
@@ -522,7 +605,6 @@ void Workspace::refresh()
     redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
     controlBar_.refresh();
-    const auto source = controller_.snapshot();
     if (inputGeneration_ != source.generation) {
         inputGeneration_ = source.generation;
         armedTracks_.clear();
@@ -705,8 +787,27 @@ void Workspace::openBranchPicker()
 
 void Workspace::showAssistant()
 {
-    if (controlServer_)
-        showTool(makeAssistantPanel(controlServer_->instanceId()), nullptr, tr("AI 편집"));
+    if (!controlServer_ || !controlCommands_) return;
+
+    const auto source = controller_.snapshot();
+    if (!assistant_ || assistantGeneration_ != source.generation) {
+        assistant_ = makeAssistantPanel(controlServer_->instanceId());
+        assistantGeneration_ = source.generation;
+        assistantContent_.addAndMakeVisible(*assistant_);
+    }
+    if (assistantWidth_ == 0) assistantWidth_ = lastAssistantWidth_;
+    resized();
+    repaint();
+}
+
+void Workspace::closeAssistant()
+{
+    if (assistantWidth_ >= 320) lastAssistantWidth_ = assistantWidth_;
+    assistantWidth_ = 0;
+    resized();
+    repaint();
+    storeLayoutPreferences();
+    timeline_.grabKeyboardFocus();
 }
 
 void Workspace::openCommandPalette()
@@ -864,11 +965,18 @@ void Workspace::paint(juce::Graphics& g)
     drawBrandWordmark(g, juce::Rectangle<float>(menuInset, 0.0f, brandWidth, menuBarHeight).reduced(0.0f, 6.0f), text);
     g.setColour(separator);
     g.fillRect(0, menuBarHeight + transportHeight - 1, getWidth(), 1);
-    if (sidebarView_ != SidebarView::none) {
-        const auto x = ActivityBar::width + sidebarWidth_;
-        g.fillRect(x - 1, menuBarHeight + transportHeight, 1, getHeight() - menuBarHeight - transportHeight - StatusBar::height);
+    if (sidebarContent_.getWidth() > 0) {
+        const auto area = sidebarContent_.getBounds();
+        g.fillRect(area.getRight() - 1, area.getY(), 1, area.getHeight());
     }
-    if (tool_) {
+    if (assistantContent_.getWidth() > 0) {
+        const auto area = assistantContent_.getBounds();
+        g.setColour(surface);
+        g.fillRect(area);
+        g.setColour(separator);
+        g.fillRect(area.getX(), area.getY(), 1, area.getHeight());
+    }
+    if (tool_ && detailHeight_ >= dockHeaderHeight) {
         const auto area = toolViewport_.getBounds().withTop(detailTitle_.getY());
         g.setColour(surface);
         g.fillRect(area);
@@ -886,13 +994,17 @@ void Workspace::resized()
     activity_.setBounds(bounds.removeFromLeft(ActivityBar::width));
 
     const bool sidebarOpen = sidebarView_ != SidebarView::none;
-    const auto maximumSidebar = juce::jmax(minimumSidebarWidth, bounds.getWidth() - 480);
-    const auto sidebarArea = bounds.removeFromLeft(sidebarOpen ? juce::jmin(sidebarWidth_, maximumSidebar) : 0);
+    const auto panelBudget = juce::jmax(0, bounds.getWidth() - minimumArrangementWidth);
+    const auto rightWidth = assistant_ ? juce::jmin(assistantWidth_, panelBudget) : 0;
+    const auto sidebarArea = bounds.removeFromLeft(sidebarOpen ? juce::jmin(sidebarWidth_, panelBudget - rightWidth) : 0);
+    sidebarContent_.setBounds(sidebarArea);
+    sidebarContent_.setVisible(sidebarArea.getWidth() > 0);
     for (auto* view : std::initializer_list<juce::Component*> { browser_.get(), &sourceControl_, &reviews_ })
-        if (view->isVisible()) view->setBounds(sidebarArea.withTrimmedRight(1));
-    sidebarHandle_.setVisible(sidebarOpen);
-    sidebarHandle_.setBounds(sidebarArea.getRight() - 3, sidebarArea.getY(), 6, sidebarArea.getHeight());
+        if (view->isVisible()) view->setBounds(0, 0, juce::jmax(minimumSidebarWidth, sidebarArea.getWidth()) - 1, sidebarArea.getHeight());
+    sidebarHandle_.setCollapsed(sidebarArea.getWidth() == 0);
+    sidebarHandle_.setBounds(juce::jmax(sidebarArea.getX(), sidebarArea.getRight() - 3), sidebarArea.getY(), 6, sidebarArea.getHeight());
 
+    layoutAssistant(bounds.removeFromRight(rightWidth));
     layoutDock(bounds);
     const bool tabs = compare_ != nullptr;
     for (auto* tab : std::initializer_list<juce::Component*> { &arrangementTab_, &compareTab_, &closeCompare_ }) tab->setVisible(tabs);
@@ -908,6 +1020,7 @@ void Workspace::resized()
     viewport_.setBounds(bounds);
     refreshTimeline();
     sidebarHandle_.toFront(false);
+    if (assistant_) assistantHandle_.toFront(false);
 }
 
 void Workspace::layoutMenuBar(juce::Rectangle<int> area)
@@ -917,6 +1030,7 @@ void Workspace::layoutMenuBar(juce::Rectangle<int> area)
     projectTitle_.setBounds(area.removeFromLeft(juce::jmin(260, area.getWidth() / 4)));
     if (getWidth() < fullTransportWidth)
         layoutEditActions(area.removeFromRight(transportActionsWidth));
+    assistantButton_.setBounds(area.removeFromRight(82).reduced(3, 2));
     menuBar_.setBounds(area);
 }
 
@@ -942,10 +1056,19 @@ void Workspace::layoutDock(juce::Rectangle<int>& area)
 {
     if (!tool_) return;
 
-    const auto height = juce::jlimit(140, juce::jmax(140, area.getHeight() - 200), detailHeight_);
+    const auto bottom = area.getBottom();
+    const auto height = juce::jlimit(0, juce::jmax(0, area.getHeight() - minimumArrangementHeight), detailHeight_);
     auto detail = area.removeFromBottom(height);
-    detailHandle_.setBounds(detail.getX(), detail.getY() - 3, detail.getWidth(), 6);
-    auto header = detail.removeFromTop(38).reduced(8, 3);
+    detailHandle_.setCollapsed(height == 0);
+    detailHandle_.setBounds(detail.getX(), juce::jmin(detail.getY() - 3, bottom - 6), detail.getWidth(), 6);
+    const bool contentVisible = height >= dockHeaderHeight;
+    for (auto* child : std::initializer_list<juce::Component*> { &toolViewport_, &detailTitle_, &closeTool_, &clipTab_, &plugins_, &mixer_, &automation_ })
+        child->setVisible(contentVisible);
+    if (!contentVisible) {
+        detailHandle_.toFront(false);
+        return;
+    }
+    auto header = detail.removeFromTop(dockHeaderHeight).reduced(8, 3);
     closeTool_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
     for (auto* tab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
         tab->setBounds(header.removeFromLeft(64));
@@ -968,6 +1091,33 @@ void Workspace::layoutDock(juce::Rectangle<int>& area)
     detailHandle_.toFront(false);
 }
 
+void Workspace::layoutAssistant(juce::Rectangle<int> area)
+{
+    assistantContent_.setBounds(area);
+    const bool visible = assistant_ && area.getWidth() > 0;
+    assistantContent_.setVisible(visible);
+    assistantButton_.setToggleState(visible, juce::dontSendNotification);
+    assistantHandle_.setVisible(assistant_ != nullptr);
+    if (!assistant_) return;
+
+    // Keep a usable internal layout while the pane is being dragged through narrow widths.
+    auto content = juce::Rectangle<int>(juce::jmax(minimumAssistantContentWidth, area.getWidth()), area.getHeight()).withTrimmedLeft(1);
+    auto header = content.removeFromTop(dockHeaderHeight).reduced(8, 3);
+    closeAssistant_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
+    assistantTitle_.setBounds(header);
+    assistant_->setBounds(content);
+    assistantHandle_.setCollapsed(area.getWidth() == 0);
+    assistantHandle_.setBounds(juce::jmin(area.getX() - 3, getWidth() - 6), area.getY(), 6, area.getHeight());
+}
+
+void Workspace::restoreDetailHeight()
+{
+    if (detailHeight_ >= dockHeaderHeight) return;
+    detailHeight_ = lastDetailHeight_;
+    resized();
+    repaint();
+}
+
 bool Workspace::isDetailTab(const juce::TextButton* button) const
 {
     return button == &clipTab_ || button == &plugins_ || button == &mixer_ || button == &automation_;
@@ -976,6 +1126,7 @@ bool Workspace::isDetailTab(const juce::TextButton* button) const
 void Workspace::showDetail(juce::TextButton& tab)
 {
     if (activeTab_ == &tab) {
+        restoreDetailHeight();
         if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
         return;
     }
@@ -997,8 +1148,8 @@ void Workspace::openDetail(DetailTab tab)
 void Workspace::toggleDetail()
 {
     if (tool_) {
-        detailDismissed_ = true;
-        closeTool();
+        if (detailHeight_ < dockHeaderHeight) restoreDetailHeight();
+        else { detailDismissed_ = true; closeTool(); }
         return;
     }
     detailDismissed_ = false;
@@ -1133,7 +1284,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             addButton(plugins_, activeTab_ == &plugins_);
             addButton(mixer_, activeTab_ == &mixer_);
             addButton(automation_, activeTab_ == &automation_);
-            add(menuLabel(tr("디테일 뷰 표시"), ShortcutAction::detail), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
+            add(menuLabel(tr("디테일 뷰 표시"), ShortcutAction::detail), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr && detailHeight_ > 0);
             menu.addSeparator();
             add(menuLabel(tr("확대"), ShortcutAction::zoomIn), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
             add(menuLabel(tr("축소"), ShortcutAction::zoomOut), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
@@ -1178,7 +1329,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         case 5:
             add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
             add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
-            if (controlServer_) add(tr("AI 편집"), [](Workspace& w) { w.showAssistant(); });
+            if (controlServer_) add(tr("AI 편집"), [](Workspace& w) {
+                if (w.assistant_ && w.assistantWidth_ > 0) w.closeAssistant();
+                else w.showAssistant();
+            }, true, assistant_ && assistantWidth_ > 0);
             menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
 

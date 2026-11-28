@@ -97,7 +97,7 @@ std::optional<WorkspaceLayout> decodeWorkspaceLayout(const juce::var& value)
 
     layout.sidebar = static_cast<SidebarView>(sidebar);
     layout.lastSidebar = static_cast<SidebarView>(lastSidebar);
-    layout.sidebarWidth = juce::jlimit(minimumSidebarWidth, 480, static_cast<int>(value.getProperty("sidebarWidth", layout.sidebarWidth)));
+    layout.sidebarWidth = juce::jlimit(1, 480, static_cast<int>(value.getProperty("sidebarWidth", layout.sidebarWidth)));
     layout.detailHeight = juce::jlimit(140, 2160, static_cast<int>(value.getProperty("detailHeight", layout.detailHeight)));
     layout.detailTab = static_cast<int>(value.getProperty("detailTab", 0));
     if (layout.detailTab < 0 || layout.detailTab > static_cast<int>(Workspace::DetailTab::takes)) return std::nullopt;
@@ -140,8 +140,8 @@ WorkspaceLayout Workspace::captureWorkspaceLayout() const
     layout.sidebar = sidebarView_;
     layout.lastSidebar = lastSidebarView_;
     layout.sidebarWidth = sidebarWidth_;
-    layout.detailHeight = detailHeight_;
-    layout.detailOpen = isDetailTab(activeTab_) || activeTab_ == &takes_;
+    layout.detailHeight = detailHeight_ >= 140 ? detailHeight_ : lastDetailHeight_;
+    layout.detailOpen = detailHeight_ > 0 && (isDetailTab(activeTab_) || activeTab_ == &takes_);
     const auto* detail = layout.detailOpen ? activeTab_ : lastDetailTab_;
     if (detail == &plugins_) layout.detailTab = static_cast<int>(DetailTab::device);
     else if (detail == &mixer_) layout.detailTab = static_cast<int>(DetailTab::mixer);
@@ -172,7 +172,7 @@ void Workspace::applyWorkspaceLayout(const WorkspaceLayout& layout)
     }
 
     sidebarWidth_ = layout.sidebarWidth;
-    detailHeight_ = layout.detailHeight;
+    detailHeight_ = lastDetailHeight_ = layout.detailHeight;
     showSidebar(layout.sidebar);
     lastSidebarView_ = layout.lastSidebar;
     const auto detail = static_cast<DetailTab>(layout.detailTab);

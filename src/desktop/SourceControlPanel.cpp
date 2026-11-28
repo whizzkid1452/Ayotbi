@@ -8,6 +8,7 @@
 #include "VersionPanel.h"
 #include "VersionReviewPanel.h"
 #include "WorkspaceColours.h"
+#include "Workspace.h"
 #include "QuickPick.h"
 
 #include <array>
@@ -993,7 +994,9 @@ void SourceControlPanel::showGraphFilter()
             items.push_back({ juce::String::fromUTF8(commit.subject.c_str()), description, {},
                 [this, sha = commit.commit] { graph_->reveal(sha); } });
         }
-        if (auto* host = getParentComponent()) QuickPick::show(*host, tr("메시지·작성자·SHA로 커밋 검색"), std::move(items));
+        auto* host = static_cast<juce::Component*>(findParentComponentOfClass<Workspace>());
+        if (!host) host = getParentComponent();
+        if (host) QuickPick::show(*host, tr("메시지·작성자·SHA로 커밋 검색"), std::move(items));
     });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(graphFilter_));
 }

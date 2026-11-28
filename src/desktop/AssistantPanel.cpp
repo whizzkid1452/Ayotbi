@@ -106,6 +106,7 @@ public:
         : launch_(std::move(launch))
     {
         setTitle(tr("AI 편집"));
+        setComponentID("ai-chat-panel");
         getProperties().set("detailFlexible", true);
         setSize(620, 285);
         for (juce::Component* child : std::initializer_list<juce::Component*> {
@@ -160,20 +161,26 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced(10);
-        guidance_.setBounds(area.removeFromTop(22));
-        auto input = area.removeFromTop(30);
-        inspect_.setBounds(input.removeFromRight(100));
-        input_.setBounds(input.withTrimmedRight(8));
+        guidance_.setBounds(area.removeFromTop(54));
+        area.removeFromTop(4);
 
-        area.removeFromTop(6);
-        if (options_.isVisible()) options_.setBounds(area.removeFromTop(28));
+        auto request = area.removeFromBottom(30);
+        inspect_.setBounds(request.removeFromRight(100));
+        input_.setBounds(request.withTrimmedRight(6));
+        area.removeFromBottom(10);
+
         auto actions = area.removeFromBottom(30);
-        apply_.setBounds(actions.removeFromLeft(86));
+        const auto actionWidth = (actions.getWidth() - 12) / 3;
+        apply_.setBounds(actions.removeFromLeft(actionWidth));
         actions.removeFromLeft(6);
-        cancel_.setBounds(actions.removeFromLeft(86));
+        cancel_.setBounds(actions.removeFromLeft(actionWidth));
         actions.removeFromLeft(6);
-        undo_.setBounds(actions.removeFromLeft(95));
-        output_.setBounds(area.withTrimmedTop(5).withTrimmedBottom(6));
+        undo_.setBounds(actions);
+        if (options_.isVisible()) {
+            area.removeFromBottom(6);
+            options_.setBounds(area.removeFromBottom(28));
+        }
+        output_.setBounds(area.withTrimmedBottom(6));
     }
 
 private:

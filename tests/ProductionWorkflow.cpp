@@ -202,6 +202,67 @@ private:
     using Signal = ProductionAudioDriver::Signal;
     enum class Phase { placement, kick, snare, midi, midiStopped, record, audioStopped, saved, reopened, rendered, listen, heard, editable };
 
+    void checkPanelLayout()
+    {
+        auto& w = *workspace_;
+        const auto size = w.getLocalBounds();
+        w.setSize(1100, 620);
+        w.showSidebar(SidebarView::browser);
+        w.startControl();
+        w.showAssistant();
+        w.openDetail(Workspace::DetailTab::mixer);
+        auto* sidebar = w.findChildWithID("workspace-sidebar");
+        auto* assistant = w.findChildWithID("workspace-assistant");
+        auto* arrangement = w.findChildWithID("workspace-arrangement");
+        auto* detail = w.findChildWithID("workspace-detail");
+        require(sidebar && assistant && arrangement && detail, "Workspace panels not found");
+        require(sidebar->getWidth() > 0 && assistant->getWidth() > 0 && detail->isVisible(), "Workspace panels did not open independently");
+        require(assistant->getX() == arrangement->getRight() && assistant->getRight() == w.getWidth()
+            && assistant->getBottom() == detail->getBottom(), "AI panel is not on the right of arrangement and dock");
+
+        const auto drag = [&](const char* id, int delta) {
+            auto* handle = dynamic_cast<ResizeHandle*>(w.findChildWithID(id));
+            require(handle && handle->isVisible(), "Resize handle is not available");
+            handle->onDragStart();
+            handle->onDrag(delta);
+            handle->onDragEnd();
+        };
+        auto* chat = assistant->findChildWithID("ai-chat-panel");
+        auto* prompt = chat ? dynamic_cast<juce::TextEditor*>(chat->findChildWithID("ai-edit-input")) : nullptr;
+        require(prompt, "AI chat prompt is missing");
+        prompt->setText("Unsubmitted draft", false);
+        const auto assistantBounds = assistant->getBounds();
+        drag("resize-sidebar", -1000);
+        require(sidebar->getWidth() == 0 && w.sidebarView() == SidebarView::none, "Sidebar could not fully collapse");
+        require(assistant->getBounds() == assistantBounds, "Sidebar resize changed the AI panel");
+        drag("resize-sidebar", 180);
+        require(sidebar->getWidth() == 180 && w.sidebarView() == SidebarView::browser, "Collapsed sidebar could not be reopened by dragging");
+
+        const auto arrangementHeight = arrangement->getHeight();
+        drag("resize-detail", 1000);
+        require(!detail->isVisible() && arrangement->getHeight() > arrangementHeight && assistant->getBounds() == assistantBounds,
+            "Collapsed detail dock did not give its space back independently");
+        drag("resize-detail", -160);
+        require(detail->isVisible() && detail->getHeight() == 122, "Collapsed detail dock could not be reopened by dragging");
+
+        const auto detailHeight = detail->getHeight();
+        const auto arrangementWidth = arrangement->getWidth();
+        drag("resize-assistant", assistant->getWidth() - 2);
+        require(!assistant->isVisible() && assistant->getWidth() == 0 && arrangement->getWidth() > arrangementWidth
+            && detail->getHeight() == detailHeight, "AI panel could not fully collapse independently");
+        drag("resize-assistant", -350);
+        require(assistant->isVisible() && assistant->getWidth() == 350 && detail->getHeight() == detailHeight,
+            "Collapsed AI panel could not be reopened by dragging");
+        w.openDetail(Workspace::DetailTab::clip);
+        require(assistant->isVisible() && assistant->getWidth() == 350, "Switching detail tabs closed the AI panel");
+        require(assistant->findChildWithID("ai-chat-panel") == chat && prompt->getText() == "Unsubmitted draft",
+            "Resizing or switching detail tabs discarded the chat draft");
+        require(arrangement->getWidth() >= 480, "Resizing panels hid the arrangement");
+        drag("resize-assistant", 1000);
+        w.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        w.setSize(size.getWidth(), size.getHeight());
+    }
+
     void checkKeyboard(DesktopController& controller)
     {
         workspace_->toFront(true);
@@ -300,6 +361,7 @@ private:
             for (const auto& [id, note] : notes) pitches.insert(note.pitch);
             require(notes.size() == 2 && pitches == std::set<int> { 36, 38 }, "Recorded pad notes differ");
             checkKeyboard(controller);
+            checkPanelLayout();
             controller.seek(0);
             driver_->startAudio(controller, vocal_);
             require(controller.recording(), "Could not start hosted audio capture");

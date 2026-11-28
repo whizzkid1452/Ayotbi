@@ -112,10 +112,11 @@ ResizeHandle::ResizeHandle(bool horizontal) : horizontal_(horizontal)
 
 void ResizeHandle::paint(juce::Graphics& g)
 {
-    if (!isMouseOverOrDragging()) return;
-    g.setColour(accent.withAlpha(0.7f));
-    if (horizontal_) g.fillRect(getLocalBounds().withSizeKeepingCentre(2, getHeight()));
-    else g.fillRect(getLocalBounds().withSizeKeepingCentre(getWidth(), 2));
+    const bool active = isMouseOverOrDragging();
+    if (!active && !collapsed_) return;
+    g.setColour(active ? accent.withAlpha(0.7f) : secondary.withAlpha(0.6f));
+    if (horizontal_) g.fillRect(getLocalBounds().withSizeKeepingCentre(2, active ? getHeight() : juce::jmin(32, getHeight())));
+    else g.fillRect(getLocalBounds().withSizeKeepingCentre(active ? getWidth() : juce::jmin(32, getWidth()), 2));
 }
 
 void ResizeHandle::mouseDown(const juce::MouseEvent&)

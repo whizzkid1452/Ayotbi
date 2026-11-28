@@ -19,7 +19,7 @@ class ControlCommands;
 class ControlServer;
 
 // The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
-// the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
+// the arrangement in the centre with a resizable detail area under it, an AI panel on the right, and a status bar along the bottom.
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, public juce::MenuBarModel,
     public juce::DragAndDropContainer,
     private juce::Timer {
@@ -84,6 +84,9 @@ private:
     void layoutTransport(juce::Rectangle<int>);
     void layoutEditActions(juce::Rectangle<int>);
     void layoutDock(juce::Rectangle<int>&);
+    void layoutAssistant(juce::Rectangle<int>);
+    void closeAssistant();
+    void restoreDetailHeight();
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
     void chooseOpenProject(bool selectFolder = false, juce::File startingFolder = {});
@@ -124,10 +127,19 @@ private:
     ReviewsView reviews_;
     ActivityBar activity_;
     StatusBar statusBar_;
-    ResizeHandle sidebarHandle_ { true }, detailHandle_ { false };
+    juce::Component sidebarContent_, assistantContent_;
+    ResizeHandle sidebarHandle_ { true }, detailHandle_ { false }, assistantHandle_ { true };
+    juce::Label assistantTitle_;
+    IconButton closeAssistant_ { Icon::close, juce::String::fromUTF8("AI 패널 닫기") };
+    juce::TextButton assistantButton_ { juce::String::fromUTF8("AI 채팅") };
+    std::unique_ptr<juce::Component> assistant_;
+    project::Id assistantGeneration_;
     juce::TooltipWindow tooltips_ { this, 800 };
     SidebarView sidebarView_ = SidebarView::browser, lastSidebarView_ = SidebarView::browser;
-    int sidebarWidth_ = minimumSidebarWidth, detailHeight_ = 260, dragOrigin_ = 0;
+    int sidebarWidth_ = minimumSidebarWidth, detailHeight_ = 260, assistantWidth_ = 360;
+    int lastDetailHeight_ = 260, lastAssistantWidth_ = 360;
+    int sidebarDragOrigin_ = 0, sidebarRestoreWidth_ = minimumSidebarWidth;
+    int detailDragOrigin_ = 0, assistantDragOrigin_ = 0;
     juce::File loadedVersionFolder_;
     juce::String remoteLinkRequested_;
     std::string remoteCountsKey_;

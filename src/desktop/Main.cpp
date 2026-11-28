@@ -3,6 +3,9 @@
 #include "Workspace.h"
 #include "AyotbiLook.h"
 #include "WorkspaceColours.h"
+#if JUCE_MAC
+#include "MacWindowAppearance.h"
+#endif
 #if defined(AYOTBI_MAC_UPDATES)
 #include "MacUpdateChecks.h"
 #endif
@@ -41,6 +44,9 @@ public:
         setResizable(true, true);
         setResizeLimits(1100, 620, 3840, 2160);
         centreWithSize(getWidth(), getHeight());
+#if JUCE_MAC
+        desktop::styleMacMainWindowTitleBar(*this);
+#endif
         setVisible(true);
 
         if (control) {

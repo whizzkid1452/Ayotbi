@@ -283,7 +283,7 @@ juce::Result MidiRecording::recoverPerformance(const project::ProjectSnapshot& c
 
     auto clip = track->insertMIDIClip("MIDI", { begin, end }, nullptr);
     if (!clip) return juce::Result::fail(juce::String::fromUTF8("직전 연주를 MIDI 클립으로 변환하지 못했습니다."));
-    const juce::ScopeGuard removeRuntimeClip([&] { clip->removeFromParent(); });
+    const juce::ScopeGuard removeRuntimeClip { [&] { clip->removeFromParent(); } };
     MidiRecordingResult result;
     try {
         clip->getSequence().importMidiSequence(events, edit_, begin, nullptr);

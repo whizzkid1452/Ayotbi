@@ -48,7 +48,7 @@ public:
         origin_.setTitle(tr("협업 서버 주소"));
         origin_.setTextToShowWhenEmpty("https://collaboration.example", workspaceColours::disabled);
         origin_.setInputRestrictions(253);
-        origin_.setText(juce::SystemStats::getEnvironmentVariable("AYOTBI_COLLABORATION_ORIGIN", {}), false);
+        origin_.setText(collaboration::configuredOrigin(), false);
         invite_.setTitle(tr("초대 코드"));
         invite_.setPasswordCharacter(juce::juce_wchar(0x2022));
         invite_.setInputRestrictions(43, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");

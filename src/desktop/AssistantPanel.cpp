@@ -17,11 +17,11 @@ using control::Json;
 juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
 struct AssistantLaunch {
-    juce::File node, entry, control, taskDb;
+    juce::File node, entry, control, taskDb, controlDirectory;
     std::string session;
 };
 
-std::optional<AssistantLaunch> assistantLaunch(std::string session, const juce::String& workspaceKey)
+std::optional<AssistantLaunch> assistantLaunch(std::string session, const juce::File& controlDirectory, const juce::String& workspaceKey)
 {
     const auto configuredFile = [](const juce::String& name, juce::File fallback = {}) {
         const auto path = juce::SystemStats::getEnvironmentVariable(name, {});
@@ -30,10 +30,11 @@ std::optional<AssistantLaunch> assistantLaunch(std::string session, const juce::
         return juce::File::isAbsolutePath(path) ? juce::File(path) : juce::File();
     };
 
-    juce::File entry, control;
+    juce::File node, entry, control;
 #if JUCE_MAC
     const auto contents = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
         .getParentDirectory().getParentDirectory();
+    node = contents.getChildFile("Helpers/ayotbi-node");
     entry = contents.getChildFile("Resources/ai-edit/dist/desktop.js");
     control = contents.getChildFile("Helpers/ayotbi-control");
 #endif
@@ -41,8 +42,8 @@ std::optional<AssistantLaunch> assistantLaunch(std::string session, const juce::
     const auto folder = configuredFile("AYOTBI_ASSIST_TASK_DIR",
         juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Ayotbi/Assistant"));
     const auto filename = juce::SHA256(workspaceKey.toUTF8()).toHexString() + ".sqlite3";
-    AssistantLaunch launch { configuredFile("AYOTBI_ASSIST_NODE"), configuredFile("AYOTBI_ASSIST_ENTRY", entry),
-        configuredFile("AYOTBI_ASSIST_CONTROL", control), folder.getChildFile(filename), std::move(session) };
+    AssistantLaunch launch { configuredFile("AYOTBI_ASSIST_NODE", node), configuredFile("AYOTBI_ASSIST_ENTRY", entry),
+        configuredFile("AYOTBI_ASSIST_CONTROL", control), folder.getChildFile(filename), controlDirectory, std::move(session) };
     if (!launch.node.existsAsFile() || !launch.entry.existsAsFile() || !launch.control.existsAsFile()) return std::nullopt;
 
     return launch;
@@ -86,6 +87,8 @@ Json runAssistant(const AssistantLaunch& launch, const Json& request, const std:
             "--control", launch.control.getFullPathName().toStdString(), "--session", launch.session,
             "--task-db", launch.taskDb.getFullPathName().toStdString() };
         command.environment = process::currentEnvironment();
+        if (launch.controlDirectory != juce::File())
+            command.environment["AYOTBI_CONTROL_DIR"] = launch.controlDirectory.getFullPathName().toStdString();
         command.workingDirectory = storage::filePath(launch.entry.getParentDirectory());
         command.inputFile = storage::filePath(input.getFile());
         // The model call and local control calls have independent time limits.
@@ -375,10 +378,15 @@ private:
 
 }
 
-std::unique_ptr<juce::Component> makeAssistantPanel(std::string session, const juce::String& workspaceKey,
+bool assistantRuntimeAvailable()
+{
+    return assistantLaunch({}, {}, {}).has_value();
+}
+
+std::unique_ptr<juce::Component> makeAssistantPanel(std::string session, const juce::File& controlDirectory, const juce::String& workspaceKey,
     std::uint64_t revision, std::function<Json()> readContext)
 {
-    return std::make_unique<AssistantPanel>(assistantLaunch(std::move(session), workspaceKey), revision, std::move(readContext));
+    return std::make_unique<AssistantPanel>(assistantLaunch(std::move(session), controlDirectory, workspaceKey), revision, std::move(readContext));
 }
 
 void assistantProjectChanged(juce::Component* panel, std::uint64_t revision)

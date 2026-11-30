@@ -118,7 +118,8 @@ private:
     DesktopController controller_;
     Timeline timeline_;
     std::unique_ptr<ControlCommands> controlCommands_;
-    std::unique_ptr<ControlServer> controlServer_;
+    std::unique_ptr<ControlServer> controlServer_, assistantControl_;
+    juce::File assistantControlDirectory_;
     SourceControlPanel sourceControl_;
     juce::ApplicationProperties preferences_;
     ShortcutSettings shortcuts_;

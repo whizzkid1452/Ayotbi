@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 import { type ControlCall, withControl } from "./control-client.js";
+import { createInterpreter } from "./edit-model.js";
 import { describeEditError } from "./edit-approval.js";
 import { runEditTask, taskRequest } from "./edit-task.js";
 import { TaskCheckpoint } from "./task-checkpoint.js";
@@ -27,7 +28,10 @@ async function main() {
   const response = await run(async (call) => {
     const checkpoint = new TaskCheckpoint(database);
     try {
-      return await runEditTask({ request, call, lookup, checkpoint });
+      return await runEditTask({
+        request, call, lookup, checkpoint,
+        interpreter: (model) => createInterpreter(model, () => call("assistant.hostedSession", {})),
+      });
     } finally {
       checkpoint.close();
     }

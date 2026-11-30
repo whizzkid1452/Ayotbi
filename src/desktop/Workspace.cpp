@@ -3,6 +3,8 @@
 #include "ControlCommands.h"
 #include "AssistantPanel.h"
 #include "ControlServer.h"
+#include "collaboration/NativeAccount.h"
+#include "CollaborationPanel.h"
 #include "WorkspaceColours.h"
 #include "BrandWordmark.h"
 #include "AudioInputPanel.h"
@@ -207,7 +209,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     addAndMakeVisible(assistantButton_);
     assistantButton_.setComponentID("toggle-assistant");
     assistantButton_.setTooltip(tr("AI 채팅 열기·닫기"));
-    assistantButton_.setEnabled(false);
+    assistantButton_.setEnabled(assistantRuntimeAvailable());
     assistantButton_.onClick = [this] {
         if (assistant_ && assistantWidth_ > 0) closeAssistant();
         else showAssistant();
@@ -389,22 +391,22 @@ void Workspace::startControl()
 {
     if (controlServer_) return;
 
-    auto commands = std::make_unique<ControlCommands>(controller_, timeline_);
-    auto server = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
+    if (!controlCommands_) controlCommands_ = std::make_unique<ControlCommands>(controller_, timeline_);
+    controlServer_ = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
         std::string_view method, const control::Json& params) {
         if (!safe || !safe->controlCommands_)
             return control::Json { { "ok", false }, { "code", "app_closing" } };
 
         return safe->controlCommands_->dispatch(method, params);
     });
-    controlCommands_ = std::move(commands);
-    controlServer_ = std::move(server);
     assistantButton_.setEnabled(true);
 }
 
 Workspace::~Workspace()
 {
     assistant_.reset();
+    assistantControl_.reset();
+    if (assistantControlDirectory_ != juce::File()) assistantControlDirectory_.deleteFile();
     controlServer_.reset();
     controlCommands_.reset();
     stopTimer();
@@ -788,12 +790,54 @@ void Workspace::openBranchPicker()
 
 void Workspace::showAssistant()
 {
-    if (!controlServer_ || !controlCommands_) return;
+    if (!assistantControl_) {
+        try {
+            if (!controlCommands_) controlCommands_ = std::make_unique<ControlCommands>(controller_, timeline_);
+
+            assistantControlDirectory_ = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                .getChildFile("ayotbi-assistant-" + juce::Uuid().toString());
+            assistantControl_ = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
+                std::string_view method, const control::Json& params) {
+                using control::Json;
+                if (!safe || !safe->controlCommands_) return Json { { "ok", false }, { "code", "app_closing" } };
+
+                if (method == "assistant.hostedSession") {
+                    const auto origin = collaboration::configuredOrigin();
+                    if (!collaboration::validOrigin(origin))
+                        return Json { { "ok", false }, { "code", "assistant_unavailable" },
+                            { "message", "AI 편집 서버가 설정되지 않았습니다." } };
+                    try {
+                        const auto token = collaboration::readCredential(origin);
+                        if (token.isNotEmpty()) return Json { { "origin", origin.toStdString() }, { "token", token.toStdString() } };
+                    } catch (const collaboration::AccountError&) {
+                        return Json { { "ok", false }, { "code", "credential_store_unavailable" },
+                            { "message", "운영체제 자격 증명 저장소에 접근하지 못했습니다." } };
+                    }
+                    return Json { { "ok", false }, { "code", "authentication_required" },
+                        { "message", "AI 편집을 사용하려면 도구 → 협업 계정에서 로그인해주세요." } };
+                }
+                if (method == "context.get") {
+                    const auto section = params.value("section", std::string());
+                    if (section == "assistant" || section == "summary")
+                        return safe->controlCommands_->dispatch(method, params);
+                }
+                if (method == "edit.preview" || method == "edit.apply" || method == "edit.undo" || method == "edit.result")
+                    return safe->controlCommands_->dispatch(method, params);
+
+                return Json { { "ok", false }, { "code", "unknown_method" } };
+            }, assistantControlDirectory_);
+        } catch (const std::exception&) {
+            if (assistantControlDirectory_ != juce::File()) assistantControlDirectory_.deleteFile();
+            assistantControlDirectory_ = juce::File();
+            showStatus(tr("AI 편집 연결을 시작하지 못했습니다."));
+            return;
+        }
+    }
 
     const auto source = controller_.snapshot();
     if (!assistant_ || assistantGeneration_ != source.generation) {
         const auto workspaceKey = controller_.folder().getFullPathName() + "\n" + juce::String(source.project->id);
-        assistant_ = makeAssistantPanel(controlServer_->instanceId(), workspaceKey, source.revision,
+        assistant_ = makeAssistantPanel(assistantControl_->instanceId(), assistantControlDirectory_, workspaceKey, source.revision,
             [this] { return controlCommands_->assistantContext(); });
         assistantGeneration_ = source.generation;
         assistantContent_.addAndMakeVisible(*assistant_);
@@ -1332,10 +1376,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         case 5:
             add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
             add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
-            if (controlServer_) add(tr("AI 편집"), [](Workspace& w) {
+            if (assistantButton_.isEnabled()) add(tr("AI 편집"), [](Workspace& w) {
                 if (w.assistant_ && w.assistantWidth_ > 0) w.closeAssistant();
                 else w.showAssistant();
             }, true, assistant_ && assistantWidth_ > 0);
+            if (assistantButton_.isEnabled()) add(tr("협업 계정…"), [](Workspace& w) {
+                w.showTool(createCollaborationPanel(), nullptr, tr("협업 계정"));
+            });
             menu.addSeparator();
             for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
 

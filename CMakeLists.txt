@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Ayotbi VERSION 0.1.3 LANGUAGES C CXX)
+project(Ayotbi VERSION 0.1.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +11,10 @@ if(MSVC)
 endif()
 
 option(AYOTBI_BUILD_DESKTOP "Build the JUCE desktop application" ON)
+set(AYOTBI_COLLABORATION_ORIGIN "" CACHE STRING "Default HTTPS origin for Ayotbi accounts and hosted AI")
+if(AYOTBI_COLLABORATION_ORIGIN AND NOT AYOTBI_COLLABORATION_ORIGIN MATCHES "^https://[A-Za-z0-9.-]+(:[0-9]+)?$")
+    message(FATAL_ERROR "AYOTBI_COLLABORATION_ORIGIN must be an HTTPS origin without a path")
+endif()
 
 include(CTest)
 include(cmake/Dependencies.cmake)

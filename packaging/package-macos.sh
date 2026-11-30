@@ -60,11 +60,32 @@ test -f "$soundtouch"
 assistant_source="$root/tools/ai-edit"
 assistant_build="$output/assistant-build"
 assistant="$app/Contents/Resources/ai-edit"
+node_version=22.23.5
+node_distribution="node-v$node_version-darwin-$architecture"
+case "$architecture" in
+    arm64) node_sha256=d0c68c321161bb2c6483efea9a343010dea8e5e7f60d73c6a7eba140016d662f ;;
+    x86_64)
+        node_distribution="node-v$node_version-darwin-x64"
+        node_sha256=d68bf234a07781141dfca61ae4461c24560f70bd53223d76a41529eb02e8554e ;;
+    *) printf '지원하지 않는 Node.js 아키텍처입니다. %s\n' "$architecture" >&2; exit 1 ;;
+esac
+node_archive="$assistant_build/$node_distribution.tar.xz"
+mkdir -p "$assistant_build" "$assistant/dist"
+if [[ -n "${AYOTBI_NODE_ARCHIVE:-}" ]]; then
+    cp "$AYOTBI_NODE_ARCHIVE" "$node_archive"
+else
+    curl --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 120 \
+        "https://nodejs.org/dist/v$node_version/$node_distribution.tar.xz" -o "$node_archive"
+fi
+printf '%s  %s\n' "$node_sha256" "$node_archive" | shasum -a 256 -c
+tar -xJf "$node_archive" -C "$assistant_build" "$node_distribution/bin/node" "$node_distribution/LICENSE"
+install -m 755 "$assistant_build/$node_distribution/bin/node" "$helpers/ayotbi-node"
+lipo "$helpers/ayotbi-node" -verify_arch "$architecture"
+install -m 644 "$assistant_build/$node_distribution/LICENSE" "$assistant/Node.js-LICENSE.txt"
 node -e 'require("node:sqlite").DatabaseSync' || {
     printf 'AI 편집을 패키징하려면 Node.js 22.13 이상이 필요합니다.\n' >&2
     exit 1
 }
-mkdir -p "$assistant_build" "$assistant/dist"
 cp "$assistant_source"/{package.json,package-lock.json,tsconfig.json} "$assistant_build/"
 cp -R "$assistant_source/src" "$assistant_build/src"
 (
@@ -79,7 +100,6 @@ for entry in "$assistant_build"/dist/*.js; do
     cp "$entry" "$assistant/dist/"
 done
 mv "$assistant_build/node_modules" "$assistant/node_modules"
-(cd "$assistant" && node --input-type=module -e 'await import("@langchain/openai"); await import("@langchain/anthropic"); await import("@langchain/langgraph"); await import("node:sqlite")')
 
 sign() {
     local target="$1"
@@ -113,8 +133,10 @@ if /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist" >/de
         sign "$sparkle" no
     fi
 fi
+sign "$helpers/ayotbi-node" no --entitlements "$root/packaging/macos/node.entitlements"
 sign "$app" yes
 codesign --verify --deep --strict "$app"
+(cd "$assistant" && "$helpers/ayotbi-node" --input-type=module -e 'await import("@langchain/openai"); await import("@langchain/anthropic"); await import("@langchain/langgraph"); await import("node:sqlite")')
 
 "$helpers/ayotbi-build-info" > "$output/build-info.json"
 "$helpers/ayotbi-version" tools > "$output/git-tools.json"

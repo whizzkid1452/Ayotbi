@@ -1,6 +1,6 @@
 # 어엿비 한국어 편집 보조
 
-macOS 개발 빌드에서 지원합니다. Node.js 22.13 이상이 필요합니다. 제공자마다 아래 API 키를 설정합니다.
+macOS 설치본은 앱에 동봉된 Node.js로 AI 편집을 실행합니다. 개발 빌드와 터미널 도구에는 Node.js 22.13 이상이 필요합니다.
 
 ```sh
 npm ci --prefix tools/ai-edit
@@ -54,10 +54,25 @@ build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi --cont
 
 ### macOS 설치본
 
-Node.js 22.13 이상이 설치된 환경에서 사용할 모델의 키를 설정하고, 별도의 터미널에서 설치본을 열어 명령 팔레트의 **AI 편집**을 선택합니다.
+Finder에서 어엿비를 열고 **도구 → 협업 계정…**에서 로그인합니다. 곡을 연 뒤 **AI 채팅 → Auto (Qwen)**에서 요청하면 어엿비 서버가 Alibaba Cloud의 Qwen을 호출합니다. 설치본에 포함된 실행 환경을 사용하며, 사용자는 DashScope 키나 모델 파일을 준비하지 않습니다.
 
-```sh
-AYOTBI_ASSIST_NODE="$(command -v node)" /Applications/Ayotbi.app/Contents/MacOS/Ayotbi --control
+```mermaid
+flowchart LR
+  subgraph Mac["사용자 Mac"]
+    Panel["AI 편집 패널"]
+    Graph["LangGraph 편집 작업"]
+    Checkpoint["SQLite 체크포인트"]
+    Project["곡 편집 엔진"]
+  end
+  Server["어엿비 협업 서버"]
+  Qwen["Model Studio Qwen"]
+  Panel ==>|요청| Graph
+  Graph ==>|문장과 로그인 세션| Server
+  Server ==>|문장과 서버 키| Qwen
+  Qwen -.->|편집 의도| Server
+  Server -.->|편집 의도| Graph
+  Graph -->|작업 저장| Checkpoint
+  Graph -->|미리보기와 승인된 편집| Project
 ```
 
-설치본은 번들에 포함된 편집 보조 스크립트와 제어 도구를 사용합니다.
+배포 시 공개 서버 주소를 `-DAYOTBI_COLLABORATION_ORIGIN=https://...`로 지정합니다. 기존 개발용 환경 변수도 사용할 수 있습니다. `DASHSCOPE_API_KEY`를 명시한 개발 실행에서는 Auto가 지정한 Qwen 엔드포인트에 직접 연결합니다. GPT와 Claude는 각각 설정한 API 키를 사용합니다. 운영 서버와 설치본 준비 절차는 [릴리스 Mac 인수인계](../../docs/qwen-release-mac-handoff.md)를 참고하세요.

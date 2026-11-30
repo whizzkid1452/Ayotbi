@@ -30,6 +30,7 @@ type Config struct {
 	Git                   GitConfig
 	S3                    S3Config
 	Renderer              RendererConfig
+	Assistant             AssistantConfig
 }
 
 type Server struct {
@@ -42,6 +43,7 @@ type Server struct {
 	oauth          oauth2.Config
 	verifier       *oidc.IDTokenVerifier
 	providerClient *http.Client
+	qwen           *qwenClient
 	mux            *http.ServeMux
 	projectTool    ProjectTool
 	git            *GitRepositories
@@ -140,6 +142,11 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, config Config) (*Server,
 			return nil, err
 		}
 	}
+	server.qwen, err = newQwenClient(config.Assistant, config.AllowLoopbackHTTP)
+	if err != nil {
+		_ = server.Close()
+		return nil, err
+	}
 	server.routes()
 	return server, nil
 }
@@ -197,6 +204,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/auth/callback", s.completeLogin)
 	s.mux.HandleFunc("GET /v1/native/authorize", s.beginLogin)
 	s.mux.HandleFunc("POST /v1/native/token", s.exchangeNativeCode)
+	s.mux.HandleFunc("POST /v1/assistant/interpret", s.withSession(s.interpretAssistant))
 	s.mux.HandleFunc("GET /v1/me", s.withSession(s.me))
 	s.mux.HandleFunc("POST /v1/auth/logout", s.withSession(s.logout))
 	s.mux.HandleFunc("GET /v1/projects", s.withSession(s.listProjects))

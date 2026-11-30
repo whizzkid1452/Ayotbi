@@ -3,6 +3,7 @@
 #include <string_view>
 
 namespace ayotbi::build {
+inline constexpr std::string_view collaborationOrigin = "@AYOTBI_COLLABORATION_ORIGIN@";
 inline constexpr std::string_view version = "@PROJECT_VERSION@";
 inline constexpr std::string_view juceRevision = "@AYOTBI_JUCE_REVISION@";
 inline constexpr std::string_view tracktionRevision = "@AYOTBI_TRACKTION_REVISION@";

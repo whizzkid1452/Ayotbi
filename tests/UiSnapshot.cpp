@@ -898,8 +898,7 @@ private:
         shots_ = {
             { "ai-edit-preview", [track](Workspace& w) {
                 w.timeline().selectTrack(track);
-                w.startControl();
-                w.showAssistant();
+                if (auto* button = findButton(w, tr("AI 채팅"))) button->triggerClick();
             }, {}, [=, submitted = false](Workspace& w) mutable {
                 auto* input = findTextEditor(w, "ai-edit-input");
                 if (!submitted && input && input->isEnabled() && input->onReturnKey) {

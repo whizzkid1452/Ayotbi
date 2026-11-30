@@ -8,7 +8,7 @@ class ControlServer final : private juce::Thread {
 public:
     using Dispatch = std::function<control::Json(std::string_view, const control::Json&)>;
 
-    explicit ControlServer(Dispatch);
+    explicit ControlServer(Dispatch, juce::File directory = {});
     ~ControlServer() override;
     [[nodiscard]] const std::string& instanceId() const { return instanceId_; }
 

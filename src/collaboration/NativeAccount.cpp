@@ -1,5 +1,7 @@
 #include "NativeAccount.h"
 
+#include "ayotbi/BuildInfo.h"
+
 #include "version/RemoteSync.h"
 
 #include <juce_cryptography/juce_cryptography.h>
@@ -176,6 +178,12 @@ void respondToBrowser(juce::StreamingSocket& socket, bool accepted)
         (void) socket.write(response.toRawUTF8(), static_cast<int>(response.getNumBytesAsUTF8()));
 }
 
+}
+
+juce::String configuredOrigin()
+{
+    return juce::SystemStats::getEnvironmentVariable("AYOTBI_COLLABORATION_ORIGIN",
+        juce::String(build::collaborationOrigin.data())).trim();
 }
 
 bool validOrigin(const juce::String& raw)

@@ -30,6 +30,7 @@ OIDC 클라이언트의 콜백 주소는 `AYOTBI_ORIGIN`에 `/v1/auth/callback`�
 | --- | --- |
 | `GET /v1/auth/login`, `GET /v1/auth/callback` | OIDC 시작·콜백. 초대 토큰은 선택 입력. 웹 로그인 성공 시 세션 쿠키 발급 |
 | `GET /v1/native/authorize`, `POST /v1/native/token` | 시스템 브라우저 로그인, 코드 교환. 반환은 네이티브 Bearer 토큰 |
+| `POST /v1/assistant/interpret` | 네이티브 세션으로 Qwen에 편집 문장을 전달. 서비스·계정별 일일 요청 한도 적용 |
 | `GET /v1/me`, `POST /v1/auth/logout` | 본인과 세션 종류 확인, 서버 세션 해제 |
 | `GET/POST /v1/projects` | 참여 프로젝트 조회, 제목으로 생성 |
 | `GET /v1/projects/{id}/members` | 프로젝트의 멤버 조회 |
@@ -37,6 +38,8 @@ OIDC 클라이언트의 콜백 주소는 `AYOTBI_ORIGIN`에 `/v1/auth/callback`�
 | `POST /v1/projects/{id}/invitations`, `DELETE /v1/projects/{id}/invitations/{invite}` | 소유자만 초대 발급·철회. 링크 원문은 발급 응답에서만 반환 |
 
 웹 세션은 HTTPS에서 Secure·HttpOnly·SameSite=Lax인 호스트 전용 쿠키를 쓴다. 쿠키를 쓰는 변경 요청의 Origin은 배포 출처와 같아야 한다. 세션·초대·일회용 코드의 원문은 PostgreSQL에 저장하지 않는다. 역할은 세션에 복제하지 않고 요청마다 멤버십에서 조회한다.
+
+`AYOTBI_QWEN_OPEN_SIGNUP=1`을 설정하면 Qwen이 구성된 서버에서 데스크톱 OIDC 로그인으로 신규 계정을 만들 수 있다. 일반 계정에는 기존 프로젝트 멤버십이나 운영자 권한을 부여하지 않는다. 설정과 배포 절차는 [릴리스 Mac 인수인계](qwen-release-mac-handoff.md)를 따른다.
 
 ## 데스크톱
 

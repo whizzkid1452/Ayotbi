@@ -45,3 +45,40 @@ test("Auto sends the Qwen JSON request and validates the returned intent", async
     provider.close();
   }
 });
+
+test("hosted Auto sends only the instruction with the native session and handles the quota", async () => {
+  const token = "a".repeat(43);
+  const expectedText = "보컬을 3dB 내려줘";
+  const received: Array<{ url: string | undefined; authorization: string | undefined; body: unknown }> = [];
+  const server = createServer(async (request, response) => {
+    const frames: Buffer[] = [];
+    for await (const frame of request) frames.push(frame as Buffer);
+    received.push({ url: request.url, authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(frames).toString()) });
+    response.setHeader("content-type", "application/json");
+    if (received.length === 2) {
+      response.writeHead(429).end(JSON.stringify({ error: "assistant_daily_limit" }));
+      return;
+    }
+
+    response.end(JSON.stringify({ intent: { kind: "operations", message: "", operations: [
+      { action: "adjust_gain", target: "track", reference: "named", name: "보컬", value: -3 },
+    ] } }));
+  });
+  const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    resolve(address.port);
+  }));
+  const previousKey = process.env.DASHSCOPE_API_KEY;
+  delete process.env.DASHSCOPE_API_KEY;
+
+  try {
+    const interpret = await createInterpreter("auto", async () => ({ origin: `http://127.0.0.1:${port}`, token }));
+    assert.equal((await interpret(expectedText)).operations[0]?.value, -3);
+    assert.deepEqual(received[0], { url: "/v1/assistant/interpret", authorization: `Bearer ${token}`, body: { text: expectedText } });
+    await assert.rejects(() => interpret(expectedText), /오늘 사용할 수 있는 Qwen 요청/);
+  } finally {
+    if (previousKey !== undefined) process.env.DASHSCOPE_API_KEY = previousKey;
+    server.close();
+  }
+});

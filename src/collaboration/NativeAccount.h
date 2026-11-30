@@ -39,6 +39,7 @@ private:
     juce::StreamingSocket listener_;
 };
 
+[[nodiscard]] juce::String configuredOrigin();
 [[nodiscard]] bool validOrigin(const juce::String&);
 [[nodiscard]] juce::String readCredential(const juce::String& origin);
 void writeCredential(const juce::String& origin, const juce::String& token);

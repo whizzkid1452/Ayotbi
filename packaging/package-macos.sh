@@ -80,7 +80,7 @@ fi
 printf '%s  %s\n' "$node_sha256" "$node_archive" | shasum -a 256 -c
 tar -xJf "$node_archive" -C "$assistant_build" "$node_distribution/bin/node" "$node_distribution/LICENSE"
 install -m 755 "$assistant_build/$node_distribution/bin/node" "$helpers/ayotbi-node"
-lipo -verify_arch "$architecture" "$helpers/ayotbi-node"
+lipo "$helpers/ayotbi-node" -verify_arch "$architecture"
 install -m 644 "$assistant_build/$node_distribution/LICENSE" "$assistant/Node.js-LICENSE.txt"
 node -e 'require("node:sqlite").DatabaseSync' || {
     printf 'AI 편집을 패키징하려면 Node.js 22.13 이상이 필요합니다.\n' >&2

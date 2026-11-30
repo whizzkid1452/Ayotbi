@@ -299,8 +299,8 @@ ClipEditPlan splitClipsAt(const Project& project, const std::set<Id>& clips, Tic
     for (const auto& [pattern, count] : splitPatterns) {
         if (count < 2) continue; // The single-clip planner already removes its own unused pattern.
 
-        const auto uses = std::ranges::count_if(project.midiClips, [&](const auto& entry) {
-            return entry.second.patternId == pattern;
+        const auto uses = std::ranges::count_if(project.midiClips, [&patternId = pattern](const auto& entry) {
+            return entry.second.patternId == patternId;
         });
         if (static_cast<std::size_t>(uses) == count && !usedByTake(project, pattern))
             edit.commands.emplace_back(Erase<Pattern> { pattern });

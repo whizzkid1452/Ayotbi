@@ -251,8 +251,8 @@ std::optional<Id> changedFrozenTrack(const Project& before, const Project& after
         const auto next = after.tracks.find(id);
         if (next == after.tracks.end() || !next->second.frozen) continue;
 
-        const auto ownsClip = [&](const auto& clip) { return clip.trackId == id; };
-        const auto ownsPluginLane = [&](const AutomationLane& lane) {
+        const auto ownsClip = [&trackId = id](const auto& clip) { return clip.trackId == trackId; };
+        const auto ownsPluginLane = [&track](const AutomationLane& lane) {
             return lane.target == AutomationTarget::pluginParameter
                 && std::ranges::find(track.pluginChain, lane.targetId) != track.pluginChain.end();
         };

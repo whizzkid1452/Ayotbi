@@ -1816,8 +1816,8 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
     if (gesture.mode == DragMode::move && !gesture.moved.empty()) {
         std::vector<project::ClipMove> moves;
         for (const auto& [id, clip] : gesture.moved) {
-            std::visit([&](const auto& item) {
-                moves.push_back({ id, item.trackId, item.position });
+            std::visit([&moves, &clipId = id](const auto& item) {
+                moves.push_back({ clipId, item.trackId, item.position });
             }, clip);
         }
         controller_.applyClipCommands(project::planMoveClips(*gesture.source.project, moves), gesture.source);

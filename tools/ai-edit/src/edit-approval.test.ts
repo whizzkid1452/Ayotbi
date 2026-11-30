@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +14,8 @@ import { ControlError, type ControlCall, withControl } from "./control-client.js
 import { applyApprovedEdit, undoApprovedEdit } from "./edit-approval.js";
 import { type EditIntent } from "./edit-intent.js";
 import { inspectEdit, snapshotSchema } from "./edit-preview.js";
+import { runEditTask, taskRequest } from "./edit-task.js";
+import { TaskCheckpoint } from "./task-checkpoint.js";
 
 const execute = promisify(execFile);
 const binary = process.env.AYOTBI_TEST_APP;
@@ -128,6 +131,37 @@ test("desktop approval, conflict, group undo, and lost reply", { skip: !binary |
       await undoApprovedEdit({ call, receipt });
       assert.deepEqual((await readTracks()).data[id], original);
       await assert.rejects(undoApprovedEdit({ call, receipt }), { code: "stale_revision" });
+
+      const taskId = randomUUID();
+      const taskDatabase = join(directory, "task.sqlite3");
+      const manualGain = original.gainDb > -59 ? original.gainDb - 1 : original.gainDb + 1;
+      const runTask = async (input: object) => {
+        const checkpoint = new TaskCheckpoint(taskDatabase);
+        try {
+          return await runEditTask({ request: taskRequest.parse(input), call, lookup, checkpoint, interpreter: async () => async () => {
+            const current = await readTracks();
+            await applyApprovedEdit({ call, lookup, approval: {
+              generation: current.generation, baseRevision: current.revision, commandVersion: current.commandVersion,
+              requestId: randomUUID(), commands: [{ name: "track.set_gain", args: { trackId: id, gainDb: manualGain } }],
+            } });
+            return muting;
+          } });
+        } finally {
+          checkpoint.close();
+        }
+      };
+
+      const updated = await runTask({ action: "inspect", taskId, model: "gpt", text: "선택한 트랙을 3dB 내리고 음소거해줘" });
+      assert.equal(updated.kind, "preview");
+      assert.match(updated.message, /직접 변경한 값을 유지/);
+      assert.deepEqual(updated.changes.map(({ field }) => field), ["muted"]);
+      const restored = await runTask({ action: "restore" });
+      assert.equal(restored.kind, "preview");
+      assert.equal(restored.taskId, taskId);
+      assert.equal((await runTask({ action: "apply", taskId, previewId: restored.previewId })).kind, "applied");
+      assert.deepEqual((await readTracks()).data[id], { gainDb: manualGain, muted: !original.muted });
+      assert.equal((await runTask({ action: "undo", taskId })).kind, "undone");
+      assert.deepEqual((await readTracks()).data[id], { gainDb: manualGain, muted: original.muted });
     });
   } finally {
     if (!launchError) await stop(app);

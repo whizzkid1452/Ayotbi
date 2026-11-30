@@ -375,8 +375,8 @@ private:
             const auto& before = captured.project->audioClips.at(group.trackId + "-old");
             require(before.position.value == 4800 && before.playbackLength().value == 24000,
                 "Punch replaced material before the loop boundary");
-            const auto tail = std::ranges::find_if(captured.project->audioClips, [&](const auto& entry) {
-                return entry.second.trackId == group.trackId && entry.second.position == range.end;
+            const auto tail = std::ranges::find_if(captured.project->audioClips, [&trackId = group.trackId, &range](const auto& entry) {
+                return entry.second.trackId == trackId && entry.second.position == range.end;
             });
             require(tail != captured.project->audioClips.end(), "Punch discarded material after the loop boundary");
         }

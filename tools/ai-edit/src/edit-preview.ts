@@ -57,11 +57,11 @@ const previewSchema = z.object({
   })),
 });
 
-type Snapshot = z.infer<typeof snapshotSchema>;
+export type Snapshot = z.infer<typeof snapshotSchema>;
 type Choice = z.infer<typeof choiceSchema>;
-type Field = "gainDb" | "muted" | "solo";
+export type Field = "gainDb" | "muted" | "solo";
 type Value = number | boolean;
-type Target = { id: string; name: string; label: string; values: Partial<Record<Field, Value>>; path: string };
+export type Target = { id: string; name: string; label: string; values: Partial<Record<Field, Value>>; path: string };
 type Change = { label: string; field: Field; before: Value; after: Value };
 type Reading = { label: string; values: Partial<Record<Field, Value>> };
 
@@ -91,19 +91,19 @@ async function readTargets({ call, snapshot, includeClips }: {
   }).parse(await call("context.get", { section: "tracks" }));
   verifySnapshot(snapshot, trackContext);
 
-  const tracks = Object.entries(trackContext.data).map(([id, track]): Target => ({
+  const clips = includeClips ? snapshotSchema.extend({ data: z.record(z.string(), clipSchema) })
+    .parse(await call("context.get", { section: "audioClips" })) : undefined;
+  if (clips) verifySnapshot(snapshot, clips);
+  return toTargets(trackContext.data, clips?.data ?? {});
+}
+
+function toTargets(trackData: Record<string, z.infer<typeof trackSchema>>, clipData: Record<string, z.infer<typeof clipSchema>>) {
+  const tracks = Object.entries(trackData).map(([id, track]): Target => ({
     id, name: track.name, label: track.name, path: "tracks/" + escapePath(id),
     values: { gainDb: track.gainDb, muted: track.muted, solo: track.solo },
   }));
-  if (!includeClips) return { tracks, clips: [] };
-
-  const clipContext = snapshotSchema.extend({
-    data: z.record(z.string(), clipSchema),
-  }).parse(await call("context.get", { section: "audioClips" }));
-  verifySnapshot(snapshot, clipContext);
-
-  const clips = Object.entries(clipContext.data).map(([id, clip]): Target => {
-    const name = trackContext.data[clip.trackId]?.name ?? clip.trackId;
+  const clips = Object.entries(clipData).map(([id, clip]): Target => {
+    const name = trackData[clip.trackId]?.name ?? clip.trackId;
     return {
       id, name, label: `${name} · ${clip.positionTicks}틱의 오디오 클립`,
       path: "audioClips/" + escapePath(id), values: { gainDb: clip.gainDb },
@@ -112,7 +112,17 @@ async function readTargets({ call, snapshot, includeClips }: {
   return { tracks, clips };
 }
 
-function matchTargets({ operation, snapshot, targets }: {
+export const assistantContextSchema = snapshotSchema.extend({
+  data: z.object({ tracks: z.record(z.string(), trackSchema), audioClips: z.record(z.string(), clipSchema) }),
+}).transform(({ data, ...snapshot }) => ({ snapshot, ...toTargets(data.tracks, data.audioClips) }));
+
+export async function readAssistantContext(call: ControlCall) {
+  return assistantContextSchema.parse(await call("context.get", { section: "assistant" }));
+}
+
+export type AssistantContext = z.infer<typeof assistantContextSchema>;
+
+export function matchTargets({ operation, snapshot, targets }: {
   operation: EditOperation;
   snapshot: Snapshot;
   targets: Target[];
@@ -176,6 +186,12 @@ export async function previewIntent({ call, choice }: { call: ControlCall; choic
     return { kind: "reading", values: resolved.map(({ target }) => ({ label: target.label, values: target.values })) };
   }
 
+  return previewResolved({ call, snapshot, tracks, clips, resolved });
+}
+
+export async function previewResolved({ call, snapshot, tracks, clips, resolved }: AssistantContext & {
+  call: ControlCall; resolved: Array<{ operation: EditOperation; target: Target }>;
+}): Promise<Review> {
   const edits = resolved.map(({ operation, target }) => {
     if (operation.action === "set_mute" || operation.action === "set_solo") {
       const field = operation.action === "set_mute" ? "muted" : "solo";
@@ -223,7 +239,7 @@ export async function previewIntent({ call, choice }: { call: ControlCall; choic
 
 const fieldNames = { gainDb: "게인", muted: "음소거", solo: "솔로" };
 
-function formatValue(value: Value) {
+export function formatValue(value: Value) {
   return typeof value === "boolean" ? (value ? "켜짐" : "꺼짐") : `${Number(value.toFixed(6))} dB`;
 }
 

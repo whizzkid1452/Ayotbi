@@ -900,11 +900,14 @@ private:
                 w.timeline().selectTrack(track);
                 w.startControl();
                 w.showAssistant();
-                if (auto* input = findTextEditor(w, "ai-edit-input")) {
+            }, {}, [=, submitted = false](Workspace& w) mutable {
+                auto* input = findTextEditor(w, "ai-edit-input");
+                if (!submitted && input && input->isEnabled() && input->onReturnKey) {
+                    submitted = true;
                     input->setText(tr("선택한 보컬을 3dB 내려줘"), false);
-                    if (input->onReturnKey) input->onReturnKey();
+                    input->onReturnKey();
                 }
-            }, {}, [=](Workspace& w) {
+
                 return report(w, tr("→")) && currentGain(w) == gainDb;
             } },
             { "ai-edit-applied", [](Workspace& w) {

@@ -20,7 +20,7 @@ export const receiptSchema = z.object({
 });
 
 type Approval = z.infer<typeof approvalSchema>;
-type Receipt = z.infer<typeof receiptSchema>;
+export type EditReceipt = z.infer<typeof receiptSchema>;
 const ambiguousCodes = new Set(["outcome_unknown", "connection_lost", "invalid_response"]);
 
 function errorCode(error: unknown) {
@@ -46,7 +46,7 @@ export async function applyApprovedEdit({ call, lookup, approval }: {
   call: ControlCall;
   lookup: ControlCall;
   approval: Approval;
-}): Promise<Receipt> {
+}): Promise<EditReceipt> {
   // Revalidate the exact request displayed at the approved revision before acquiring a ticket.
   let ticket: z.infer<typeof ticketSchema>;
   try {
@@ -70,7 +70,7 @@ export async function applyApprovedEdit({ call, lookup, approval }: {
   }
 }
 
-export async function undoApprovedEdit({ call, receipt }: { call: ControlCall; receipt: Receipt }): Promise<Receipt> {
+export async function undoApprovedEdit({ call, receipt }: { call: ControlCall; receipt: EditReceipt }): Promise<EditReceipt> {
   const current = snapshotSchema.parse(await call("context.get", { section: "summary" }));
   if (current.generation !== receipt.generation || current.revision !== receipt.revision)
     throw new ControlError("stale_revision", "곡이 바뀌었습니다. 필요하면 어엿비의 실행 취소 이력을 확인해주세요.");

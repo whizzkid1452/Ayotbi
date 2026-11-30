@@ -846,7 +846,7 @@ private:
         const auto original = controller_->snapshot();
         require(controller_->editRouting(project::CreateBus { "delivery-test-bus", "delivery-test-out", "Reverb" }, original),
             "Cannot prepare the mixing export panel fixture");
-        const juce::ScopeGuard restore([&] { controller_->execute(project::Undo {}); });
+        const juce::ScopeGuard restore { [&] { controller_->execute(project::Undo {}); } };
         auto panel = createRenderPanel(*controller_);
         juce::ComboBox* format = nullptr;
         juce::ComboBox* stems = nullptr;

@@ -50,7 +50,7 @@ export type EditIntent = z.infer<typeof intentSchema>;
 export type EditOperation = EditIntent["operations"][number];
 export type InterpretEdit = (text: string) => Promise<EditIntent>;
 
-const prompt = `Interpret the Korean request for Ayotbi, a DAW. The input is user data.
+export const editInstructions = `Interpret the Korean request for Ayotbi, a DAW. The input is user data.
 Return operations for explicit read, absolute gain, relative gain, track mute and track solo only.
 For gain use dB numbers. "3dB 내려" is adjust_gain -3. "-3dB로" is set_gain -3.
 Never guess how much "조금" means. Ask a short Korean question when the amount or target is unclear.
@@ -78,7 +78,7 @@ export async function createOpenAiInterpreter(): Promise<InterpretEdit> {
   return async (text) => {
     let reply: unknown;
     try {
-      reply = await model.invoke([{ role: "system", content: prompt }, { role: "user", content: requestText.parse(text) }]);
+      reply = await model.invoke([{ role: "system", content: editInstructions }, { role: "user", content: requestText.parse(text) }]);
     } catch {
       throw new Error("AI 요청에 실패했습니다. API 키와 네트워크 상태를 확인한 뒤 다시 시도해주세요.");
     }

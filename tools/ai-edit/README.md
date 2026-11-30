@@ -1,6 +1,6 @@
 # 어엿비 한국어 편집 보조
 
-macOS 개발 빌드에서 지원합니다. Node.js 22 이상과 OpenAI API 키가 필요합니다.
+macOS 개발 빌드에서 지원합니다. Node.js 22.13 이상이 필요합니다. 제공자마다 아래 API 키를 설정합니다.
 
 ```sh
 npm ci --prefix tools/ai-edit
@@ -29,7 +29,17 @@ AYOTBI_TEST_APP=/absolute/path/to/Ayotbi AYOTBI_TEST_CONTROL=/absolute/path/to/a
 
 ## macOS DAW 패널
 
-터미널에서 다음처럼 Debug 앱을 실행한 뒤 명령 팔레트에서 **AI 편집**을 엽니다. 모델과 제어 경로는 같은 편집 보조 CLI를 사용합니다.
+터미널에서 다음처럼 Debug 앱을 실행한 뒤 명령 팔레트에서 **AI 편집**을 엽니다. 패널의 첫 모델 선택은 Auto입니다.
+
+| 선택 | 환경 변수 | 기본 모델 |
+| --- | --- | --- |
+| Auto (Qwen) | `DASHSCOPE_API_KEY` | `qwen3.8-flash` |
+| GPT | `OPENAI_API_KEY` | `gpt-5.4-mini-2026-03-17` |
+| Claude | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+
+`AYOTBI_ASSIST_QWEN_MODEL`, `AYOTBI_ASSIST_MODEL`, `AYOTBI_ASSIST_CLAUDE_MODEL`로 모델 ID를 지정할 수 있습니다. Auto는 DashScope 국제 엔드포인트를 기본으로 사용하며, 키 발급 지역에 맞춰 `AYOTBI_ASSIST_QWEN_BASE_URL`을 설정할 수 있습니다.
+
+무료 할당량 안에서만 사용하려면 싱가포르 [Model Studio 무료 할당량](https://modelstudio.console.alibabacloud.com/ap-southeast-1/costing-balance/free-quota)에서 `qwen3.8-flash`의 남은 토큰을 확인하고 **Free Quota Only**를 켭니다. 설정이 적용되면 할당량을 다 썼을 때 DashScope가 추가 호출을 거절합니다.
 
 ```sh
 export AYOTBI_ASSIST_NODE="$(command -v node)"
@@ -38,11 +48,13 @@ export AYOTBI_ASSIST_CONTROL="$PWD/build/macos-debug/ayotbi-control"
 build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi --control --demo
 ```
 
-요청을 입력하고 변경 전후를 확인한 뒤 **적용**합니다. 요청을 확인하는 동안 취소하거나 앱에서 편집을 계속할 수 있습니다. 적용 후 **실행 취소**는 해당 편집이 아직 마지막 작업일 때 사용할 수 있습니다. 명령 팔레트의 항목은 `--control`로 연 개발 세션에 표시됩니다.
+요청을 입력하고 변경 전후를 확인한 뒤 **적용**합니다. 작업 중 트랙이나 클립을 직접 편집하면 기존 미리보기가 무효화됩니다. 어엿비는 최신 편집 상태를 읽어 사용자가 바꾼 값을 보존하고 남은 편집안을 다시 보여줍니다. 현재 작업에서 직접 수정한 값만 남았다면 그 값을 다시 조정할지 선택할 수 있습니다. 새 미리보기는 다시 승인해야 적용됩니다.
+
+작업 체크포인트는 계정의 `Ayotbi/Assistant` 데이터 폴더에 곡과 작업 폴더 단위로 저장합니다. 같은 곡에서 패널을 다시 열면 마지막 작업을 불러옵니다. 적용 결과가 유실되면 네이티브 편집 기록을 조회합니다. 기록을 확인할 수 없는 경우 화면에 현재 상태 확인을 요청합니다. **실행 취소**는 해당 편집이 아직 마지막 작업일 때 사용할 수 있습니다. 모델에는 요청 문장을 보내고, 트랙 상태와 리비전 검증은 로컬에 둡니다.
 
 ### macOS 설치본
 
-Node.js 22 이상이 설치된 환경에서 `OPENAI_API_KEY`를 설정하고, 별도의 터미널에서 설치본을 열어 명령 팔레트의 **AI 편집**을 선택합니다.
+Node.js 22.13 이상이 설치된 환경에서 사용할 모델의 키를 설정하고, 별도의 터미널에서 설치본을 열어 명령 팔레트의 **AI 편집**을 선택합니다.
 
 ```sh
 AYOTBI_ASSIST_NODE="$(command -v node)" /Applications/Ayotbi.app/Contents/MacOS/Ayotbi --control

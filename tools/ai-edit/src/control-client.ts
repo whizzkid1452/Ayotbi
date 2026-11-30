@@ -32,6 +32,8 @@ export async function withControl<T>({
 }): Promise<T> {
   const env = { ...process.env };
   delete env.OPENAI_API_KEY;
+  delete env.ANTHROPIC_API_KEY;
+  delete env.DASHSCOPE_API_KEY;
 
   const child = spawn(executable, ["--session", session, "bridge", "--stdio"], {
     env,

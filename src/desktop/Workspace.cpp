@@ -593,6 +593,7 @@ void Workspace::refresh()
         assistant_.reset();
         closeAssistant();
     }
+    assistantProjectChanged(assistant_.get(), source.revision);
 
     const bool inputActive = controller_.inputActive();
     const bool editingLocked = inputActive || controller_.automationRecording() || controller_.editingLocked();
@@ -791,7 +792,9 @@ void Workspace::showAssistant()
 
     const auto source = controller_.snapshot();
     if (!assistant_ || assistantGeneration_ != source.generation) {
-        assistant_ = makeAssistantPanel(controlServer_->instanceId());
+        const auto workspaceKey = controller_.folder().getFullPathName() + "\n" + juce::String(source.project->id);
+        assistant_ = makeAssistantPanel(controlServer_->instanceId(), workspaceKey, source.revision,
+            [this] { return controlCommands_->assistantContext(); });
         assistantGeneration_ = source.generation;
         assistantContent_.addAndMakeVisible(*assistant_);
     }

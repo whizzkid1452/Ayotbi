@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: Ayotbi AI Diagnostics
+    folder: Ayotbi
+    type: file
+    allowUiUpdates: false
+    options:
+      path: ${AYOTBI_OBSERVABILITY_HOME}/dashboards

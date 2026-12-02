@@ -1,0 +1,133 @@
+{
+  "uid": "ayotbi-ai-collector",
+  "title": "어엿비 AI 편집 - 수집 상태",
+  "schemaVersion": 41,
+  "tags": [
+    "ayotbi",
+    "assistant"
+  ],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "수집 점검 이벤트",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({service_name=\"ayotbi\",environment=\"local\",component=\"collector\"} [5m]))",
+          "queryType": "range",
+          "legendFormat": "5분 동안 받은 하트비트"
+        }
+      ],
+      "description": ""
+    },
+    {
+      "id": 2,
+      "title": "앱에서 기록하지 못한 이벤트",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"log_dropped\"",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "앱 사용 여부와 관계없이 수집기가 1분 간격으로 점검 이벤트를 받습니다.",
+      "options": {
+        "showLabels": false,
+        "showTime": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 3,
+      "title": "최근 수신 이벤트",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"ayotbi\",environment=\"local\",component=\"collector\"} | json",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "",
+      "options": {
+        "showLabels": false,
+        "showTime": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "어엿비 AI 편집 - 실패와 요청 상세",
+      "url": "/d/ayotbi-ai-failures",
+      "keepTime": true
+    },
+    {
+      "type": "link",
+      "title": "어엿비 AI 편집 - 응답 속도",
+      "url": "/d/ayotbi-ai-speed",
+      "keepTime": true
+    }
+  ]
+}

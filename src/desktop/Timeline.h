@@ -18,6 +18,7 @@ class Timeline final : public juce::Component, public juce::DragAndDropTarget, p
     static constexpr int rangeLineHeight = 2;
 
 public:
+    void editClipSourceOffset();
     static constexpr int headerWidth = 196;
 
     explicit Timeline(DesktopController&, const ShortcutSettings& = ShortcutSettings::defaults());

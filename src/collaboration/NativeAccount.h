@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include <nlohmann/json_fwd.hpp>
 
 #include <atomic>
 #include <memory>
@@ -47,6 +48,7 @@ void eraseCredential(const juce::String& origin);
 
 [[nodiscard]] RemoteAccount readAccount(const juce::String& origin);
 void revokeAccount(const juce::String& origin);
+[[nodiscard]] juce::String draftCommitMessage(const nlohmann::json& changes);
 
 #if JUCE_MAC
 struct PublishItem {

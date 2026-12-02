@@ -72,7 +72,7 @@ func newQwenClient(config AssistantConfig, allowLoopback bool) (*qwenClient, err
 		endpoint: strings.TrimRight(endpoint.String(), "/") + "/chat/completions", model: model, http: client}, nil
 }
 
-func (client *qwenClient) interpret(ctx context.Context, text string) (json.RawMessage, error) {
+func (client *qwenClient) complete(ctx context.Context, prompt, input string, maxTokens int) (json.RawMessage, error) {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -83,7 +83,7 @@ func (client *qwenClient) interpret(ctx context.Context, text string) (json.RawM
 		MaxTokens      int               `json:"max_tokens"`
 		EnableThinking bool              `json:"enable_thinking"`
 		ResponseFormat map[string]string `json:"response_format"`
-	}{client.model, []message{{"system", assistantPrompt}, {"user", text}}, 1500, false, map[string]string{"type": "json_object"}})
+	}{client.model, []message{{"system", prompt}, {"user", input}}, maxTokens, false, map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
 	}
@@ -112,20 +112,27 @@ func (client *qwenClient) interpret(ctx context.Context, text string) (json.RawM
 	if err := decoder.Decode(&completion); err != nil || len(completion.Choices) != 1 {
 		return nil, errors.New("invalid Qwen completion")
 	}
-	intent := strings.TrimSpace(completion.Choices[0].Message.Content)
-	if !strings.HasPrefix(intent, "{") || !json.Valid([]byte(intent)) {
-		return nil, errors.New("invalid Qwen intent")
+	content := strings.TrimSpace(completion.Choices[0].Message.Content)
+	if !strings.HasPrefix(content, "{") || !json.Valid([]byte(content)) {
+		return nil, errors.New("invalid Qwen JSON")
 	}
-	return json.RawMessage(intent), nil
+	return json.RawMessage(content), nil
 }
 
-func (s *Server) interpretAssistant(w http.ResponseWriter, r *http.Request, session Session) {
+func (s *Server) requireAssistantSession(w http.ResponseWriter, session Session) bool {
 	if session.Kind != "native" {
 		problem(w, http.StatusForbidden, "native_session_required")
-		return
+		return false
 	}
 	if s.qwen == nil {
 		problem(w, http.StatusServiceUnavailable, "assistant_unavailable")
+		return false
+	}
+	return true
+}
+
+func (s *Server) interpretAssistant(w http.ResponseWriter, r *http.Request, session Session) {
+	if !s.requireAssistantSession(w, session) {
 		return
 	}
 	var input struct {
@@ -140,17 +147,11 @@ func (s *Server) interpretAssistant(w http.ResponseWriter, r *http.Request, sess
 		problem(w, http.StatusBadRequest, "invalid_text")
 		return
 	}
-	reserved, err := s.reserveAssistantRequest(r.Context(), session.AccountID)
-	if err != nil {
-		internal(w, "assistant_quota", err)
-		return
-	}
-	if !reserved {
-		problem(w, http.StatusTooManyRequests, "assistant_daily_limit")
+	if !s.allowAssistantRequest(w, r, session) {
 		return
 	}
 
-	intent, err := s.qwen.interpret(r.Context(), text)
+	intent, err := s.qwen.complete(r.Context(), assistantPrompt, text, 1500)
 	if err != nil {
 		problem(w, http.StatusBadGateway, "assistant_provider_unavailable")
 		return
@@ -158,6 +159,18 @@ func (s *Server) interpretAssistant(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, struct {
 		Intent json.RawMessage `json:"intent"`
 	}{intent})
+}
+
+func (s *Server) allowAssistantRequest(w http.ResponseWriter, r *http.Request, session Session) bool {
+	reserved, err := s.reserveAssistantRequest(r.Context(), session.AccountID)
+	if err != nil {
+		internal(w, "assistant_quota", err)
+		return false
+	}
+	if !reserved {
+		problem(w, http.StatusTooManyRequests, "assistant_daily_limit")
+	}
+	return reserved
 }
 
 func (s *Server) reserveAssistantRequest(ctx context.Context, accountID string) (bool, error) {

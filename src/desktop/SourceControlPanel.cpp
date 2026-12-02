@@ -894,7 +894,7 @@ void SourceControlPanel::runPrimary()
     if (primaryAction_ == Primary::initialise) {
         if (!ready()) return;
         if (controller_.storedDocumentHash() && !controller_.dirty()) { controller_.initialiseVersions(); return; }
-        controller_.save([safe = juce::Component::SafePointer(this)](const storage::SavedProjectSnapshot&) {
+        controller_.requestSave([safe = juce::Component::SafePointer(this)](const storage::SavedProjectSnapshot&) {
             if (safe) safe->controller_.initialiseVersions();
         });
         return;

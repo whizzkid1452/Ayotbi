@@ -62,6 +62,7 @@ const std::array<ShortcutDefinition, static_cast<std::size_t>(Action::count)> bi
     { Action::newEmptyProject, "newEmptyProject", "빈 프로젝트 만들기", Group::projects, global, Key('N', command | shift, 0) },
     { Action::openProject, "openProject", "프로젝트 열기", Group::projects, global, Key('O', command, 0) },
     { Action::save, "save", "저장", Group::projects, global, Key('S', command, 0) },
+    { Action::saveAs, "saveAs", "다른 이름으로 저장", Group::projects, global, Key('S', command | shift, 0) },
     { Action::importAudio, "importAudio", "오디오 가져오기", Group::projects, global, Key('I', command | shift, 0) },
     { Action::bounce, "bounce", "오디오 바운스", Group::projects, global, Key('B', command, 0) },
     { Action::undo, "undo", "실행 취소", Group::edits, global, Key('Z', command, 0) },

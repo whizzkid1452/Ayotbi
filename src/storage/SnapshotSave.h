@@ -57,4 +57,14 @@ struct SavedProjectSnapshot {
     const CapturedProjectSnapshot&, const project::ProjectSnapshot& activeAtDispatch, ProjectStore&,
     std::optional<std::string> expectedDocumentHash);
 
+struct ProjectCopyDestination {
+    std::filesystem::path folder;
+    ProjectIdentity identity;
+    std::vector<std::shared_ptr<const project::Project>> retainedProjects;
+    std::function<bool()> cancelled;
+};
+
+[[nodiscard]] StoreResult<StoredProject> saveProjectCopy(const CapturedProjectSnapshot&,
+    const project::ProjectSnapshot& activeAtDispatch, const ProjectStore& source, const ProjectCopyDestination&);
+
 }

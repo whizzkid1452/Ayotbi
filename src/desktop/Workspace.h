@@ -40,7 +40,8 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
-    void save() { controller_.save(); }
+    void save(DesktopController::SaveCompletion completion = {}) { controller_.requestSave(std::move(completion)); }
+    [[nodiscard]] bool canSave() const { return controller_.canSaveProject() && !controller_.hasPendingMidiBackup(); }
     [[nodiscard]] DesktopController& controller() { return controller_; }
     enum class DetailTab { clip, device, mixer, automation, takes };
     void showSidebar(SidebarView);
@@ -91,6 +92,7 @@ private:
     void closeTool();
     void chooseOpenProject(bool selectFolder = false, juce::File startingFolder = {});
     void choosePackDestination();
+    void chooseSaveDestination(bool saveAs, DesktopController::SaveCompletion = {});
     void showMissingMedia();
     void showShortcutSettings();
     void showProjectTemplates();
@@ -175,6 +177,7 @@ private:
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
     juce::Label projectTitle_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<juce::FileChooser> saveChooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
 
     juce::TextButton render_ { juce::String::fromUTF8("오디오 내보내기·청취") };

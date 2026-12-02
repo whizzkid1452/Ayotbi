@@ -107,7 +107,7 @@ public:
                 showSamtdiPublishPanel(*this, folder);
         };
 #endif
-        save_.onClick = [this] { controller_.save(); };
+        save_.onClick = [this] { controller_.requestSave(); };
         export_.onClick = [this] { startExport(); };
         cancel_.onClick = [this] { controller_.cancelRender(); };
         listen_.onClick = [this] {

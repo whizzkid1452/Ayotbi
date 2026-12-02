@@ -35,7 +35,7 @@ python3 ops/observability/local.py status
 python3 ops/observability/local.py stop
 ```
 
-`stop`은 이 설정으로 등록한 로그인 에이전트를 해제합니다. 앱은 로컬 진단 파일에 계속 기록합니다. 다시 시작할 때 `install`을 실행하면 기존 Loki 데이터와 Alloy 읽기 위치를 재사용합니다. 앱 파일은 7일 또는 총 50 MB 중 먼저 도달한 한도에 맞춰 순환합니다. Loki도 7일 만료를 설정하며 `status`로 Loki·Alloy 사용량과 디스크 여유를 확인할 수 있습니다.
+`stop`은 이 설정으로 등록한 로그인 에이전트를 해제합니다. 앱은 로컬 진단 파일에 계속 기록합니다. 다시 시작할 때 `install`을 실행하면 기존 Loki 데이터와 Alloy 읽기 위치를 재사용합니다. 앱 파일은 7일 또는 총 50 MB 중 먼저 도달한 한도에 맞춰 순환합니다. Loki도 7일 만료를 설정하며 `status`로 Loki·Alloy 사용량과 디스크 여유를 확인할 수 있습니다. 이 맥에서 Loki의 쓰기 제한은 볼륨에 약 512 MiB가 남는 시점에 적용됩니다. 여유 공간이 그 아래면 Loki의 수집이 지연되며 앱은 로컬 JSONL에 계속 기록합니다.
 
 ## 대시보드와 알림
 

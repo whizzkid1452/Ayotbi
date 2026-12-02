@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { diagnosticSpan } from "./diagnostics.js";
 import { createOpenAiInterpreter, editInstructions, intentSchema, modelResponseSchema, requestText,
   type InterpretEdit } from "./edit-intent.js";
 
@@ -8,9 +9,13 @@ export type ModelChoice = z.infer<typeof modelChoice>;
 
 const hostedSession = z.object({ origin: z.url(), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
 const hostedIntent = z.object({ intent: intentSchema });
+const qwenTimeoutMs = 20_000;
 
 export async function createInterpreter(model: ModelChoice, readHostedSession?: () => Promise<unknown>): Promise<InterpretEdit> {
-  if (model === "gpt") return createOpenAiInterpreter();
+  if (model === "gpt") {
+    const interpret = await createOpenAiInterpreter();
+    return (text) => diagnosticSpan({ stage: "model_request", fields: { provider: "openai" }, run: () => interpret(text) });
+  }
 
   if (model === "claude") {
     const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -22,9 +27,12 @@ export async function createInterpreter(model: ModelChoice, readHostedSession?: 
       maxTokens: 1500, maxRetries: 0,
     }).withStructuredOutput(modelResponseSchema, { name: "ayotbi_edit_intent" });
 
-    return async (text) => intentSchema.parse(await client.invoke([
-      { role: "system", content: editInstructions }, { role: "user", content: requestText.parse(text) },
-    ], { signal: AbortSignal.timeout(20_000) }));
+    return (text) => diagnosticSpan({
+      stage: "model_request", fields: { provider: "anthropic", timeout_ms: 20_000 },
+      run: async () => intentSchema.parse(await client.invoke([
+        { role: "system", content: editInstructions }, { role: "user", content: requestText.parse(text) },
+      ], { signal: AbortSignal.timeout(20_000) })),
+    });
   }
 
   const apiKey = process.env.DASHSCOPE_API_KEY;
@@ -35,21 +43,37 @@ export async function createInterpreter(model: ModelChoice, readHostedSession?: 
 
   const { ChatOpenAI } = await import("@langchain/openai");
   const format = JSON.stringify(z.toJSONSchema(modelResponseSchema));
+  const modelName = process.env.AYOTBI_ASSIST_QWEN_MODEL ?? "qwen3.8-flash";
+  const baseURL = process.env.AYOTBI_ASSIST_QWEN_BASE_URL ?? "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+  const provider = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/.test(baseURL) ? "ollama" : "qwen";
   const client = new ChatOpenAI({
-    apiKey, model: process.env.AYOTBI_ASSIST_QWEN_MODEL ?? "qwen3.8-flash",
-    configuration: { baseURL: process.env.AYOTBI_ASSIST_QWEN_BASE_URL ?? "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" },
-    useResponsesApi: false, timeout: 20_000, maxRetries: 0, maxTokens: 1500,
+    apiKey, model: modelName,
+    configuration: { baseURL },
+    useResponsesApi: false, timeout: qwenTimeoutMs, maxRetries: 0, maxTokens: 1500,
     modelKwargs: { enable_thinking: false, response_format: { type: "json_object" } },
   });
 
   return async (text) => {
-    const reply = await client.invoke([
-      { role: "system", content: editInstructions + "\nReturn a JSON object matching this schema: " + format },
-      { role: "user", content: requestText.parse(text) },
-    ]);
-    if (typeof reply.content !== "string") throw new Error("Auto의 편집 응답을 읽을 수 없습니다.");
+    const reply = await diagnosticSpan({
+      stage: "model_request", fields: { provider, model: modelName, timeout_ms: qwenTimeoutMs },
+      run: () => client.invoke([
+        { role: "system", content: editInstructions + "\nReturn a JSON object matching this schema: " + format },
+        { role: "user", content: requestText.parse(text) },
+      ]),
+      summarize: (message) => ({
+        http_status: 200, input_tokens: message.usage_metadata?.input_tokens,
+        output_tokens: message.usage_metadata?.output_tokens,
+        finish_reason: z.string().safeParse(message.response_metadata.finish_reason).data,
+      }),
+    });
 
-    return intentSchema.parse(JSON.parse(reply.content));
+    return diagnosticSpan({
+      stage: "model_validation", run: () => {
+        if (typeof reply.content !== "string") throw new Error("Auto의 편집 응답을 읽을 수 없습니다.");
+        return intentSchema.parse(JSON.parse(reply.content));
+      },
+      summarize: (intent) => ({ result_kind: intent.kind }),
+    });
   };
 }
 

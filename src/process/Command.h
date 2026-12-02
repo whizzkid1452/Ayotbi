@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ayotbi::process {
@@ -33,5 +34,6 @@ struct CommandResult {
 // A blocking worker-thread boundary. Arguments are never evaluated by a shell.
 // Timeout/cancellation terminate the owned process group (Windows: Job Object).
 [[nodiscard]] CommandResult run(const Command&);
+[[nodiscard]] CommandResult run(const Command&, const std::function<void(std::string_view)>& observeStderr);
 
 }

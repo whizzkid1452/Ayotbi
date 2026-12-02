@@ -611,11 +611,13 @@ private:
 };
 class PianoRollWindow final : public juce::DialogWindow {
 public:
-    PianoRollWindow(DesktopController& controller, project::Id clip)
+    PianoRollWindow(DesktopController& controller, project::Id clip, const ShortcutSettings& shortcuts)
         : DialogWindow(juce::String::fromUTF8("피아노롤"), workspaceColours::surface, true)
     {
-        setUsingNativeTitleBar(true); setContentOwned(new PianoRollPanel(controller, std::move(clip)), true);
-        centreWithSize(getWidth(), getHeight()); setVisible(true);
+        setUsingNativeTitleBar(true);
+        setContentOwned(new PianoRollPanel(controller, std::move(clip), {}, shortcuts), true);
+        centreWithSize(getWidth(), getHeight());
+        setVisible(true);
     }
     void closeButtonPressed() override { setVisible(false); }
 };
@@ -626,5 +628,9 @@ std::unique_ptr<juce::Component> createPianoRollPanel(DesktopController& control
     return std::make_unique<PianoRollPanel>(controller, std::move(clip), std::move(comparison), shortcuts);
 }
 
-std::unique_ptr<juce::DialogWindow> createPianoRollWindow(DesktopController& controller, project::Id clip) { return std::make_unique<PianoRollWindow>(controller, std::move(clip)); }
+std::unique_ptr<juce::DialogWindow> createPianoRollWindow(DesktopController& controller, project::Id clip,
+    const ShortcutSettings& shortcuts)
+{
+    return std::make_unique<PianoRollWindow>(controller, std::move(clip), shortcuts);
+}
 }

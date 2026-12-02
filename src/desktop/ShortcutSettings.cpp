@@ -110,7 +110,7 @@ const std::array<ShortcutDefinition, static_cast<std::size_t>(Action::count)> bi
     { Action::zoomVerticalOut, "zoomVerticalOut", "트랙 높이 축소", Group::views, timeline, Key(Key::upKey, command, 0) },
     { Action::resetZoom, "resetZoom", "기본 가로 배율", Group::ayotbi, global, Key('0', command, 0) },
     { Action::commandPalette, "commandPalette", "명령 팔레트", Group::ayotbi, global, Key('P', command | shift, 0) },
-    { Action::sourceControl, "sourceControl", "소스 제어", Group::ayotbi, global, Key('G', control | shift, 0) },
+    { Action::sourceControl, "sourceControl", "소스 제어", Group::ayotbi, global, Key('G', Mod::ctrlModifier | shift, 0) },
     { Action::sidebar, "sidebar", "사이드바 표시", Group::ayotbi, global, Key('B', command | option, 0) },
     { Action::detail, "detail", "디테일 뷰 표시", Group::ayotbi, global, Key('L', command | option, 0) },
     { Action::switchDetail, "switchDetail", "클립·장치 전환", Group::ayotbi, global, Key(Key::tabKey, shift, 0) },

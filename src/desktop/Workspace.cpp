@@ -263,7 +263,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
         }, shortcuts_);
     });
     bindTool(routing_, [this, trackSelection] { return createRoutingPanel(controller_, trackSelection); });
-    bindTool(midi_, [this, trackSelection] { return createMidiInputPanel(controller_, trackSelection); });
+    bindTool(midi_, [this, trackSelection] { return createMidiInputPanel(controller_, trackSelection, shortcuts_); });
     bindTool(piano_, [this] { return createPianoRollPanel(controller_, timeline_.selectedClip(), {}, shortcuts_); });
     bindTool(markers_, [this] { return createMarkerPanel(controller_); });
     bindTool(takes_, [this] { return createTakePanel(controller_, timeline_); });
@@ -1713,8 +1713,13 @@ void Workspace::runShortcut(ShortcutAction action)
 
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
-    if (dynamic_cast<const juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
-        return false;
+    const auto action = shortcuts_.actionFor(key);
+    if (dynamic_cast<const juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr) {
+        const auto modifiers = key.getModifiers();
+        const bool appCommand = action == ShortcutAction::commandPalette || action == ShortcutAction::sourceControl
+            || action == ShortcutAction::sidebar;
+        if (!appCommand || (!modifiers.isCommandDown() && !modifiers.isCtrlDown())) return false;
+    }
 
     if (playComputerKey(key)) return true;
     if (key == juce::KeyPress::escapeKey && tool_) {
@@ -1724,7 +1729,6 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
-    const auto action = shortcuts_.actionFor(key);
     if (!action) return false;
 
     runShortcut(*action);

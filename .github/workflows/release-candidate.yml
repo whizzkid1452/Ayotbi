@@ -27,7 +27,9 @@ jobs:
 
   draft:
     needs: verify
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -47,17 +49,13 @@ jobs:
 
   package:
     needs: draft
-    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             preset: macos-release
             platform: macos-arm64
-          - os: windows-2022
-            preset: windows-release
-            platform: windows-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:

@@ -9,7 +9,8 @@ namespace {
 constexpr float left = 62, top = 26, bottom = 26, right = 18;
 constexpr double maximumTimelineSeconds = 86400.0;
 }
-AutomationCurveView::AutomationCurveView(DesktopController& controller) : controller_(controller), source_(controller.snapshot())
+AutomationCurveView::AutomationCurveView(DesktopController& controller, const ShortcutSettings& shortcuts)
+    : controller_(controller), shortcuts_(shortcuts), source_(controller.snapshot())
 {
     setSize(1000, 244); setWantsKeyboardFocus(true); setTitle(juce::String::fromUTF8("오토메이션 포인트 그래프"));
 }
@@ -181,7 +182,7 @@ void AutomationCurveView::mouseDoubleClick(const juce::MouseEvent& event)
 bool AutomationCurveView::keyPressed(const juce::KeyPress& key)
 {
     if (key.getKeyCode() == juce::KeyPress::escapeKey && gesture_) { gesture_.reset(); repaint(); return true; }
-    if ((key.getKeyCode() == juce::KeyPress::deleteKey || key.getKeyCode() == juce::KeyPress::backspaceKey) && !selected_.empty()) {
+    if (shortcuts_.actionFor(key, ShortcutContext::automation) == ShortcutAction::deleteSelection && !selected_.empty()) {
         controller_.editAutomation(project::EraseAutomationPoints { laneId_, { selected_ } }, source_); synchronize(); if (onSelection) onSelection(); return true;
     }
     return false;

@@ -8,6 +8,12 @@ namespace {
 
 juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
+bool saveMarker(DesktopController& controller, const project::Id& id, const std::string& name,
+    project::Ticks position, project::PutMode mode)
+{
+    return controller.execute(project::Apply { { project::Put<project::TimelineMarker> { id, { name, position }, mode } } });
+}
+
 class MarkerPanel final : public juce::Component, private juce::Timer {
 public:
     explicit MarkerPanel(DesktopController& controller) : controller_(controller)
@@ -121,6 +127,7 @@ private:
         if (create) {
             const auto at = project::ticksAtSeconds(*source_.project, controller_.positionSeconds());
             if (!at) return;
+
             position = controller_.snapArrangementPosition(*source_.project, *at);
         } else {
             const auto input = tick_.getText().toStdString();
@@ -136,7 +143,7 @@ private:
         }
 
         const auto mode = create ? project::PutMode::create : project::PutMode::replace;
-        if (controller_.execute(project::Apply { { project::Put<project::TimelineMarker> { id, { name, position }, mode } } }))
+        if (saveMarker(controller_, id, name, position, mode))
             refresh(id);
         status_.setText(controller_.status(), juce::dontSendNotification);
     }
@@ -196,6 +203,39 @@ private:
         go_ { tr("이동") }, previous_ { tr("이전 마커") }, next_ { tr("다음 마커") };
 };
 
+}
+
+bool createMarkerAtPlayhead(DesktopController& controller, const project::Id& id, const std::string& name, bool snapToBar)
+{
+    const auto source = controller.snapshot();
+    const auto ticks = project::ticksAtSeconds(*source.project, controller.positionSeconds());
+    if (!ticks) return false;
+
+    const auto bar = snapToBar ? project::barAt(*source.project, *ticks) : std::nullopt;
+    const auto position = bar ? bar->start : *ticks;
+    return saveMarker(controller, id, name, position, project::PutMode::create);
+}
+
+void goToAdjacentMarker(DesktopController& controller, bool forward)
+{
+    if (controller.inputActive() || controller.automationRecording()) return;
+
+    const auto source = controller.snapshot();
+    const auto current = project::ticksAtSeconds(*source.project, controller.positionSeconds());
+    if (!current) return;
+
+    std::set<project::Ticks> positions;
+    for (const auto& [id, marker] : source.project->markers)
+        positions.insert(marker.position);
+
+    const auto after = forward ? positions.upper_bound(*current) : positions.lower_bound(*current);
+    if ((forward && after == positions.end()) || (!forward && after == positions.begin())) return;
+
+    const auto marker = forward ? after : std::prev(after);
+    if (const auto end = std::next(marker); end != positions.end())
+        controller.setPlaybackLoop(*marker, *end, controller.playbackLoop().value_or(PlaybackLoop {}).enabled);
+
+    controller.seek(project::secondsAtTicks(*source.project, *marker));
 }
 
 std::unique_ptr<juce::Component> createMarkerPanel(DesktopController& controller)

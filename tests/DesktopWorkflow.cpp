@@ -784,7 +784,7 @@ private:
         undo();
 
         key('A');
-        key('D');
+        key('R');
         require(controller_.snapshot().project->audioClips.size() == before.project->audioClips.size() * 2
             && controller_.snapshot().project->midiClips.size() == 2, "Duplicate did not copy the entire selection");
         undo();
@@ -849,7 +849,40 @@ private:
         require(settings.actionFor(original) == Action::save, "Default Save shortcut differs");
         require(settings.assign(Action::save, Key('Z', Mod::commandModifier, 0)).isNotEmpty(), "Duplicate shortcut was accepted");
         require(settings.assign(Action::save, Key('C', Mod::commandModifier, 0)).isNotEmpty(), "Timeline copy shortcut was overridden");
-        require(settings.assign(Action::save, Key('A')).isNotEmpty(), "Unmodified computer piano key was overridden");
+        require(settings.assign(Action::save, Key('A')).isNotEmpty(), "Global automation shortcut was overridden");
+        require(settings.actionFor(Key('B')) == Action::browser
+            && settings.actionFor(Key('B', Mod::commandModifier, 0)) == Action::bounce,
+            "Browser and Bounce did not receive their Logic defaults");
+
+        using Scope = ShortcutContext;
+        const Key cut('X', Mod::commandModifier, 0);
+        const Key split('T', Mod::commandModifier, 0);
+        require(settings.actionFor(cut, Scope::timeline) == Action::cut
+            && !settings.actionFor(cut, Scope::pianoRoll)
+            && settings.actionFor(split, Scope::timeline) == Action::splitAtPlayhead,
+            "Editing shortcuts escaped their focus scope");
+        require(settings.actionFor(Key(Key::upKey), Scope::timeline) == Action::previousTrack
+            && !settings.actionFor(Key(Key::upKey), Scope::pianoRoll), "Arrow key did not respect focus");
+        require(settings.assign(Action::transposeUp, cut).isEmpty(), "Disjoint scopes could not share a key");
+        require(settings.actionFor(cut, Scope::pianoRoll) == Action::transposeUp, "Scoped override did not take effect");
+        require(settings.assign(Action::save, cut).isNotEmpty(), "Global override shadowed scoped editing");
+
+        for (int i = 0; i < static_cast<int>(Action::count); ++i) {
+            const auto action = static_cast<Action>(i);
+            const auto& defaults = ShortcutSettings::defaults();
+            const auto key = defaults.keyFor(action);
+            if (!key.isValid()) continue;
+
+            bool reachable = false;
+            for (const auto context : { Scope::workspace, Scope::timeline, Scope::pianoRoll, Scope::automation }) {
+                if (defaults.actionFor(key, context) != action) continue;
+
+                reachable = true;
+                if (context != Scope::workspace)
+                    require(!defaults.actionFor(key), "A global shortcut conflicts with an editor shortcut");
+            }
+            require(reachable, "A default shortcut is shadowed");
+        }
 
         require(settings.assign(Action::save, replacement).isEmpty() && !settings.actionFor(original)
             && settings.actionFor(replacement) == Action::save, "Remapping did not replace the shortcut");
@@ -866,6 +899,18 @@ private:
         ShortcutSettings restored;
         restored.load(reopened);
         require(restored.actionFor(replacement) == Action::save && !restored.actionFor(Key(Key::spaceKey)), "Shortcut choices did not survive reopen");
+
+        reopened.setValue("shortcut.sidebar", Key('B', Mod::commandModifier, 0).getTextDescription());
+        reopened.setValue("shortcut.browser", "broken shortcut");
+        restored.load(reopened);
+        require(restored.actionFor(Key('B', Mod::commandModifier, 0)) == Action::sidebar
+            && !restored.keyFor(Action::bounce).isValid()
+            && restored.actionFor(replacement) == Action::save
+            && restored.actionFor(Key('B')) == Action::browser,
+            "A legacy override or valid binding was lost during migration");
+        require(restored.assign(Action::sidebar, {}).isEmpty()
+            && restored.actionFor(Key('B', Mod::commandModifier, 0)) == Action::bounce,
+            "Clearing a legacy override did not restore the new default");
 
         restored.reset();
         restored.save(reopened);

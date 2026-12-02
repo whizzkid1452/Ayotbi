@@ -54,7 +54,17 @@ public:
         juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support/Ayotbi UI Snapshot").deleteRecursively();
         seedSampleLibrary();
         workspace_ = std::make_unique<Workspace>(folder_);
-        shots_ = { { "project-start", [](Workspace&) {} } };
+        shots_ = {
+            { "project-start", [](Workspace&) {} },
+            { "user-shortcuts", [](Workspace& w) {
+                auto menu = w.getMenuForIndex(5, {});
+                for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
+                    const auto& entry = item.getItem();
+                    if (entry.text.upToFirstOccurrenceOf("\t", false, false) == tr("단축키 설정") && entry.action)
+                        entry.action();
+                }
+            } }
+        };
         workspace_->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
         workspace_->setTopLeftPosition(40, 40);
         workspace_->setVisible(true);
@@ -323,7 +333,7 @@ private:
                         timeline.selectClip("snapshot-keys-clip");
                         w.openDetail(Workspace::DetailTab::clip);
                         timeline.grabKeyboardFocus();
-                        timeline.keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+                        w.keyPressed(juce::KeyPress('P'));
                         if (auto* roll = dynamic_cast<PianoRoll*>(juce::Component::getCurrentlyFocusedComponent()))
                             roll->keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
                     } },
@@ -398,7 +408,7 @@ private:
                     }, [](Workspace& w) {
                         const auto track = w.timeline().selectedTrack();
                         const auto clips = w.timeline().selectedClips();
-                        const juce::KeyPress sidebar('B', juce::ModifierKeys::commandModifier, 0);
+                        const juce::KeyPress sidebar('B', juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier, 0);
                         const juce::KeyPress detail('L', juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier, 0);
                         if (!w.keyPressed(sidebar) || w.sidebarView() != SidebarView::none
                             || !w.keyPressed(sidebar) || w.sidebarView() != SidebarView::browser
@@ -407,7 +417,7 @@ private:
                         auto viewMenu = w.getMenuForIndex(3, {});
                         for (juce::PopupMenu::MenuItemIterator entry(viewMenu); entry.next();) {
                             const auto& item = entry.getItem();
-                            if (item.text == tr("믹서"))
+                            if (item.text.upToFirstOccurrenceOf("\t", false, false) == tr("믹서"))
                                 return item.isTicked && w.timeline().selectedTrack() == track && w.timeline().selectedClips() == clips;
                         }
                         return false;
@@ -799,14 +809,7 @@ private:
                         const auto menu = w.getMenuForIndex(0, {});
                         for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
                             const auto& entry = item.getItem();
-                            if (entry.text == tr("프로젝트 템플릿…") && entry.action) entry.action();
-                        }
-                    } },
-                    { "user-shortcuts", [](Workspace& w) {
-                        const auto menu = w.getMenuForIndex(5, {});
-                        for (juce::PopupMenu::MenuItemIterator item(menu); item.next();) {
-                            const auto& entry = item.getItem();
-                            if (entry.text == tr("단축키 설정") && entry.action) entry.action();
+                            if (entry.text.upToFirstOccurrenceOf("\t", false, false) == tr("프로젝트 템플릿…") && entry.action) entry.action();
                         }
                     } },
                     { "unused-media-archive", [](Workspace& w) {

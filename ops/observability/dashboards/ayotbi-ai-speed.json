@@ -51,7 +51,7 @@
           "legendFormat": "모델 왕복"
         }
       ],
-      "description": "최근 5분 성공 표본의 중앙값입니다. 준비·검증·화면 시간은 요청 상세에서 확인합니다.",
+      "description": "최근 5분 성공 표본의 중앙값입니다. 준비, 검증, 화면 반영 시간은 요청 상세에서 확인합니다.",
       "fieldConfig": {
         "defaults": {
           "unit": "ms"

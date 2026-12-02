@@ -63,6 +63,7 @@ Json commandJson(const Command& command)
             j["value"] = c.ids;
         } else if constexpr (std::is_same_v<T, SetTimeMap>) {
             j["value"] = { { "tempo", c.tempo }, { "meters", c.meters } };
+            if (c.barOne) j["value"]["barOneTick"] = c.barOne->value;
         } else if constexpr (std::is_same_v<T, SetMusicalKey>) {
             j["value"] = c.value ? Json { { "root", c.value->root }, { "scale", static_cast<int>(c.value->scale) } } : Json(nullptr);
         } else {
@@ -127,6 +128,10 @@ std::optional<ValidationIssue> applyCommand(Project& p, const SetTrackOrder& c)
 std::optional<ValidationIssue> applyCommand(Project& p, const SetTimeMap& c)
 {
     p.tempoMap = c.tempo; p.timeSignatures = c.meters;
+    if (c.barOne) {
+        p.barOne = *c.barOne;
+        if (p.barOne.value != 0) p.schemaVersion = std::max(p.schemaVersion, barOriginProjectSchema);
+    }
     return std::nullopt;
 }
 
@@ -214,6 +219,7 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
     if (before.trackOrder != after.trackOrder) changes.push_back("trackOrder");
     if (before.tempoMap != after.tempoMap) changes.push_back("tempoMap");
     if (before.timeSignatures != after.timeSignatures) changes.push_back("timeSignatures");
+    if (before.barOne != after.barOne) changes.push_back("barOneTick");
     if (before.musicalKey != after.musicalKey) changes.push_back("musicalKey");
     changedObjects(changes, "tracks", before.tracks, after.tracks);
     changedObjects(changes, "assets", before.assets, after.assets);

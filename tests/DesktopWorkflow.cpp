@@ -62,6 +62,7 @@ private:
                     verifyClipSelection();
                     verifyLinkedTrackEditing();
                     verifyTakeLaneSwipe();
+                    verifyProjectStart();
                     verifyPlaybackLoop();
                     verifyMixerControls();
                     verifyRoutingControls();
@@ -859,6 +860,73 @@ private:
         for (int index = 0; index < 3; ++index)
             require(controller_.execute(project::Undo {}), "Clip selection fixture cleanup failed");
         require(*controller_.snapshot().project == *original.project, "Clip selection fixture changed the original song");
+    }
+
+    void verifyProjectStart()
+    {
+        const auto baseline = controller_.snapshot();
+        require(controller_.editTempo(150, baseline, { 960 }), "Could not add a tempo point inside the first bar");
+        const auto source = controller_.snapshot();
+        const auto transport = controller_.transportSettings();
+        require(controller_.setPlaybackLoop({ 960 }, { 3840 }, false), "Could not set loop for project start test");
+        controller_.seek(0.7);
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 450);
+        const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                now, down, now, 1, position != down);
+        };
+
+        const juce::Point<float> marker { Timeline::headerWidth - 7.0f, 9.0f };
+        const auto left = marker.translated(-static_cast<float>(timeline.zoom() * 2) - 15, 0);
+        timeline.mouseDown(event(marker, marker));
+        timeline.mouseDrag(event(left, marker));
+        require(controller_.snapshot().revision == source.revision, "Dragging project start committed before release");
+        timeline.mouseUp(event(left, marker));
+
+        const auto edited = controller_.snapshot();
+        const auto& project = *edited.project;
+        require(edited.revision == source.revision + 1 && project.barOne == project::Ticks { 7680 },
+            "Project start did not add two editable bars with a single edit");
+        require(project::barNumber(project, *project::barAt(project, {})) == -1
+            && project::barNumber(project, *project::barAt(project, { 3840 })) == 0
+            && project::barNumber(project, *project::barAt(project, project.barOne)) == 1,
+            "Project start lost the original bar numbering");
+        require(project.tempoMap.size() == 3 && project.tempoMap.front().bpm == 120
+            && project.tempoMap.back().position == project::Ticks { 8640 },
+            "Empty bars copied tempo changes or changed the original tempo map");
+        for (const auto& [id, original] : source.project->audioClips) {
+            const auto& clip = project.audioClips.at(id);
+            require(clip.position.value == original.position.value + 7680 && clip.playbackLength() == original.playbackLength(),
+                "Adding empty bars changed original audio content");
+        }
+        require(controller_.playbackLoop() == PlaybackLoop { { 8640 }, { 11520 }, false }
+            && std::abs(controller_.positionSeconds() - 4.7) < 0.001, "The loop or playhead moved relative to bar 1");
+
+        const auto json = project::writeProjectJson(project);
+        require(std::holds_alternative<std::string>(json), "Project start could not be saved");
+        const auto reopened = project::readProjectJson(std::get<std::string>(json));
+        require(std::holds_alternative<project::Project>(reopened) && std::get<project::Project>(reopened) == project,
+            "Project start did not survive save and reopen");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *source.project
+            && controller_.playbackLoop() == PlaybackLoop { { 960 }, { 3840 }, false }, "Undo did not restore the project and loop");
+
+        timeline.refresh(1100, 450);
+        controller_.seek(0);
+        const juce::Point<float> playhead { Timeline::headerWidth, static_cast<float>(timeline.rulerHeight() - 10) };
+        const auto pulled = playhead.translated(-30, 0);
+        timeline.mouseDown(event(playhead, playhead));
+        timeline.mouseDrag(event(pulled, playhead));
+        timeline.mouseUp(event(pulled, playhead));
+        require(controller_.snapshot().project->barOne == project::Ticks { 3840 }
+            && controller_.positionSeconds() == 0, "Dragging the initial playhead did not place it in the new leading bar");
+
+        require(controller_.execute(project::Undo {}) && controller_.execute(project::Undo {})
+            && *controller_.snapshot().project == *baseline.project, "Project start fixture cleanup failed");
+        controller_.restoreTransportSettings(transport);
     }
 
     void verifyPlaybackLoop()

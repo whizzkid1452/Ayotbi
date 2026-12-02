@@ -100,6 +100,12 @@ std::optional<BarPosition> barAt(const Project& project, Ticks position)
     return {};
 }
 
+std::int64_t barNumber(const Project& project, const BarPosition& bar)
+{
+    const auto origin = barAt(project, project.barOne);
+    return bar.index - (origin ? origin->index : 0) + 1;
+}
+
 GridDivision adaptiveGridDivision(const Project& project, double pixelsPerQuarter)
 {
     constexpr double minimumGridPixels = 16.0;

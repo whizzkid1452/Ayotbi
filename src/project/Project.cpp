@@ -1,6 +1,8 @@
 #include "Project.h"
 #include "ClipLoop.h"
+#include "RenderPlan.h"
 #include "TakeEdit.h"
+#include "TimeGrid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +132,15 @@ ValidationIssues validateProject(const Project& project)
         check(meter.numerator > 0 && meter.denominator > 0
                   && (meter.denominator & (meter.denominator - 1)) == 0,
               "timeSignatures/" + meter.id, "invalid_meter", "Numerator must be positive and denominator a power of two");
+
+    if (project.barOne.value != 0 && issues.empty()) {
+        const auto first = barAt(project, project.barOne);
+        const auto seconds = first ? secondsAtTicks(project, project.barOne) : 0.0;
+        check(first && first->start == project.barOne && std::isfinite(seconds) && seconds <= 86400,
+            "barOneTick", "invalid_bar_origin", "Bar 1 must be at a bar boundary within the arrangement");
+    }
+    check(project.barOne.value == 0 || project.schemaVersion >= barOriginProjectSchema,
+        "barOneTick", "unsupported_bar_origin", "An offset first bar requires project schema 15 or newer");
 
     check(project.schemaVersion >= 3 || project.markers.empty(), "markers",
           "unsupported_markers", "Timeline markers require project schema 3 or newer");

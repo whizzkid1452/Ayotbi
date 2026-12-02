@@ -15,12 +15,14 @@ namespace {
 
 constexpr Ticks timelineEnd { std::numeric_limits<std::int64_t>::max() };
 
-enum class Contents { original, copy, empty };
+enum class Contents { original, copy, empty, prefix };
 
 struct Span {
     TakeRange source;
     Ticks output;
     Contents contents;
+
+    [[nodiscard]] bool hasMaterial() const { return contents == Contents::original || contents == Contents::copy; }
 };
 
 ValidationIssues failure(const char* code, const char* message)
@@ -101,7 +103,7 @@ std::vector<Point> spliceTimeMap(const std::vector<Point>& source, const std::ve
             active.position = span.output;
             points.push_back(std::move(active));
         }
-        while (next != source.end() && next->position < span.source.end) {
+        while (span.contents != Contents::prefix && next != source.end() && next->position < span.source.end) {
             auto point = *next++;
             if (span.contents != Contents::original) point.id = newId();
 
@@ -146,7 +148,7 @@ std::map<Id, Clip> spliceClips(const Project& project, const std::map<Id, Clip>&
     for (const auto& [id, clip] : clips) {
         bool originalUsed = false;
         for (const auto& span : spans) {
-            if (span.contents == Contents::empty) continue;
+            if (!span.hasMaterial()) continue;
 
             auto part = sliceClip(project, clip, span.source);
             if (!part) continue;
@@ -166,7 +168,7 @@ std::map<Id, TimelineMarker> spliceMarkers(const std::map<Id, TimelineMarker>& m
 {
     std::map<Id, TimelineMarker> shifted;
     for (const auto& span : spans) {
-        if (span.contents == Contents::empty) continue;
+        if (!span.hasMaterial()) continue;
 
         for (const auto& [id, marker] : markers) {
             if (!includes(span, marker.position)) continue;
@@ -204,9 +206,9 @@ void spliceCurve(AutomationLane& lane, const std::vector<Span>& spans, const std
         const auto stop = std::ranges::lower_bound(start, source.end(), span.source.end, {},
             [](const auto& point) { return point.second.position; });
         const auto leftValue = valueAt(source, span.source.begin);
-        if (span.contents == Contents::empty || start == stop || start->second.position != span.source.begin)
+        if (!span.hasMaterial() || start == stop || start->second.position != span.source.begin)
             lane.points.emplace(newId(), AutomationPoint { span.output, leftValue });
-        if (span.contents != Contents::empty) {
+        if (span.hasMaterial()) {
             for (auto point = start; point != stop; ++point)
                 lane.points.emplace(span.contents == Contents::copy ? newId() : point->first,
                     AutomationPoint { translate(span, point->second.position), point->second.value });
@@ -215,9 +217,9 @@ void spliceCurve(AutomationLane& lane, const std::vector<Span>& spans, const std
         const Ticks last { span.source.end.value - 1 };
         const bool finishesOnPoint = start != stop && std::prev(stop)->second.position == last;
         if (span.source.end != timelineEnd && last > span.source.begin
-            && (!finishesOnPoint || span.contents == Contents::empty))
+            && (!finishesOnPoint || !span.hasMaterial()))
             lane.points.emplace(newId(), AutomationPoint {
-                translate(span, last), span.contents == Contents::empty ? leftValue : valueAt(source, last)
+                translate(span, last), span.hasMaterial() ? valueAt(source, last) : leftValue
             });
     }
 }
@@ -248,7 +250,7 @@ ClipEditPlan spliceTakes(const Project& project, Project& candidate, const std::
         bool originalUsed = false;
         std::set<Id> used;
         for (const auto& span : spans) {
-            if (span.contents == Contents::empty) continue;
+            if (!span.hasMaterial()) continue;
 
             TakeGroup part;
             part.trackId = group.trackId;
@@ -306,9 +308,67 @@ void appendChanges(Apply& edit, const std::map<Id, Object>& before, std::map<Id,
     }
 }
 
+ClipEditPlan planLayout(const Project& project, const std::vector<Span>& spans, Ticks barOne,
+    const std::function<Id()>& generateId)
+{
+    try {
+        std::set<Id> generated;
+        const std::function<Id()> newId = [&] {
+            auto id = generateId();
+            if (!isObjectId(id) || !generated.insert(id).second) throw std::invalid_argument("Invalid generated ID");
+
+            return id;
+        };
+
+        auto candidate = project;
+        candidate.barOne = barOne;
+        if (barOne.value != 0) candidate.schemaVersion = std::max(candidate.schemaVersion, barOriginProjectSchema);
+        CopiedPatterns patterns { candidate.patterns, newId, {} };
+        candidate.tempoMap = spliceTimeMap(project.tempoMap, spans, newId, [](const TempoPoint& a, const TempoPoint& b) {
+            return a.bpm == b.bpm;
+        });
+        candidate.timeSignatures = spliceTimeMap(project.timeSignatures, spans, newId, [](const TimeSignature& a, const TimeSignature& b) {
+            return a.numerator == b.numerator && a.denominator == b.denominator;
+        });
+        if (const auto issue = validatePlaybackTimeMap(candidate)) return ValidationIssues { *issue };
+
+        candidate.audioClips = spliceClips(project, project.audioClips, spans, patterns, newId);
+        candidate.midiClips = spliceClips(project, project.midiClips, spans, patterns, newId);
+        candidate.markers = spliceMarkers(project.markers, spans, newId);
+        if (spans.front().contents == Contents::prefix) {
+            for (auto& [id, track] : candidate.tracks) {
+                (void)id;
+                if (track.frozen) track.frozen->position = translate(spans.back(), track.frozen->position);
+            }
+        }
+        for (auto& [id, lane] : candidate.automation) {
+            (void)id;
+            spliceCurve(lane, spans, newId);
+        }
+        if (auto takes = spliceTakes(project, candidate, spans, patterns, newId); std::holds_alternative<ValidationIssues>(takes)) return takes;
+        if (auto issues = validateProject(candidate); !issues.empty()) return issues;
+
+        Apply result;
+        if (candidate.tempoMap != project.tempoMap || candidate.timeSignatures != project.timeSignatures || barOne != project.barOne)
+            result.commands.emplace_back(SetTimeMap { std::move(candidate.tempoMap), std::move(candidate.timeSignatures), barOne });
+        appendChanges(result, project.tracks, candidate.tracks);
+        appendChanges(result, project.audioClips, candidate.audioClips);
+        appendChanges(result, project.patterns, candidate.patterns);
+        appendChanges(result, project.midiClips, candidate.midiClips);
+        appendChanges(result, project.markers, candidate.markers);
+        appendChanges(result, project.automation, candidate.automation);
+        appendChanges(result, project.takeGroups, candidate.takeGroups);
+        return result;
+    } catch (const std::overflow_error&) {
+        return failure("song_range_overflow", "편집한 구간이 프로젝트 위치 범위를 벗어납니다.");
+    } catch (const std::invalid_argument&) {
+        return failure("song_id_collision", "구간 복제나 분할에 필요한 새 ID를 만들지 못했습니다.");
+    }
 }
 
-ClipEditPlan planSongFormEdit(const Project& project, const SongFormEdit& edit, const std::function<Id()>& generateId)
+}
+
+ClipEditPlan planSongFormEdit(const Project& project, const SongFormEdit& edit, const std::function<Id()>& newId)
 {
     const auto atBar = [&](Ticks tick) {
         const auto bar = barAt(project, tick);
@@ -322,49 +382,31 @@ ClipEditPlan planSongFormEdit(const Project& project, const SongFormEdit& edit, 
 
     try {
         const auto spans = layout(edit);
-        std::set<Id> generated;
-        const std::function<Id()> newId = [&] {
-            auto id = generateId();
-            if (!isObjectId(id) || !generated.insert(id).second) throw std::invalid_argument("Invalid generated ID");
-
-            return id;
-        };
-
-        auto candidate = project;
-        CopiedPatterns patterns { candidate.patterns, newId, {} };
-        candidate.tempoMap = spliceTimeMap(project.tempoMap, spans, newId, [](const TempoPoint& a, const TempoPoint& b) {
-            return a.bpm == b.bpm;
-        });
-        candidate.timeSignatures = spliceTimeMap(project.timeSignatures, spans, newId, [](const TimeSignature& a, const TimeSignature& b) {
-            return a.numerator == b.numerator && a.denominator == b.denominator;
-        });
-        if (const auto issue = validatePlaybackTimeMap(candidate)) return ValidationIssues { *issue };
-
-        candidate.audioClips = spliceClips(project, project.audioClips, spans, patterns, newId);
-        candidate.midiClips = spliceClips(project, project.midiClips, spans, patterns, newId);
-        candidate.markers = spliceMarkers(project.markers, spans, newId);
-        for (auto& [id, lane] : candidate.automation) {
-            (void)id;
-            spliceCurve(lane, spans, newId);
+        auto barOne = project.barOne;
+        if (barOne.value != 0) {
+            const auto span = std::ranges::find_if(spans, [barOne](const Span& item) {
+                return item.contents == Contents::original && includes(item, barOne);
+            });
+            barOne = span != spans.end() ? translate(*span, barOne) : edit.range.begin;
         }
-        if (auto takes = spliceTakes(project, candidate, spans, patterns, newId); std::holds_alternative<ValidationIssues>(takes)) return takes;
-        if (auto issues = validateProject(candidate); !issues.empty()) return issues;
-
-        Apply result;
-        if (candidate.tempoMap != project.tempoMap || candidate.timeSignatures != project.timeSignatures)
-            result.commands.emplace_back(SetTimeMap { std::move(candidate.tempoMap), std::move(candidate.timeSignatures) });
-        appendChanges(result, project.audioClips, candidate.audioClips);
-        appendChanges(result, project.patterns, candidate.patterns);
-        appendChanges(result, project.midiClips, candidate.midiClips);
-        appendChanges(result, project.markers, candidate.markers);
-        appendChanges(result, project.automation, candidate.automation);
-        appendChanges(result, project.takeGroups, candidate.takeGroups);
-        return result;
+        return planLayout(project, spans, barOne, newId);
     } catch (const std::overflow_error&) {
         return failure("song_range_overflow", "편집한 구간이 프로젝트 위치 범위를 벗어납니다.");
-    } catch (const std::invalid_argument&) {
-        return failure("song_id_collision", "구간 복제나 분할에 필요한 새 ID를 만들지 못했습니다.");
     }
+}
+
+ClipEditPlan planPrependBars(const Project& project, int bars, const std::function<Id()>& newId)
+{
+    const auto first = barAt(project, {});
+    if (bars <= 0 || !first || first->length.value > (timelineEnd.value - project.barOne.value) / bars)
+        return failure("invalid_song_range", "곡 앞에 추가할 마디 수가 곡의 시간 범위를 벗어납니다.");
+
+    const Ticks duration { first->length.value * bars };
+    const std::vector<Span> spans {
+        { { {}, duration }, {}, Contents::prefix },
+        { { {}, timelineEnd }, duration, Contents::original }
+    };
+    return planLayout(project, spans, { project.barOne.value + duration.value }, newId);
 }
 
 }

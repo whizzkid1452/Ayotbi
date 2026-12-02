@@ -6,11 +6,20 @@
 #include "storage/JuceFilePath.h"
 
 #include <cmath>
+#include <limits>
 
 namespace ayotbi::desktop {
 namespace te = tracktion::engine;
 namespace model = project;
 namespace {
+
+model::Ticks translateArrangementTick(model::Ticks position, std::int64_t offset)
+{
+    if (offset > 0 && position.value > std::numeric_limits<std::int64_t>::max() - offset)
+        return { std::numeric_limits<std::int64_t>::max() };
+
+    return { std::max<std::int64_t>(0, position.value + offset) };
+}
 
 class DesktopBehaviour final : public ayotbi::engine::ProjectEngineBehaviour {
 public:
@@ -246,6 +255,7 @@ model::EditResult DesktopController::commitEdit(const model::EditRequest& reques
     const auto openEditors = openPluginEditors();
     const auto current = snapshot();
     const auto position = positionSeconds();
+    const auto loop = playbackLoop();
     const bool wasPlaying = playing();
     const auto* previousRuntime = &session_->runtime();
     const auto result = [&] {
@@ -259,13 +269,23 @@ model::EditResult DesktopController::commitEdit(const model::EditRequest& reques
     const bool replaced = &session_->runtime() != previousRuntime;
     if (!result.changedPaths.empty()) pristine_ = false;
     if (replaced) {
+        const auto after = snapshot();
+        const auto offset = after.project->barOne.value - current.project->barOne.value;
+        if (offset != 0 && loop) {
+            playbackLoop_->range.begin = translateArrangementTick(loop->begin, offset);
+            playbackLoop_->range.end = translateArrangementTick(loop->end, offset);
+            if (!playbackLoop()) {
+                playbackLoop_.reset();
+                punchEnabled_ = false;
+            }
+        }
         applyPlaybackLoop();
         applyMetronome();
+
         auto restoredPosition = position;
-        const auto after = snapshot();
-        if (current.project->tempoMap != after.project->tempoMap) {
+        if (current.project->tempoMap != after.project->tempoMap || offset != 0) {
             if (const auto tick = model::ticksAtSeconds(*current.project, position))
-                restoredPosition = model::secondsAtTicks(*after.project, *tick);
+                restoredPosition = model::secondsAtTicks(*after.project, translateArrangementTick(*tick, offset));
         }
         seek(restoredPosition);
         restorePluginEditors(openEditors);

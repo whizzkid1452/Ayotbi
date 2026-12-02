@@ -30,6 +30,7 @@ struct SetTrackOrder { std::vector<Id> ids; };
 struct SetTimeMap {
     std::vector<TempoPoint> tempo;
     std::vector<TimeSignature> meters;
+    std::optional<Ticks> barOne {};
 };
 struct SetMusicalKey { std::optional<MusicalKey> value; };
 using Command = std::variant<SetSettings, SetTrackOrder, SetTimeMap,

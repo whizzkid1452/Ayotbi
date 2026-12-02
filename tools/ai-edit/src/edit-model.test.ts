@@ -62,12 +62,14 @@ test("Auto sends the Qwen JSON request and validates the returned intent", async
 test("hosted Auto sends only the instruction with the native session and handles the quota", async () => {
   const token = "a".repeat(43);
   const expectedText = "보컬을 3dB 내려줘";
+  const serverRequestId = "x".repeat(43);
   const received: Array<{ url: string | undefined; authorization: string | undefined; body: unknown }> = [];
   const server = createServer(async (request, response) => {
     const frames: Buffer[] = [];
     for await (const frame of request) frames.push(frame as Buffer);
     received.push({ url: request.url, authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(frames).toString()) });
     response.setHeader("content-type", "application/json");
+    response.setHeader("X-Request-ID", serverRequestId);
     if (received.length === 2) {
       response.writeHead(429).end(JSON.stringify({ error: "assistant_daily_limit" }));
       return;
@@ -87,9 +89,14 @@ test("hosted Auto sends only the instruction with the native session and handles
 
   try {
     const interpret = await createInterpreter("auto", async () => ({ origin: `http://127.0.0.1:${port}`, token }));
-    assert.equal((await interpret(expectedText)).operations[0]?.value, -3);
+    const events: object[] = [];
+    const interpretWithDiagnostics = () => withDiagnostics((event) => events.push(event), () => interpret(expectedText));
+    assert.equal((await interpretWithDiagnostics()).operations[0]?.value, -3);
     assert.deepEqual(received[0], { url: "/v1/assistant/interpret", authorization: `Bearer ${token}`, body: { text: expectedText } });
-    await assert.rejects(() => interpret(expectedText), /오늘 사용할 수 있는 Qwen 요청/);
+    await assert.rejects(interpretWithDiagnostics, /오늘 사용할 수 있는 Qwen 요청/);
+    assert.equal(events.filter((event) => "server_request_id" in event && event.server_request_id === serverRequestId).length, 2);
+    assert.ok(events.some((event) => "stage" in event && event.stage === "hosted_response"
+      && "http_status" in event && event.http_status === 429));
   } finally {
     if (previousKey !== undefined) process.env.DASHSCOPE_API_KEY = previousKey;
     server.close();

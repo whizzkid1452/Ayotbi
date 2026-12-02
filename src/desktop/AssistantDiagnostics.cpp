@@ -84,7 +84,7 @@ Json workerEvent(const Json& raw)
     const auto phase = raw.value("phase", std::string());
     if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation", "model_setup", "control_rpc",
         "checkpoint_open", "checkpoint_read", "checkpoint_write", "task_link", "edit_gain", "edit_apply", "edit_undo",
-        "edit_review", "edit_reconcile", "edit_outcome" })
+        "edit_review", "edit_reconcile", "edit_outcome", "hosted_response" })
         || !among(phase, { "start", "end" })) return {};
 
     const auto span = taskId(raw, "span_id");
@@ -123,6 +123,10 @@ Json workerEvent(const Json& raw)
     const auto revision = raw.value("revision", std::string());
     if (!revision.empty() && revision.size() <= 20 && revision.find_first_not_of("0123456789") == std::string::npos)
         output["revision"] = revision;
+
+    const auto serverId = raw.value("server_request_id", std::string());
+    if (serverId.size() == 43 && serverId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos)
+        output["server_request_id"] = serverId;
 
     const auto model = raw.value("model", std::string());
     if (modelIdentifier(model)) output["model"] = model;

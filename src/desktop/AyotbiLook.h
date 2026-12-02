@@ -21,6 +21,10 @@ public:
     juce::Font getMenuBarFont(juce::MenuBarComponent&, int itemIndex, const juce::String& itemText) override;
     void drawMenuBarBackground(juce::Graphics&, int width, int height, bool isMouseOverBar, juce::MenuBarComponent&) override;
     void drawPopupMenuBackground(juce::Graphics&, int width, int height) override;
+#if JUCE_MAC
+    void preparePopupMenuWindow(juce::Component&) override;
+    void drawPopupMenuBackgroundWithOptions(juce::Graphics&, int width, int height, const juce::PopupMenu::Options&) override;
+#endif
     int getDefaultScrollbarWidth() override { return 10; }
     void drawScrollbar(juce::Graphics&, juce::ScrollBar&, int x, int y, int width, int height, bool vertical,
         int thumbStart, int thumbSize, bool mouseOver, bool down) override;

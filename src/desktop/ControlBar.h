@@ -3,6 +3,7 @@
 #include "DragNumberField.h"
 #include "GridSelector.h"
 #include "TransportButton.h"
+#include "ShortcutSettings.h"
 
 namespace ayotbi::desktop {
 
@@ -19,6 +20,8 @@ public:
     void refresh();
     // Updates the playhead readouts. Called from the workspace timer.
     void tick();
+    bool performShortcut(ShortcutAction);
+    void showShortcutHints(const ShortcutSettings&);
     void beginTempoEdit() { tempo_.beginTextEdit(); }
     [[nodiscard]] GridSelector& grid() { return grid_; }
     void paint(juce::Graphics&) override;

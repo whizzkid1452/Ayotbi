@@ -22,8 +22,9 @@ public:
     static constexpr int wideHeight = 504;
     static constexpr int stackedHeight = 840;
 
-    explicit AutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane = {})
-        : controller_(controller), curve_(controller), showLane_(std::move(showLane))
+    explicit AutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane = {},
+        const ShortcutSettings& shortcuts = ShortcutSettings::defaults())
+        : controller_(controller), curve_(controller, shortcuts), showLane_(std::move(showLane))
     {
         getProperties().set("detailFlexible", true);
         getProperties().set("detailMinimumHeight", wideHeight);
@@ -401,9 +402,10 @@ private:
     DesktopController& controller_;
 };
 }
-std::unique_ptr<juce::Component> createAutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane)
+std::unique_ptr<juce::Component> createAutomationPanel(DesktopController& controller, std::function<void(project::Id)> showLane,
+    const ShortcutSettings& shortcuts)
 {
-    return std::make_unique<AutomationPanel>(controller, std::move(showLane));
+    return std::make_unique<AutomationPanel>(controller, std::move(showLane), shortcuts);
 }
 
 std::unique_ptr<juce::DialogWindow> createAutomationWindow(DesktopController& controller) { return std::make_unique<AutomationWindow>(controller); }

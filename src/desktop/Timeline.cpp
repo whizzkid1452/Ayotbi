@@ -216,15 +216,9 @@ private:
         slider.onDragEnd = [this] { mixGroup_.reset(); };
     }
 
-    void editSwitch(bool project::Track::*field)
+    void editSwitch(bool project::Track::* field)
     {
-        const auto source = owner_.controller_.snapshot();
-        const auto found = source.project->tracks.find(id_);
-        if (found == source.project->tracks.end()) return;
-
-        auto track = found->second;
-        track.*field = !(track.*field);
-        owner_.controller_.execute(project::Apply { { project::Put<project::Track> { id_, std::move(track), project::PutMode::replace } } });
+        owner_.toggleTrackSwitch(id_, field);
     }
 
     void editMix(bool gain)
@@ -289,7 +283,8 @@ private:
     juce::TextButton collapse_, menu_;
 };
 
-Timeline::Timeline(DesktopController& controller) : controller_(controller)
+Timeline::Timeline(DesktopController& controller, const ShortcutSettings& shortcuts)
+    : controller_(controller), shortcuts_(shortcuts)
 {
     formats_.registerBasicFormats();
     setWantsKeyboardFocus(true);
@@ -595,16 +590,7 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
             }
             if (choice == 2 && previous) safe->controller_.moveTrack(id, *previous, source);
             if (choice == 3 && next) safe->controller_.moveTrack(id, *next, source);
-            if (choice == 4) {
-                juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
-                    .withIconType(juce::MessageBoxIconType::WarningIcon)
-                    .withTitle(juce::String::fromUTF8("트랙 삭제"))
-                    .withMessage(juce::String::fromUTF8("트랙의 클립과 장치, 연결을 함께 삭제합니다. 실행 취소로 복원할 수 있습니다."))
-                    .withButton(juce::String::fromUTF8("삭제")).withButton(juce::String::fromUTF8("취소")),
-                    [safe, source, id](int result) {
-                        if (safe && result == 1) safe->controller_.editRouting(project::RemoveTrack { id }, source);
-                    });
-            }
+            if (choice == 4) safe->confirmDeleteTrack(id, source);
         });
 }
 
@@ -1983,24 +1969,71 @@ void Timeline::updateAccessibleSelection(bool announce)
     }
 }
 
+void Timeline::confirmDeleteTrack(const project::Id& id, const project::ProjectSnapshot& source)
+{
+    if (!source.project->tracks.contains(id) || controller_.busy() || controller_.editingLocked() || controller_.inputActive()) return;
+
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
+        .withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle(juce::String::fromUTF8("트랙 삭제"))
+        .withMessage(juce::String::fromUTF8("트랙의 클립과 장치, 연결을 함께 삭제합니다. 실행 취소로 복원할 수 있습니다."))
+        .withButton(juce::String::fromUTF8("삭제")).withButton(juce::String::fromUTF8("취소")),
+        [safe = juce::Component::SafePointer(this), source, id](int result) {
+            if (safe && result == 1) safe->controller_.editRouting(project::RemoveTrack { id }, source);
+        });
+}
+
+void Timeline::toggleTrackSwitch(const project::Id& id, bool project::Track::* field)
+{
+    const auto source = controller_.snapshot();
+    const auto track = source.project->tracks.find(id);
+    if (track == source.project->tracks.end()) return;
+
+    auto updated = track->second;
+    updated.*field = !(updated.*field);
+    controller_.applyClipCommands(project::Apply { {
+        project::Put<project::Track> { track->first, std::move(updated), project::PutMode::replace }
+    } }, source);
+}
+
+void Timeline::scaleTrackHeights(double factor)
+{
+    const auto source = controller_.snapshot();
+    auto heights = trackHeights_;
+    for (const auto& id : source.project->trackOrder) {
+        const auto found = heights.find(id);
+        const auto height = found == heights.end() ? defaultTrackHeight : found->second;
+        heights[id] = juce::jlimit(minimumTrackHeight, maximumTrackHeight, juce::roundToInt(height * factor));
+    }
+    setTrackHeights(std::move(heights));
+    refresh(lastMinimumWidth_, lastMinimumHeight_);
+    if (onTrackHeightsChanged) onTrackHeightsChanged();
+}
+
+void Timeline::setCycleFromSelection()
+{
+    const auto source = controller_.snapshot();
+    const auto copied = project::copyClips(source, selected_);
+    if (const auto* selection = std::get_if<project::ClipClipboard>(&copied))
+        controller_.setPlaybackLoop(selection->begin, selection->end, true);
+}
+
+void Timeline::invertSelection()
+{
+    const auto source = controller_.snapshot();
+    std::set<project::Id> inverted;
+    const auto collect = [&](const auto& clips) {
+        for (const auto& [id, clip] : clips)
+            if (!selected_.contains(id)) inverted.insert(id);
+    };
+    collect(source.project->audioClips);
+    collect(source.project->midiClips);
+    selectClips(std::move(inverted));
+}
+
 bool Timeline::keyPressed(const juce::KeyPress& key)
 {
     if (onPerformanceKey && onPerformanceKey(key)) return true;
-
-    const auto code = key.getKeyCode();
-    const bool horizontal = code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey;
-    if (!key.getModifiers().isAnyModifierKeyDown()) {
-        if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { navigateTrack(code == juce::KeyPress::downKey ? 1 : -1); return true; }
-        if (horizontal) { navigateClip(code == juce::KeyPress::rightKey ? 1 : -1); return true; }
-        if (code == juce::KeyPress::returnKey && onMidiEdit && controller_.snapshot().project->midiClips.contains(primary_)) {
-            onMidiEdit(primary_);
-            return true;
-        }
-    }
-    if (horizontal && key.getModifiers() == juce::ModifierKeys::shiftModifier) {
-        nudgeClips(code == juce::KeyPress::rightKey ? 1 : -1);
-        return true;
-    }
 
     if (key == juce::KeyPress::escapeKey) {
         if (!gesture_ && !loopGesture_) songRange_.reset();
@@ -2009,19 +2042,53 @@ bool Timeline::keyPressed(const juce::KeyPress& key)
         repaint();
         return true;
     }
-    if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
-    if (key.getModifiers().isCommandDown()) {
-        switch (key.getKeyCode()) {
-            case 'A': selectAll(); return true;
-            case 'C': copySelected(false); return true;
-            case 'X': copySelected(true); return true;
-            case 'V': pasteCopied(); return true;
-            case 'D': duplicateSelected(); return true;
-            default: break;
+
+    const auto action = shortcuts_.actionFor(key, ShortcutContext::timeline);
+    if (!action) return false;
+
+    using Action = ShortcutAction;
+    switch (*action) {
+        case Action::previousTrack: navigateTrack(-1); break;
+        case Action::nextTrack: navigateTrack(1); break;
+        case Action::previousItem: navigateClip(-1); break;
+        case Action::nextItem: navigateClip(1); break;
+        case Action::nudgeLeft: nudgeClips(-1); break;
+        case Action::nudgeRight: nudgeClips(1); break;
+        case Action::selectAll: selectAll(); break;
+        case Action::deselectAll: selectClips({}); break;
+        case Action::invertSelection: invertSelection(); break;
+        case Action::deleteSelection: deleteSelected(); break;
+        case Action::cut: copySelected(true); break;
+        case Action::copy: copySelected(false); break;
+        case Action::paste: pasteCopied(); break;
+        case Action::repeatSelection: duplicateSelected(); break;
+        case Action::splitAtPlayhead: splitSelected(); break;
+        case Action::cycleFromSelection: setCycleFromSelection(); break;
+        case Action::deleteTrack: confirmDeleteTrack(selectedTrack_, controller_.snapshot()); break;
+        case Action::muteTrack: toggleTrackSwitch(selectedTrack_, &project::Track::muted); break;
+        case Action::soloTrack: toggleTrackSwitch(selectedTrack_, &project::Track::solo); break;
+        case Action::armTrack: if (onTrackInput) onTrackInput(selectedTrack_, false); break;
+        case Action::bounceTrack: if (onBounceTrack) onBounceTrack(); break;
+        case Action::zoomTrackIn:
+        case Action::zoomTrackOut: {
+            if (const auto row = rowFor(selectedTrack_)) {
+                const auto factor = *action == Action::zoomTrackIn ? 1.25 : 0.8;
+                resizeTrack(selectedTrack_, juce::roundToInt(rowHeight(*row) * factor));
+                if (onTrackHeightsChanged) onTrackHeightsChanged();
+            }
+            break;
         }
+        case Action::resetTrackZoom:
+            if (rowFor(selectedTrack_)) {
+                resizeTrack(selectedTrack_, defaultTrackHeight);
+                if (onTrackHeightsChanged) onTrackHeightsChanged();
+            }
+            break;
+        case Action::zoomVerticalIn: scaleTrackHeights(1.25); break;
+        case Action::zoomVerticalOut: scaleTrackHeights(0.8); break;
+        default: return false;
     }
-    if (key.getKeyCode() == 'S' && !key.getModifiers().isAnyModifierKeyDown()) { splitSelected(); return true; }
-    return false;
+    return true;
 }
 
 }

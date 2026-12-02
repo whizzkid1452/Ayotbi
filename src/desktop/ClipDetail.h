@@ -12,6 +12,7 @@ public:
     ClipDetail(DesktopController&, Timeline&);
     void refresh();
     void focusEditor();
+    [[nodiscard]] bool isMidiEditor() const { return mode_ == Mode::midi; }
     void paint(juce::Graphics&) override;
     void resized() override;
 

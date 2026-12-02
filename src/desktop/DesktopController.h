@@ -199,7 +199,7 @@ public:
     void stop();
     void seek(double seconds);
     [[nodiscard]] std::optional<PlaybackLoop> playbackLoop() const;
-    bool setPlaybackLoop(project::Ticks begin, project::Ticks end);
+    bool setPlaybackLoop(project::Ticks begin, project::Ticks end, std::optional<bool> enabled = {});
     void togglePlaybackLoop();
     [[nodiscard]] std::optional<project::PunchRange> punchRange() const;
     void togglePunchRecording();
@@ -309,7 +309,6 @@ public:
     std::function<void()> onMissingMedia;
     std::function<void(const std::vector<RecordedTakeSelection>&)> onTakesCommitted;
     std::function<void(const project::Project&, const project::MissingPluginImpact&)> onMissingPlugins;
-    std::function<std::optional<bool>(const juce::KeyPress&)> onHistoryShortcut;
 
 private:
     juce::File missingMediaFolder_;

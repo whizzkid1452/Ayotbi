@@ -285,8 +285,12 @@ void ShortcutSettings::load(const juce::PropertiesFile& settings)
         const auto saved = settings.getValue("shortcut." + juce::String(definition.id));
         if (saved.isEmpty()) continue;
 
-        const auto key = saved == "none" ? Key {} : canonical(Key::createFromDescription(saved));
-        if (!assignable(key) || (!key.isValid() && saved != "none")) continue;
+        const auto parsed = saved == "none" ? Key {} : Key::createFromDescription(saved);
+        // JUCE accepts arbitrary text as a key, so verify that the stored description round-trips.
+        if (saved != "none" && (!parsed.isValid() || !parsed.getTextDescription().equalsIgnoreCase(saved))) continue;
+
+        const auto key = canonical(parsed);
+        if (!assignable(key)) continue;
 
         bool conflicts = false;
         for (const auto& other : bindings) {

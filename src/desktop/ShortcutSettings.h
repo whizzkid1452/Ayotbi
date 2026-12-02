@@ -10,7 +10,8 @@ namespace ayotbi::desktop {
 enum class ShortcutAction {
     playPause, record, goToBeginning, stop, rewind,
     forward, fastRewind, fastForward, goToPosition, cycle,
-    cycleFromSelection, goToLeftLocator, goToRightLocator, metronome, autopunch, addMarker, addMarkerExact, previousMarker, nextMarker,
+    cycleFromSelection, goToLeftLocator, goToRightLocator, metronome, autopunch,
+    addMarker, addMarkerExact, previousMarker, nextMarker,
     newProject, newEmptyProject, openProject, save, importAudio,
     bounce, undo, redo, selectAll, deselectAll,
     invertSelection, deleteSelection, cut, copy, paste,

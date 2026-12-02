@@ -68,6 +68,8 @@ def bootstrap(args):
     AGENTS.mkdir(parents=True, exist_ok=True)
     for folder in ("loki", "alloy", "grafana", "services", "heartbeats", "dashboards", "provisioning"):
         (ROOT / folder).mkdir(exist_ok=True)
+    for folder in ("plugins", "datasources", "alerting", "dashboards"):
+        (ROOT / "provisioning" / folder).mkdir(exist_ok=True)
     for filename in ("loki.yaml", "config.alloy", "local.py"):
         write_private(ROOT / filename, (source / filename).read_bytes())
     for folder in ("provisioning", "dashboards"):
@@ -99,7 +101,7 @@ def bootstrap(args):
     commands = {
         "loki": [binaries["loki"], f"-config.file={ROOT / 'loki.yaml'}", "-config.expand-env=true"],
         "alloy": [binaries["alloy"], "run", "--server.http.listen-addr=127.0.0.1:12345",
-                  "--disable-reporting", f"--storage.path={ROOT / 'alloy'}", str(ROOT / "config.alloy")],
+                  "--disable-reporting", "--stability.level=experimental", f"--storage.path={ROOT / 'alloy'}", str(ROOT / "config.alloy")],
         "grafana": [binaries["grafana"], "server", "--homepath", str(grafana_home), "--config", str(grafana_ini)],
         "heartbeat": [sys.executable, str(ROOT / "local.py"), "heartbeat"],
     }

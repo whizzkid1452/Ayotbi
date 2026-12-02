@@ -2,6 +2,7 @@
 
 #include "ControlCommands.h"
 #include "AssistantPanel.h"
+#include "AssistantDiagnostics.h"
 #include "ControlServer.h"
 #include "collaboration/NativeAccount.h"
 #include "CollaborationPanel.h"
@@ -1380,6 +1381,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                 if (w.assistant_ && w.assistantWidth_ > 0) w.closeAssistant();
                 else w.showAssistant();
             }, true, assistant_ && assistantWidth_ > 0);
+            add(tr("AI 편집 진단 내보내기…"), [](Workspace& w) { w.chooseAssistantDiagnosticTask(); });
             if (assistantButton_.isEnabled()) add(tr("협업 계정…"), [](Workspace& w) {
                 w.showTool(createCollaborationPanel(), nullptr, tr("협업 계정"));
             });
@@ -1401,6 +1403,84 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         default: break;
     }
     return menu;
+}
+
+void Workspace::chooseAssistantDiagnosticTask()
+{
+    const auto safe = juce::Component::SafePointer(this);
+    if (juce::Thread::launch([safe] {
+        std::vector<AssistantDiagnosticTask> tasks;
+        bool readFailed = false;
+        try {
+            tasks = recentAssistantDiagnosticTasks();
+        } catch (const std::exception&) {
+            readFailed = true;
+        }
+
+        juce::MessageManager::callAsync([safe, summaries = std::move(tasks), readFailed] {
+            if (!safe) return;
+            if (readFailed) {
+                safe->showStatus(tr("AI 편집 진단을 읽을 수 없습니다."));
+                return;
+            }
+            if (summaries.empty()) {
+                safe->showStatus(tr("최근 24시간에 저장된 AI 편집 진단이 없습니다."));
+                return;
+            }
+
+            const std::map<std::string, juce::String> actions {
+                { "inspect", tr("미리보기") }, { "apply", tr("적용") }, { "undo", tr("실행 취소") },
+                { "cancel", tr("취소") }, { "refresh", tr("갱신") }, { "restore", tr("복원") },
+                { "model", tr("모델 변경") }, { "choose", tr("대상 선택") }, { "resolve", tr("충돌 해결") },
+            };
+            std::vector<QuickPickItem> items;
+            for (const auto& task : summaries) {
+                auto outcome = tr("완료");
+                if (task.outcome.empty()) outcome = tr("미완료");
+                else if (task.outcome == "error") outcome = tr("실패");
+                else if (task.outcome == "cancelled") outcome = tr("취소");
+                else if (task.outcome == "unknown") outcome = tr("결과 불명");
+                else if (task.resultKind == "conflict") outcome = tr("충돌");
+                else if (task.resultKind == "choice") outcome = tr("대상 선택 필요");
+
+                items.push_back({ actions.at(task.action), task.time.formatted("%Y-%m-%d %H:%M:%S"), outcome,
+                    [safe, id = task.id] { if (safe) safe->saveAssistantDiagnosticTask(id); } });
+            }
+            QuickPick::show(*safe, tr("최근 24시간 AI 편집 작업 선택"), std::move(items));
+        });
+    })) return;
+
+    showStatus(tr("AI 편집 진단을 열 수 없습니다."));
+}
+
+void Workspace::saveAssistantDiagnosticTask(std::string task)
+{
+    const auto filename = "ayotbi-ai-diagnostics-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + ".jsonl";
+    const auto target = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(filename);
+    chooser_ = std::make_unique<juce::FileChooser>(tr("AI 편집 진단 저장"), target, "*.jsonl");
+    const auto safe = juce::Component::SafePointer(this);
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+        [safe, id = std::move(task)](const juce::FileChooser& chooser) {
+            if (!safe || chooser.getResult() == juce::File()) return;
+            const auto destination = chooser.getResult();
+            if (!destination.hasFileExtension("jsonl")) {
+                safe->showStatus(tr("진단 파일 이름을 .jsonl로 저장해주세요."));
+                return;
+            }
+            if (juce::Thread::launch([safe, id, destination] {
+                const char* message = "AI 편집 진단을 저장할 수 없습니다.";
+                try {
+                    message = exportAssistantDiagnostics(id, destination)
+                        ? "AI 편집 진단을 저장했습니다." : "선택한 AI 편집 진단이 보관 기간을 지났습니다.";
+                } catch (const std::exception&) {
+                    // Show the save error without including the destination path.
+                }
+                juce::MessageManager::callAsync([safe, message] { if (safe) safe->showStatus(tr(message)); });
+            })) return;
+
+            safe->showStatus(tr("AI 편집 진단을 저장할 수 없습니다."));
+        });
 }
 
 void Workspace::selectInputTrack(const project::Id& id, bool monitor)

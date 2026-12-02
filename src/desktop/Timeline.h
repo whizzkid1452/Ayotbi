@@ -156,6 +156,7 @@ private:
         project::Ticks origin, current;
         project::GridDivision gridDivision;
         bool songForm = false;
+        bool seekOnClick = false;
     };
     [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
         const project::Project&, float x, project::GridDivision) const;

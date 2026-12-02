@@ -58,7 +58,7 @@ public:
         for (auto* field : { &begin_, &end_, &tail_, &timeout_, &parent_, &package_ }) addAndMakeVisible(field);
         addAndMakeVisible(normalise_);
         addAndMakeVisible(dither_);
-        begin_.setText("0"); end_.setText(juce::String(std::max(1.0, project::projectEndSeconds(*controller_.snapshot().project)), 6)); timeout_.setText("900");
+        timeout_.setText("900");
         begin_.setTitle(tr("렌더 시작 초")); end_.setTitle(tr("렌더 끝 초")); timeout_.setTitle(tr("렌더 제한 시간 초"));
         tail_.setText("0");
         tail_.setTitle(tr("출력 잔향 초"));
@@ -225,6 +225,27 @@ public:
     }
 
 private:
+    struct ExportRange {
+        double begin, end;
+        bool operator==(const ExportRange&) const = default;
+    };
+
+    void refreshExportRange(const project::ProjectSnapshot& source)
+    {
+        const auto& model = *source.project;
+        std::optional<ExportRange> loopRange;
+        if (const auto loop = controller_.playbackLoop(); loop && loop->enabled)
+            loopRange = ExportRange { project::secondsAtTicks(model, loop->begin), project::secondsAtTicks(model, loop->end) };
+
+        if (rangeGeneration_ == source.generation && exportLoopRange_ == loopRange) return;
+
+        rangeGeneration_ = source.generation;
+        exportLoopRange_ = loopRange;
+        begin_.setText(loopRange ? juce::String(loopRange->begin, 6) : "0", false);
+        const auto end = loopRange ? loopRange->end : std::max(1.0, project::projectEndSeconds(model));
+        end_.setText(juce::String(end, 6), false);
+    }
+
     static void distribute(juce::Rectangle<int> row, std::initializer_list<juce::Component*> controls)
     {
         auto remaining = static_cast<int>(controls.size());
@@ -363,17 +384,25 @@ private:
         return selected >= 0 ? formats[selected] : project::RenderFormat::wav;
     }
 
-    double number(const juce::TextEditor& field)
+    double number(const juce::TextEditor& field, std::optional<double> loopSeconds = {})
     {
-        const auto text = field.getText().trim().toStdString(); std::size_t end = 0; const double value = std::stod(text, &end);
-        if (end != text.size() || !std::isfinite(value)) throw std::invalid_argument("유효한 숫자를 입력해주세요."); return value;
+        if (loopSeconds && field.getText() == juce::String(*loopSeconds, 6)) return *loopSeconds;
+
+        const auto text = field.getText().trim().toStdString();
+        std::size_t end = 0;
+        const auto value = std::stod(text, &end);
+        if (end != text.size() || !std::isfinite(value)) throw std::invalid_argument("유효한 숫자를 입력해주세요.");
+
+        return value;
     }
     void startExport()
     {
         try {
             if (!juce::File::isAbsolutePath(parent_.getText())) throw std::invalid_argument("출력 부모 폴더의 절대 경로를 입력해주세요.");
+            refreshExportRange(controller_.snapshot());
             auto settings = outputSelection();
-            settings.beginSeconds = number(begin_); settings.endSeconds = number(end_);
+            settings.beginSeconds = number(begin_, exportLoopRange_ ? std::optional(exportLoopRange_->begin) : std::nullopt);
+            settings.endSeconds = number(end_, exportLoopRange_ ? std::optional(exportLoopRange_->end) : std::nullopt);
             const double timeout = number(timeout_);
             if (timeout < 1 || timeout > 21600 || std::floor(timeout) != timeout) throw std::invalid_argument("제한 시간은 1~21600초 정수로 입력해주세요.");
             settings.timeoutSeconds = static_cast<int>(timeout);
@@ -407,7 +436,9 @@ private:
             }
             repaint(waveformBounds_);
         } else {
-            refreshTracks(controller_.snapshot());
+            const auto source = controller_.snapshot();
+            refreshTracks(source);
+            if (!active) refreshExportRange(source);
         }
         play_.setButtonText(tr(controller_.playing() ? "일시정지" : "재생"));
         export_.setButtonText((controller_.dirty() ? tr("저장 후 ") : juce::String {})
@@ -450,6 +481,8 @@ private:
     std::array<juce::Label, 9> fieldLabels_;
     juce::TextEditor files_;
     juce::TextEditor begin_, end_, tail_, timeout_, parent_, package_;
+    project::Id rangeGeneration_;
+    std::optional<ExportRange> exportLoopRange_;
     juce::ToggleButton normalise_ { tr("피크 -1 dBFS 노멀라이즈") }, dither_ { tr("PCM 디더") };
     static constexpr int independentStemsId = std::numeric_limits<int>::max();
     std::vector<project::Id> independentTracks_;

@@ -1292,6 +1292,8 @@ private:
             }
             const auto projectTemplate = root_.getChildFile("session-template");
             const auto templateCopy = root_.getChildFile("template-copy");
+            const auto templateDraft = root_.getChildFile("template-draft");
+            const auto namedProject = root_.getChildFile("new-project");
             if (stage_ == 18) {
                 require(!controller_->missingMedia() && controller_->folder() == portable && *controller_->snapshot().project == *bouncedProject_,
                     "Relinking did not reopen the portable project with its original arrangement");
@@ -1326,10 +1328,30 @@ private:
             expected.id = live.project->id;
             expected.name = "보컬 템플릿";
             expected.tracks.at("a").name = "Template-only edit";
-            require(controller_->folder() == templateCopy && live.project->id != bouncedProject_->id && live.project->id != "template-copy-id"
-                && *live.project == expected && !controller_->dirty() && !controller_->canUndo(),
-                "Template did not open as an independent saved project");
-            require(!templateCopy.getChildFile(".git").exists(), "Template copied Git history");
+            if (stage_ == 21) {
+                require(controller_->folder() == templateCopy && live.project->id != bouncedProject_->id && live.project->id != "template-copy-id"
+                    && *live.project == expected && !controller_->dirty() && !controller_->canUndo(),
+                    "Template did not open as an independent saved project");
+                require(!templateCopy.getChildFile(".git").exists(), "Template copied Git history");
+                controller_->createProjectFromTemplate(projectTemplate, templateDraft, DesktopController::TemplateOpen::draft);
+                ++stage_;
+                return;
+            }
+            if (stage_ == 22) {
+                require(controller_->folder() == templateDraft && !controller_->storedDocumentHash()
+                    && *live.project == expected && !controller_->canUndo(), "Template draft did not require a first save destination");
+                controller_->onChooseSaveLocation = [this, namedProject](DesktopController::SaveCompletion completion) {
+                    controller_->saveAs(namedProject, std::move(completion));
+                };
+                controller_->requestSave();
+                ++stage_;
+                return;
+            }
+
+            expected.name = namedProject.getFileName().toStdString();
+            const auto savedProject = stored(storage::ProjectStore(namedProject.getFullPathName().toStdString()).load());
+            require(controller_->folder() == namedProject && !controller_->dirty() && savedProject.project == expected,
+                "First Save of a template draft did not adopt an independent named project");
             stopTimer();
             completion_(true, juce::String(checks) + " render, mixing delivery, and media recovery checks passed");
         } catch (const std::exception& error) { stopTimer(); completion_(false, juce::String::fromUTF8(error.what())); }

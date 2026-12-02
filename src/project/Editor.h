@@ -103,6 +103,7 @@ public:
     // Caller first persists the exact current snapshot. A fresh activation
     // invalidates old-generation requests while preserving all Undo/Redo states.
     [[nodiscard]] Editor checkpointed(Id newGeneration) const;
+    [[nodiscard]] Editor copiedForSaveAs(Project persisted, Id newGeneration) const;
 
 private:
     [[nodiscard]] EditPreviewResult evaluate(const EditRequest&) const;

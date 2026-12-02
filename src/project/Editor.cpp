@@ -334,6 +334,24 @@ Editor Editor::checkpointed(Id newGeneration) const
     return result;
 }
 
+Editor Editor::copiedForSaveAs(Project persisted, Id newGeneration) const
+{
+    if (newGeneration == generation_) throw std::invalid_argument("Save As requires a fresh generation");
+
+    Editor result(std::move(persisted), std::move(newGeneration), undoLimit_, requestLimit_);
+    const auto saved = result.history_.front();
+    result.history_ = history_;
+    result.cursor_ = cursor_;
+    for (auto& state : result.history_) {
+        auto renamed = *state;
+        renamed.id = saved->id;
+        renamed.name = saved->name;
+        state = std::make_shared<const Project>(std::move(renamed));
+    }
+    result.history_[cursor_] = saved;
+    return result;
+}
+
 EditPreviewResult Editor::evaluate(const EditRequest& request) const
 {
     if (request.baseRevision != revision_)

@@ -96,7 +96,7 @@ void Workspace::createFromTemplate(const juce::String& id)
         return;
     }
 
-    controller_.createProjectFromTemplate(source, parent.getChildFile(juce::Uuid().toString()));
+    controller_.createProjectFromTemplate(source, parent.getChildFile(juce::Uuid().toString()), DesktopController::TemplateOpen::draft);
 }
 
 void Workspace::showProjectTemplates()

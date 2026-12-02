@@ -586,6 +586,14 @@ void DesktopController::createDemo()
     });
 }
 
+void DesktopController::requestSave(SaveCompletion onSaved)
+{
+    if (!canSaveProject()) return;
+
+    if (!documentHash_ && onChooseSaveLocation) onChooseSaveLocation(std::move(onSaved));
+    else save(std::move(onSaved));
+}
+
 void DesktopController::save(SaveCompletion onSaved)
 {
     if (!applyPluginParameterEdits()) return;
@@ -619,7 +627,89 @@ void DesktopController::save(SaveCompletion onSaved)
     });
 }
 
+void DesktopController::saveAs(const juce::File& destination, SaveCompletion onSaved)
+{
+    if (!canSaveProject() || !applyPluginParameterEdits()) return;
+    if (hasPendingMidiBackup()) {
+        changed(juce::String::fromUTF8("보존 중인 MIDI 원본을 먼저 내보내주세요."));
+        return;
+    }
+    if (destination == juce::File {} || destination == folder_ || destination.isAChildOf(folder_)) {
+        changed(juce::String::fromUTF8("현재 프로젝트 폴더 밖에 새 이름으로 저장해주세요."));
+        return;
+    }
+
+    stop();
+    auto captured = [&] {
+        juce::ScopedValueSetter<bool> preparing(preparingRuntime_, true);
+        return storage::captureProjectSnapshot(session_->editor(), runtime().pluginSnapshots());
+    }();
+    if (const auto* error = std::get_if<storage::StoreError>(&captured)) {
+        changed(error->message);
+        return;
+    }
+
+    const auto dispatch = snapshot();
+    const auto sourceFolder = folder_;
+    const auto name = destination.getFileName();
+    storage::ProjectCopyDestination copy {
+        storage::filePath(destination),
+        { documentHash_ ? newId() : dispatch.project->id, name.toStdString() },
+        session_->editor().retainedProjects(),
+        [lifetime = cancelled_] { return lifetime->load(); }
+    };
+    busy_ = true;
+    changed(juce::String::fromUTF8("선택한 폴더에 프로젝트를 저장하는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), source = store_, dispatch, sourceFolder, destination, copy = std::move(copy),
+        capture = std::get<storage::CapturedProjectSnapshot>(std::move(captured)), onSaved = std::move(onSaved)] {
+        auto saved = storage::saveProjectCopy(capture, dispatch, *source, copy);
+        post(owner, [saved = std::move(saved), dispatch, sourceFolder, destination, onSaved](DesktopController& self) mutable {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&saved)) {
+                self.changed(error->code == "copy_destination"
+                    ? juce::String::fromUTF8("이미 있는 항목은 덮어쓸 수 없습니다. 새 프로젝트 이름을 선택해주세요.")
+                    : juce::String::fromUTF8(error->message.c_str()));
+                return;
+            }
+
+            auto& stored = std::get<storage::StoredProject>(saved);
+            const auto current = self.snapshot();
+            if (self.folder_ != sourceFolder || !storage::SavedProjectSnapshot { stored.documentHash, dispatch }.matches(current)
+                || !self.pluginParameterEdits_.empty()) {
+                self.changed(juce::String::fromUTF8("저장 중 편집이 추가되어 현재 프로젝트를 유지합니다. 저장된 사본은 ")
+                    + destination.getFullPathName());
+                return;
+            }
+
+            try {
+                juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
+                const auto transport = self.transportSettings();
+                const auto position = self.positionSeconds();
+                auto store = std::make_shared<storage::ProjectStore>(storage::filePath(destination));
+                auto editor = self.session_->editor().copiedForSaveAs(std::move(stored.project), newId());
+                auto candidate = std::make_unique<session::ProjectSession>(std::move(editor),
+                    [&self, store](const model::ProjectSnapshot& snapshot) { return self.prepareRuntime(snapshot, *store); });
+                self.activateProject(std::move(candidate), std::move(store), destination, std::move(stored.documentHash));
+                self.restoreTransportSettings(transport);
+                self.seek(position);
+            } catch (const std::exception& error) {
+                self.changed(juce::String::fromUTF8("사본은 저장됐지만 열 수 없습니다. ") + juce::String::fromUTF8(error.what()));
+                return;
+            }
+
+            if (self.onProjectSavedAs) self.onProjectSavedAs();
+            self.changed(juce::String::fromUTF8("프로젝트 저장 완료"));
+            if (onSaved) onSaved(*self.saved_);
+        });
+    });
+}
+
 void DesktopController::open(const juce::File& folder)
+{
+    openProjectFolder(folder, TemplateOpen::savedProject);
+}
+
+void DesktopController::openProjectFolder(const juce::File& folder, TemplateOpen mode)
 {
     if (!applyPluginParameterEdits()) return;
 
@@ -632,7 +722,7 @@ void DesktopController::open(const juce::File& folder)
     missingMediaFolder_ = juce::File {};
     changed(juce::String::fromUTF8("프로젝트 읽는 중…"));
     const auto dispatch = snapshot();
-    io_.addJob([target = std::weak_ptr(completion_), folder, dispatch] {
+    io_.addJob([target = std::weak_ptr(completion_), folder, dispatch, mode] {
         auto selected = folder; std::shared_ptr<storage::ProjectStore> store;
         storage::StoreResult<storage::StoredProject> loadedProject;
         std::optional<storage::MissingAudioReport> missingMedia;
@@ -655,7 +745,7 @@ void DesktopController::open(const juce::File& folder)
             }
         } catch (const storage::StoreError& error) { loadedProject = error; }
         catch (const std::exception& error) { loadedProject = storage::StoreError { "project_open", error.what(), {} }; }
-        post(target, [result = std::move(loadedProject), missing = std::move(missingMedia), store, folder = selected, dispatch](DesktopController& self) {
+        post(target, [result = std::move(loadedProject), missing = std::move(missingMedia), store, folder = selected, dispatch, mode](DesktopController& self) {
             if (self.preparingRuntime_) { self.busy_ = false; self.changed(juce::String::fromUTF8("현재 실행 후보를 준비 중이어서 이전 열기 요청을 취소했습니다.")); return; }
             const auto current = self.snapshot();
             if (current.generation != dispatch.generation || current.revision != dispatch.revision) {
@@ -680,7 +770,8 @@ void DesktopController::open(const juce::File& folder)
                 juce::ScopedValueSetter<bool> preparing(self.preparingRuntime_, true);
                 auto candidate = std::make_unique<session::ProjectSession>(std::move(loaded.project), newId(),
                     [&self, store](const project::ProjectSnapshot& source) { return self.prepareRuntime(source, *store); });
-                self.activateProject(std::move(candidate), store, folder, loaded.documentHash);
+                const auto hash = mode == TemplateOpen::draft ? std::nullopt : std::optional(loaded.documentHash);
+                self.activateProject(std::move(candidate), store, folder, hash);
             } catch (const std::exception& error) {
                 self.busy_ = false;
                 self.changed(juce::String::fromUTF8(error.what()));
@@ -735,7 +826,7 @@ void DesktopController::packProject(const juce::File& destination)
 {
     if (busy() || inputActive() || editingLocked()) return;
     if (dirty() || !documentHash_) {
-        save([this, destination](const storage::SavedProjectSnapshot& saved) {
+        requestSave([this, destination](const storage::SavedProjectSnapshot& saved) {
             if (saved.matches(snapshot()) && !dirty()) packProject(destination);
             else changed(juce::String::fromUTF8("저장 중 편집이 바뀌었습니다. 다시 패킹해주세요."));
         });
@@ -798,7 +889,7 @@ void DesktopController::saveProjectTemplate(const juce::File& destination, stora
     });
 }
 
-void DesktopController::createProjectFromTemplate(const juce::File& source, const juce::File& destination)
+void DesktopController::createProjectFromTemplate(const juce::File& source, const juce::File& destination, TemplateOpen mode)
 {
     if (busy() || inputActive() || recoveryWriting_ || hasPendingMidiBackup() || editingLocked()) return;
     if (!applyPluginParameterEdits()) return;
@@ -810,7 +901,7 @@ void DesktopController::createProjectFromTemplate(const juce::File& source, cons
     const auto dispatch = snapshot();
     busy_ = true;
     changed(juce::String::fromUTF8("템플릿에서 새 프로젝트를 만드는 중…"));
-    io_.addJob([owner = std::weak_ptr(completion_), source, destination, dispatch, lifetime = cancelled_] {
+    io_.addJob([owner = std::weak_ptr(completion_), source, destination, dispatch, lifetime = cancelled_, mode] {
         const auto copy = [&]() -> storage::StoreResult<std::filesystem::path> {
             storage::ProjectStore templateStore(storage::filePath(source));
             const auto stored = templateStore.load();
@@ -820,7 +911,7 @@ void DesktopController::createProjectFromTemplate(const juce::File& source, cons
             return templateStore.pack(storage::filePath(destination), project.documentHash, [lifetime] { return lifetime->load(); },
                 storage::ProjectIdentity { newId(), project.project.name });
         }();
-        post(owner, [copy, destination, dispatch](DesktopController& self) {
+        post(owner, [copy, destination, dispatch, mode](DesktopController& self) {
             self.busy_ = false;
             if (const auto* error = std::get_if<storage::StoreError>(&copy)) {
                 self.changed(error->message);
@@ -832,7 +923,7 @@ void DesktopController::createProjectFromTemplate(const juce::File& source, cons
                 return;
             }
 
-            self.open(destination);
+            self.openProjectFolder(destination, mode);
         });
     });
 }

@@ -28,7 +28,7 @@ public:
         restore_.onClick = [this] { confirmRestore(); };
         recoverWav_.onClick = [this] { chooser_ = chooseInterruptedRecording(*this, controller_); };
         cache_.onClick = [this] { controller_.collectLocalCache(); };
-        projectSave_.onClick = [this] { controller_.save(); }; play_.onClick = [this] { controller_.playPause(); };
+        projectSave_.onClick = [this] { controller_.requestSave(); }; play_.onClick = [this] { controller_.playPause(); };
         exportMidi_.onClick = [this] {
             if (selected_ <= 0) return;
             chooser_ = std::make_unique<juce::FileChooser>(text("미완료 MIDI 원본 내보내기"), juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("recovered-incomplete.mid"), "*.mid");

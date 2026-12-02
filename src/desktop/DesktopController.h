@@ -180,13 +180,18 @@ public:
     void open(const juce::File& projectFolder);
     void packProject(const juce::File& destination);
     void saveProjectTemplate(const juce::File& destination, storage::ProjectIdentity identity, std::function<void()> onPacked = {});
-    void createProjectFromTemplate(const juce::File& source, const juce::File& destination);
+    enum class TemplateOpen { savedProject, draft };
+    void createProjectFromTemplate(const juce::File& source, const juce::File& destination,
+        TemplateOpen = TemplateOpen::savedProject);
     void updateUnusedMedia(UnusedMediaAction action, std::string hash,
         std::function<void(storage::StoreResult<std::vector<storage::ArchivedAudio>>)> completion);
     void relinkMissingAudio(std::string hash, const juce::File& source);
     [[nodiscard]] const std::optional<storage::MissingAudioReport>& missingMedia() const { return missingMedia_; }
     using SaveCompletion = std::function<void(const storage::SavedProjectSnapshot&)>;
+    [[nodiscard]] bool canSaveProject() const { return !busy() && !editingLocked() && !inputActive(); }
+    void requestSave(SaveCompletion = {});
     void save(SaveCompletion = {});
+    void saveAs(const juce::File& destination, SaveCompletion = {});
     void saveAndExportAudio(project::RenderSettings, juce::File destinationParent);
     void createProject();
     void createDemo();
@@ -307,6 +312,8 @@ public:
     [[nodiscard]] const juce::String& recoveryStatus() const { return recoveryStatus_; }
     [[nodiscard]] const std::optional<std::string>& savedDocumentHash() const { return documentHash_; }
     std::function<void()> onChange;
+    std::function<void(SaveCompletion)> onChooseSaveLocation;
+    std::function<void()> onProjectSavedAs;
     std::function<void()> onMissingMedia;
     std::function<void(const std::vector<RecordedTakeSelection>&)> onTakesCommitted;
     std::function<void(const project::Project&, const project::MissingPluginImpact&)> onMissingPlugins;
@@ -382,6 +389,7 @@ private:
     void changed(juce::String status);
     void activateProject(std::unique_ptr<session::ProjectSession>, std::shared_ptr<storage::ProjectStore>,
         juce::File, std::optional<std::string> hash);
+    void openProjectFolder(const juce::File&, TemplateOpen);
     void addImported(const std::vector<ImportedAudio>&, std::optional<ImportPlacement> = {});
     using AudioImportCompletion = std::function<void(DesktopController&, const ImportedAudio&)>;
     void startAudioImport(const juce::File&, bool recover, AudioImportCompletion);

@@ -18,7 +18,7 @@ public:
         for (auto* button : { &create_, &open_, &refresh_, &save_ }) addAndMakeVisible(button);
         create_.onClick = [this] { controller_.createBranch(name_.getText().trim().toStdString()); };
         open_.onClick = [this] { controller_.switchBranch(name_.getText().trim().toStdString()); };
-        refresh_.onClick = [this] { controller_.refreshBranches(); }; save_.onClick = [this] { controller_.save(); };
+        refresh_.onClick = [this] { controller_.refreshBranches(); }; save_.onClick = [this] { controller_.requestSave(); };
         startTimerHz(5); controller_.refreshBranches(); timerCallback();
     }
     void paint(juce::Graphics& graphics) override { graphics.fillAll(workspaceColours::surface); }

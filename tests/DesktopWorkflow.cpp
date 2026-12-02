@@ -1,6 +1,7 @@
 #include "DesktopWorkflow.h"
 #include "MissingPluginFixture.h"
 #include "desktop/DesktopController.h"
+#include "desktop/AudioClipPeak.h"
 #include "desktop/BrowserPanel.h"
 #include "desktop/ClipDetail.h"
 #include "desktop/MidiFileExchange.h"
@@ -156,6 +157,30 @@ private:
                 }
                 case 9: {
                     require(!controller_.dirty(), "Cannot save after the sample drop test");
+                    verifyAudioClipPeak();
+                    beforeNormalize_ = current;
+                    const auto& [id, clip] = *current.project->audioClips.begin();
+                    const auto peak = analyzeAudioClipPeak(controller_.audioFile(clip.assetHash), clip,
+                        current.project->assets.at(clip.assetHash), {});
+                    normalizationGain_ = -12.0 - 20.0 * std::log10(std::get<double>(peak));
+                    controller_.normalizeAudioClipPeak(id, -12.0);
+                    require(controller_.busy(), "Peak normalization did not queue file analysis");
+                    ++phase_;
+                    break;
+                }
+                case 10: {
+                    const auto& clip = current.project->audioClips.begin()->second;
+                    auto expected = *beforeNormalize_.project;
+                    expected.audioClips.begin()->second.gainDb = normalizationGain_;
+                    require(std::abs(clip.gainDb - normalizationGain_) < 0.0001 && *current.project == expected,
+                        "Peak normalization changed anything other than the clip gain or missed the target");
+                    require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeNormalize_.project,
+                        "Undo did not restore the original clip after normalization");
+                    controller_.save();
+                    ++phase_;
+                    break;
+                }
+                case 11: {
 
                     foreignSong_ = saveMissingPluginSong(folder_.getChildFile("shared-song"));
                     controller_.onMissingPlugins = [this](const auto& song, const auto& report) {
@@ -167,7 +192,7 @@ private:
                     ++phase_;
                     break;
                 }
-                case 10: {
+                case 12: {
                     const auto read = storage::ProjectStore(storage::filePath(folder_.getChildFile("shared-song"))).load();
                     const auto* stored = std::get_if<storage::StoredProject>(&read);
                     require(missingReported_ && *current.project == foreignSong_.project && !controller_.editingLocked() && stored && stored->project == foreignSong_.project
@@ -182,6 +207,37 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyAudioClipPeak()
+    {
+        const auto file = folder_.getChildFile("clip-peak.wav");
+        juce::WavAudioFormat wav;
+        auto output = file.createOutputStream();
+        require(output != nullptr, "Cannot open peak fixture");
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(output.release(), 48000, 2, 24, {}, 0));
+        require(writer != nullptr, "Cannot write peak fixture");
+        juce::AudioBuffer<float> buffer(2, 8);
+        buffer.clear();
+        buffer.setSample(0, 0, 0.9f);
+        buffer.setSample(1, 2, -0.7f);
+        buffer.setSample(0, 4, 0.2f);
+        buffer.setSample(1, 5, -0.4f);
+        require(writer->writeFromAudioSampleBuffer(buffer, 0, 8) && writer->flush(), "Cannot complete peak fixture");
+        writer.reset();
+
+        const project::AudioAsset asset { 48000, 2, { 8 } };
+        project::AudioClip clip { "audio", {}, {}, { 2 }, { 4 } };
+        const auto readPeak = [&] { return analyzeAudioClipPeak(file, clip, asset, {}); };
+        require(std::abs(std::get<double>(readPeak()) - 0.7) < 0.00001, "Trimmed peak included hidden source or lost a channel");
+        clip.loop = project::ClipLoop<project::Samples> { { 2 }, { 2 } };
+        require(std::abs(std::get<double>(readPeak()) - 0.4) < 0.00001, "Partial loop included an unplayed sample");
+        clip.loop->length = { 3 };
+        require(std::abs(std::get<double>(readPeak()) - 0.7) < 0.00001, "Wrapped loop did not include the start of its source window");
+        require(std::holds_alternative<storage::StoreError>(analyzeAudioClipPeak(file, clip, asset, [] { return true; })),
+            "Cancelled normalization returned a peak");
+        clip = project::AudioClip { "audio", {}, {}, { 6 }, { 2 } };
+        require(std::get<storage::StoreError>(readPeak()).code == "audio_peak_silent", "Silent window returned a usable peak");
     }
 
     void verifyAutomationControls()
@@ -1169,7 +1225,8 @@ private:
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 2 };
     std::unique_ptr<juce::AudioThumbnail> thumbnail_;
-    project::ProjectSnapshot beforeDrop_;
+    project::ProjectSnapshot beforeDrop_, beforeNormalize_;
+    double normalizationGain_ = 0.0;
     project::Id generation_;
     int phase_ = 0;
     storage::StoredProject foreignSong_;

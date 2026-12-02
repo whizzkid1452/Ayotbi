@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const assistantInterpretRoute = "POST /v1/assistant/interpret"
+
 type routeCounters struct {
 	Requests     uint64 `json:"requests"`
 	ClientErrors uint64 `json:"client_errors"`
@@ -89,7 +91,7 @@ func (s *Server) serveObserved(w http.ResponseWriter, r *http.Request) {
 		route = "unmatched"
 	}
 	s.metrics.record(route, status, elapsed)
-	if status >= 400 {
+	if route == assistantInterpretRoute || status >= 400 {
 		slog.Info("collaboration response", "request_id", requestID, "route", route, "status", status, "duration_ms", elapsed.Milliseconds())
 	}
 }

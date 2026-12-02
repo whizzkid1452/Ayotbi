@@ -82,7 +82,7 @@ Json workerEvent(const Json& raw)
     if (!raw.is_object()) return {};
     const auto stage = raw.value("stage", std::string());
     const auto phase = raw.value("phase", std::string());
-    if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation" })
+    if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation", "hosted_response" })
         || !among(phase, { "start", "end" })) return {};
 
     const auto span = taskId(raw, "span_id");
@@ -107,6 +107,10 @@ Json workerEvent(const Json& raw)
             if (amount >= 0 && amount <= 1'000'000'000) output[key] = amount;
         }
     }
+    const auto serverId = raw.value("server_request_id", std::string());
+    if (serverId.size() == 43 && serverId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos)
+        output["server_request_id"] = serverId;
+
     const auto model = raw.value("model", std::string());
     if (modelIdentifier(model)) output["model"] = model;
 

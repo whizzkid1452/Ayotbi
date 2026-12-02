@@ -52,14 +52,14 @@ void DesktopController::restoreTransportSettings(const TransportSettings& settin
     applyMetronome();
 }
 
-bool DesktopController::setPlaybackLoop(project::Ticks begin, project::Ticks end)
+bool DesktopController::setPlaybackLoop(project::Ticks begin, project::Ticks end, std::optional<bool> enabled)
 {
     if (editingLocked() || busy() || inputActive()) return false;
 
     const auto source = snapshot();
     const bool keepPunch = punchRange().has_value();
     const auto previous = playbackLoop();
-    const PlaybackLoop range { begin, end, !keepPunch || (previous && previous->enabled) };
+    const PlaybackLoop range { begin, end, enabled.value_or(!keepPunch || (previous && previous->enabled)) };
     if (!loopTimeRange(*source.project, range)) {
         changed(juce::String::fromUTF8("루프의 끝은 시작보다 뒤에 있어야 합니다."));
         return false;

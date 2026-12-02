@@ -14,7 +14,7 @@ ctest --preset macos-debug
 
 [협업 계정](docs/collaboration-identity.md), [소스 제어와 웹 리뷰](docs/collaboration-review-ui.md), [백업과 복원](docs/collaboration-operations.md)은 협업 작업과 서버 운영을 설명한다.
 
-데스크톱 사용 방법과 데모 실행은 [오디오 타임라인](docs/audio-timeline.md)을 참고한다.
+데스크톱 사용 방법과 데모 실행은 [오디오 타임라인](docs/audio-timeline.md), 기본 키와 사용자 지정 방법은 [Logic Pro 기준 단축키](docs/logic-key-commands.md)를 참고한다.
 
 클립 이동·분할·트림·페이드와 Undo 기준은 [오디오 클립 편집](docs/audio-clip-editing.md)을 참고한다.
 

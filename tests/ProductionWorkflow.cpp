@@ -274,20 +274,20 @@ private:
         require(timeline.keyPressed(juce::KeyPress(juce::KeyPress::rightKey)) && timeline.selectedClips().size() == 1, "Cannot select recorded MIDI clip");
         const auto clip = *timeline.selectedClips().begin();
         const auto initial = controller.snapshot().project;
-        const auto shifted = juce::KeyPress(juce::KeyPress::rightKey, juce::ModifierKeys::shiftModifier, 0);
-        require(timeline.keyPressed(shifted) && controller.snapshot().project->midiClips.at(clip).position > initial->midiClips.at(clip).position,
-            "Shift+Right did not move the recorded clip");
+        const auto nudge = juce::KeyPress(juce::KeyPress::rightKey, juce::ModifierKeys::altModifier, 0);
+        require(timeline.keyPressed(nudge) && controller.snapshot().project->midiClips.at(clip).position > initial->midiClips.at(clip).position,
+            "Option+Right did not move the recorded clip");
         require(controller.execute(project::Undo {}) && *controller.snapshot().project == *initial, "Could not undo keyboard clip movement");
         require(timeline.getAccessibilityHandler()->getTitle().contains("MIDI"), "Timeline accessibility name is missing the clip type");
-        require(timeline.keyPressed(juce::KeyPress(juce::KeyPress::returnKey)), "Enter did not open the piano roll");
+        require(workspace_->keyPressed(juce::KeyPress('P')), "P did not focus the piano roll");
 
         auto* roll = dynamic_cast<PianoRoll*>(juce::Component::getCurrentlyFocusedComponent());
         require(roll && roll->clipId() == clip, "Piano roll did not receive keyboard focus");
         require(roll->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)) && roll->selectedNotes().size() == 1, "Cannot select a recorded note");
         const auto& pattern = initial->midiClips.at(clip).patternId;
         const auto note = *roll->selectedNotes().begin();
-        require(roll->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) && controller.snapshot().project->patterns.at(pattern).notes.at(note).pitch
-            == initial->patterns.at(pattern).notes.at(note).pitch + 1, "Up did not transpose the selected note");
+        require(roll->keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)) && controller.snapshot().project->patterns.at(pattern).notes.at(note).pitch
+            == initial->patterns.at(pattern).notes.at(note).pitch + 1, "Option+Up did not transpose the selected note");
         require(roll->getAccessibilityHandler()->getTitle().contains(juce::String::fromUTF8("박")), "Missing note position in accessibility name");
         require(controller.execute(project::Undo {}) && *controller.snapshot().project == *initial, "Cannot restore original performance");
         require(workspace_->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && timeline.hasKeyboardFocus(false), "Escape did not return focus to the arrangement");

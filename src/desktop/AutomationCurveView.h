@@ -1,10 +1,11 @@
 #pragma once
 #include "DesktopController.h"
+#include "ShortcutSettings.h"
 
 namespace ayotbi::desktop {
 class AutomationCurveView final : public juce::Component {
 public:
-    explicit AutomationCurveView(DesktopController&);
+    explicit AutomationCurveView(DesktopController&, const ShortcutSettings& = ShortcutSettings::defaults());
     void setLane(project::Id);
     void setTimelineScale(double pixelsPerSecond);
     void synchronize();
@@ -28,6 +29,7 @@ private:
     [[nodiscard]] std::optional<project::AutomationPoint> pointAt(juce::Point<float>) const;
     void select(project::Id);
     DesktopController& controller_;
+    const ShortcutSettings& shortcuts_;
     project::ProjectSnapshot source_;
     project::Id laneId_, selected_;
     std::optional<Gesture> gesture_;

@@ -51,7 +51,7 @@ loki.process "ollama" {
 
   // Only fixed formats can reach the output stage, which reconstructs each line.
   stage.match {
-    selector = "{component=\"ollama\"} !~ `(^\\[GIN\\].*POST\\s+\"/v1/chat/completions\"$|^time=[^ ]+ .*msg=\"llama-server started in [0-9.]+ seconds\"$)`"
+    selector = "{component=\"ollama\"} !~ \"(^\\\\[GIN\\\\].*POST\\\\s+\\\"/v1/chat/completions\\\"$|^time=[^ ]+ .*msg=\\\"llama-server started in [0-9.]+ seconds\\\"$)\""
     action   = "drop"
   }
   stage.match {

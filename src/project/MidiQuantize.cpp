@@ -13,7 +13,7 @@ constexpr auto perStep = 1000.0L;
 long double gridTarget(Ticks position, Ticks step, const MidiQuantizeOptions& options)
 {
     const auto index = static_cast<std::uint64_t>(position.value / step.value);
-    long double nearest = position.value;
+    auto nearest = static_cast<long double>(position.value);
     auto distance = std::numeric_limits<long double>::infinity();
     for (const int offset : { -1, 0, 1 }) {
         if (offset < 0 && index == 0) continue;

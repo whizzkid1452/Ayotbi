@@ -113,7 +113,7 @@ ConsolidationPlan planClipConsolidation(const Project& project, const std::set<I
             if (track != clip.trackId) return failure("mixed_tracks", "같은 트랙에서 통합할 클립을 선택해주세요.");
 
             first = std::min(first, clip.position);
-            audioEnd = std::max(audioEnd, audioClipSecondsAtSample(project, clip, clip.playbackLength().value));
+            audioEnd = std::max(audioEnd, audioClipSecondsAtSample(project, clip, static_cast<long double>(clip.playbackLength().value)));
         } else {
             const auto found = project.midiClips.find(id);
             if (found == project.midiClips.end()) return failure("mixed_clip_selection", "오디오 또는 MIDI 클립만 선택해주세요.");

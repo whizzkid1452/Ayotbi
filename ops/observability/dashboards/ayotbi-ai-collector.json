@@ -111,6 +111,50 @@
         "enableLogDetails": true,
         "sortOrder": "Descending"
       }
+    },
+    {
+      "id": 4,
+      "title": "저장소 사용량과 남은 디스크",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "queryType": "range",
+          "legendFormat": "Loki 데이터",
+          "expr": "max(last_over_time({service_name=\"ayotbi\",environment=\"local\",component=\"collector\"} | json | unwrap loki_bytes | __error__=\"\" [3m]))"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "queryType": "range",
+          "legendFormat": "남은 디스크",
+          "expr": "max(last_over_time({service_name=\"ayotbi\",environment=\"local\",component=\"collector\"} | json | unwrap disk_free_bytes | __error__=\"\" [3m]))"
+        }
+      ]
     }
   ],
   "templating": {

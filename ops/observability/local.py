@@ -21,6 +21,7 @@ AGENTS = Path.home() / "Library/LaunchAgents"
 DOMAIN = f"gui/{os.getuid()}"
 LABEL = "com.whizzkid.ayotbi.observability."
 SERVICES = ("loki", "grafana", "alloy", "heartbeat")
+LOKI_FREE_DISK_BYTES = 512 * 1024 * 1024
 
 
 def write_private(path, data):
@@ -90,8 +91,11 @@ def bootstrap(args):
     grafana_ini = ROOT / "grafana.ini"
     write_private(grafana_ini, ("[security]\nadmin_password = "
                                + password_path.read_text().strip() + "\n").encode())
+    total_bytes = shutil.disk_usage(ROOT).total
+    wal_disk_limit = max(0.5, 1 - LOKI_FREE_DISK_BYTES / total_bytes)
     env = {
         "AYOTBI_OBSERVABILITY_HOME": str(ROOT),
+        "AYOTBI_LOKI_DISK_FULL_THRESHOLD": f"{wal_disk_limit:.9f}",
         "AYOTBI_ASSIST_LOG_DIR": str(args.assistant_logs.expanduser().resolve()),
         "AYOTBI_OLLAMA_LOG": str(args.ollama_log.expanduser().resolve()),
         "AYOTBI_OLLAMA_TIMEZONE": args.ollama_timezone,

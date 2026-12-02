@@ -264,6 +264,7 @@ public:
     void bounceTracks(std::vector<project::Id> tracks, bool group, std::function<void(project::Id)> onComplete = {});
     void consolidateClips(const std::set<project::Id>&, std::function<void(project::Id)> onComplete = {});
     bool editClip(const project::AudioClipEdit&, const project::ProjectSnapshot& expected);
+    void normalizeAudioClipPeak(const project::Id&, double targetDbfs);
     [[nodiscard]] std::vector<AudioDeviceChoices> audioDeviceChoices() const;
     [[nodiscard]] bool inputActive() const;
     [[nodiscard]] const std::set<project::Id>& monitoringTracks() const { return monitoringTracks_; }

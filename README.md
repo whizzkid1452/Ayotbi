@@ -16,7 +16,7 @@ ctest --preset macos-debug
 
 데스크톱 사용 방법과 데모 실행은 [오디오 타임라인](docs/audio-timeline.md), 기본 키와 사용자 지정 방법은 [Logic Pro 기준 단축키](docs/logic-key-commands.md)를 참고한다.
 
-클립 이동·분할·트림·페이드와 Undo 기준은 [오디오 클립 편집](docs/audio-clip-editing.md)을 참고한다.
+클립 이동, 분할, 트림, 페이드, 피크 정규화와 Undo 기준은 [오디오 클립 편집](docs/audio-clip-editing.md)을 참고한다.
 
 입력·녹음·지연 보정·중단 WAV 복구는 [오디오 녹음](docs/audio-recording.md)을 참고한다.
 

@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "AudioClipPeak.h"
 #include "NativePluginEditor.h"
 #include "engine/DeviceUpdates.h"
 #include "engine/ProjectEngineBehaviour.h"
@@ -356,6 +357,45 @@ bool DesktopController::editClip(const model::AudioClipEdit& edit, const model::
         changed(errors->empty() ? juce::String::fromUTF8("클립 편집 실패") : juce::String(errors->front().message)); return false;
     }
     return execute(std::get<model::Apply>(std::move(planned)));
+}
+
+void DesktopController::normalizeAudioClipPeak(const model::Id& id, double targetDbfs)
+{
+    if (const auto issue = editBlocker()) {
+        changed(juce::String::fromUTF8(issue->message.c_str()));
+        return;
+    }
+    if (!std::isfinite(targetDbfs) || targetDbfs < -60.0 || targetDbfs > 0.0) {
+        changed(juce::String::fromUTF8("목표 피크를 -60~0 dBFS로 입력해주세요."));
+        return;
+    }
+    if (busy() || !applyPluginParameterEdits()) return;
+
+    const auto source = snapshot();
+    const auto found = source.project->audioClips.find(id);
+    if (found == source.project->audioClips.end()) {
+        changed(juce::String::fromUTF8("정규화할 오디오 클립을 선택해주세요."));
+        return;
+    }
+
+    const auto clip = found->second;
+    const auto asset = source.project->assets.at(clip.assetHash);
+    const auto file = audioFile(clip.assetHash);
+    busy_ = true;
+    changed(juce::String::fromUTF8("클립 원본 피크를 분석하는 중…"));
+    io_.addJob([owner = std::weak_ptr(completion_), source, id, clip, asset, file, targetDbfs, cancel = cancelled_] {
+        auto result = analyzeAudioClipPeak(file, clip, asset, [cancel] { return cancel->load(); });
+        post(owner, [source, id, targetDbfs, result = std::move(result)](DesktopController& self) {
+            self.busy_ = false;
+            if (const auto* error = std::get_if<storage::StoreError>(&result)) {
+                self.changed(juce::String::fromUTF8(error->message.c_str()));
+                return;
+            }
+
+            const auto gainDb = targetDbfs - 20.0 * std::log10(std::get<double>(result));
+            self.editClip(model::GainAudioClip { id, gainDb }, source);
+        });
+    });
 }
 
 void DesktopController::addImported(const std::vector<ImportedAudio>& audio, std::optional<ImportPlacement> placement)

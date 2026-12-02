@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -51,8 +52,15 @@ def loaded(service):
 
 
 def stop(service):
-    if loaded(service):
-        subprocess.run(["/bin/launchctl", "bootout", f"{DOMAIN}/{LABEL}{service}"], check=True)
+    if not loaded(service):
+        return
+
+    subprocess.run(["/bin/launchctl", "bootout", f"{DOMAIN}/{LABEL}{service}"], check=True)
+    deadline = time.monotonic() + 10
+    while loaded(service):
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"{service} did not unload from launchd.")
+        time.sleep(0.1)
 
 
 def bootstrap(args):
@@ -105,8 +113,10 @@ def bootstrap(args):
         "grafana": [binaries["grafana"], "server", "--homepath", str(grafana_home), "--config", str(grafana_ini)],
         "heartbeat": [sys.executable, str(ROOT / "local.py"), "heartbeat"],
     }
-    for service, command in commands.items():
+    for service in reversed(SERVICES):
         stop(service)
+
+    for service, command in commands.items():
         plist = {
             "Label": LABEL + service,
             "ProgramArguments": command,
@@ -129,7 +139,18 @@ def heartbeat():
     file = directory / f"pulse-{now:%Y-%m-%d}.jsonl"
     os.umask(0o077)
     with file.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"ts": now.isoformat(), "stage": "collector_heartbeat"}) + "\n")
+        free_disk = shutil.disk_usage(ROOT)
+        loki_bytes = 0
+        for path in (ROOT / "loki").rglob("*"):
+            try:
+                if path.is_file():
+                    loki_bytes += path.stat().st_size
+            except FileNotFoundError:
+                continue  # Loki can expire a chunk between discovery and sizing.
+        stream.write(json.dumps({
+            "ts": now.isoformat(), "stage": "collector_heartbeat",
+            "disk_free_bytes": free_disk.free, "loki_bytes": loki_bytes,
+        }) + "\n")
     oldest = f"pulse-{now - timedelta(days=7):%Y-%m-%d}.jsonl"
     for previous in directory.glob("pulse-*.jsonl"):
         if previous.name < oldest:

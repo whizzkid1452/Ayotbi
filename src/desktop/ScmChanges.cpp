@@ -1,7 +1,10 @@
 #include "ScmChanges.h"
 
+#include <nlohmann/json.hpp>
+
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace ayotbi::desktop {
 namespace {
@@ -139,6 +142,33 @@ std::vector<ChangeRow> summariseChanges(const std::vector<project::MusicChange>&
         result.push_back(std::move(row));
     }
     return result;
+}
+
+nlohmann::json summariseCommitChanges(const std::vector<project::MusicChange>& changes, bool firstCommit)
+{
+    using nlohmann::json;
+    if (firstCommit)
+        return { { "totalChanges", 1 }, { "groups", json::array({ { { "kind", "project" }, { "action", "added" }, { "count", 1 } } }) } };
+
+    std::map<std::tuple<std::string_view, std::string_view, std::string_view>, std::size_t> counts;
+    for (const auto& change : changes) {
+        // The first segment is a schema field. Deeper segments can contain user-defined plugin parameter IDs.
+        const auto relative = std::string_view(change.property).substr(change.property.empty() ? 0 : 1);
+        const auto property = relative.substr(0, relative.find('/'));
+        ++counts[{ project::musicName(change.object.kind), project::musicName(change.kind), property }];
+    }
+
+    constexpr std::size_t maxGroups = 32;
+    auto groups = json::array();
+    for (const auto& [key, count] : counts) {
+        const auto& [kind, action, property] = key;
+        auto group = json { { "kind", kind }, { "action", action }, { "count", count } };
+        if (!property.empty()) group["property"] = property;
+        groups.push_back(std::move(group));
+        if (groups.size() == maxGroups) break;
+    }
+
+    return { { "totalChanges", changes.size() }, { "groups", std::move(groups) } };
 }
 
 namespace {

@@ -24,7 +24,7 @@ Grafana Explore에서 데이터 소스로 `Ayotbi Logs`를 선택하고 다음 �
 {service_name="ayotbi", environment="local"} | json | trace_id="REQUEST-ID"
 ```
 
-`stage="action"`의 종료 이벤트가 클릭부터 화면 반영까지 걸린 시간입니다. `model_request`가 모델 왕복 시간을, `model_validation`이 응답 검증 결과를 기록합니다. `task_id`로 조회하면 미리보기·적용·실행 취소를 한 작업으로 볼 수 있습니다. 시작만 있는 경우 앱 또는 워커가 결과를 기록하기 전에 종료된 요청일 수 있습니다.
+`stage="action"`의 종료 이벤트가 클릭부터 화면 반영까지 걸린 시간입니다. `model_request`가 모델 왕복 시간을, `model_validation`이 응답 검증 결과를 기록합니다. `task_id`로 조회하면 미리보기, 적용, 실행 취소를 한 작업으로 볼 수 있습니다. 시작만 있는 경우 앱 또는 워커가 결과를 기록하기 전에 종료된 요청일 수 있습니다.
 
 Ollama 자체 로그에는 같은 요청 ID가 없습니다. `component="ollama"`에서 본 실행기 준비 시간과 HTTP 상태는 요청 시각을 대조하는 데 씁니다. 앱에서 기록한 모델 호출 시간을 요청별 처리 시간으로 사용합니다.
 
@@ -35,7 +35,7 @@ python3 ops/observability/local.py status
 python3 ops/observability/local.py stop
 ```
 
-`stop`은 이 설정으로 등록한 로그인 에이전트를 해제합니다. 앱은 로컬 진단 파일에 계속 기록합니다. 다시 시작할 때 `install`을 실행하면 기존 Loki 데이터와 Alloy 읽기 위치를 재사용합니다. 앱 파일은 7일 또는 총 50 MB 중 먼저 도달한 한도에 맞춰 순환합니다. Loki도 7일 만료를 설정하며 `status`로 Loki·Alloy 사용량과 디스크 여유를 확인할 수 있습니다. 이 맥에서 Loki의 쓰기 제한은 볼륨에 약 512 MiB가 남는 시점에 적용됩니다. 여유 공간이 그 아래면 Loki의 수집이 지연되며 앱은 로컬 JSONL에 계속 기록합니다.
+`stop`은 이 설정으로 등록한 로그인 에이전트를 해제합니다. 앱은 로컬 진단 파일에 계속 기록합니다. 다시 시작할 때 `install`을 실행하면 기존 Loki 데이터와 Alloy 읽기 위치를 재사용합니다. 앱 파일은 7일 또는 총 50 MB 중 먼저 도달한 한도에 맞춰 순환합니다. Loki도 7일 만료를 설정하며 `status`로 Loki와 Alloy 사용량과 디스크 여유를 확인할 수 있습니다. 이 맥에서 Loki의 쓰기 제한은 볼륨에 약 512 MiB가 남는 시점에 적용됩니다. 여유 공간이 그 아래면 Loki의 수집이 지연되며 앱은 로컬 JSONL에 계속 기록합니다.
 
 ## 대시보드와 알림
 

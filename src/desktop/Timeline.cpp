@@ -292,8 +292,8 @@ private:
 Timeline::Timeline(DesktopController& controller) : controller_(controller)
 {
     formats_.registerBasicFormats();
-    setMouseCursor(juce::MouseCursor::CrosshairCursor);
     setWantsKeyboardFocus(true);
+    setMouseClickGrabsKeyboardFocus(false);
     setAccessible(true);
     setHasFocusOutline(true);
     setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
@@ -320,6 +320,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         valid.clear();
         selectedTrack_.clear();
         automationLane_.clear();
+        playheadGrabOffset_.reset();
         songRange_.reset();
         if (clipboard_ && (clipboard_->source->id != project.id || clipboardFolder_ != controller_.folder()))
             clipboard_.reset();
@@ -1134,23 +1135,35 @@ void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project)
     }
 }
 
+int Timeline::playheadPixel(double seconds) const
+{
+    return headerWidth + static_cast<int>(seconds * zoom());
+}
+
+juce::Rectangle<float> Timeline::playheadHandleBounds(int pixel) const
+{
+    constexpr float halfWidth = 7.0f;
+    const auto top = static_cast<float>(rulerTicksTop_ + 2);
+    return { static_cast<float>(pixel) + 0.5f - halfWidth, top, 2.0f * halfWidth, rulerHeight() - top };
+}
+
 void Timeline::paintPlayhead(juce::Graphics& g) const
 {
-    const auto pixel = headerWidth + static_cast<int>(controller_.positionSeconds() * zoom());
-    const auto x = static_cast<float>(pixel) + 0.5f;
-    const auto tip = static_cast<float>(rulerHeight());
-    const auto top = static_cast<float>(rulerTicksTop_ + 2);
-    constexpr float halfWidth = 7.0f, corner = 2.0f, tipHeight = 6.0f;
+    const auto pixel = playheadPixel(controller_.positionSeconds());
+    const auto bounds = playheadHandleBounds(pixel);
+    const auto left = bounds.getX(), right = bounds.getRight();
+    const auto x = bounds.getCentreX(), top = bounds.getY(), tip = bounds.getBottom();
+    constexpr float corner = 2.0f, tipHeight = 6.0f;
 
     juce::Path handle;
-    handle.startNewSubPath(x - halfWidth + corner, top);
-    handle.lineTo(x + halfWidth - corner, top);
-    handle.quadraticTo(x + halfWidth, top, x + halfWidth, top + corner);
-    handle.lineTo(x + halfWidth, tip - tipHeight);
+    handle.startNewSubPath(left + corner, top);
+    handle.lineTo(right - corner, top);
+    handle.quadraticTo(right, top, right, top + corner);
+    handle.lineTo(right, tip - tipHeight);
     handle.lineTo(x, tip);
-    handle.lineTo(x - halfWidth, tip - tipHeight);
-    handle.lineTo(x - halfWidth, top + corner);
-    handle.quadraticTo(x - halfWidth, top, x - halfWidth + corner, top);
+    handle.lineTo(left, tip - tipHeight);
+    handle.lineTo(left, top + corner);
+    handle.quadraticTo(left, top, left + corner, top);
     handle.closeSubPath();
 
     g.setColour(secondary.interpolatedWith(background, 0.38f));
@@ -1618,6 +1631,15 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
 {
     const bool popup = event.mods.isPopupMenu();
     if (!event.mods.isLeftButtonDown() && !popup) return;
+
+    if (!popup && !event.mods.isShiftDown() && !event.mods.isAltDown() && event.y < rulerHeight()) {
+        const auto seconds = controller_.positionSeconds();
+        if (playheadHandleBounds(playheadPixel(seconds)).contains(event.position)) {
+            playheadGrabOffset_ = event.position.x - (headerWidth + seconds * zoom());
+            return;
+        }
+    }
+
     if (isShowing()) grabKeyboardFocus();
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
@@ -1740,6 +1762,12 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
 
 void Timeline::mouseDrag(const juce::MouseEvent& event)
 {
+    if (playheadGrabOffset_) {
+        controller_.seek((event.position.x - headerWidth - *playheadGrabOffset_) / zoom());
+        repaint();
+        return;
+    }
+
     if (loopGesture_) {
         if (const auto position = tickAtRuler(*loopGesture_->source.project, event.position.x, loopGesture_->gridDivision))
             loopGesture_->current = *position;
@@ -1786,6 +1814,12 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
 
 void Timeline::mouseUp(const juce::MouseEvent& event)
 {
+    if (playheadGrabOffset_) {
+        if (event.mouseWasDraggedSinceMouseDown()) mouseDrag(event);
+        playheadGrabOffset_.reset();
+        return;
+    }
+
     if (loopGesture_) {
         const auto pending = std::exchange(loopGesture_, std::nullopt);
         const auto source = controller_.snapshot();

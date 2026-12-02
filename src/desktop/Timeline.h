@@ -98,6 +98,8 @@ private:
     void paintSongRange(juce::Graphics&, const project::Project&) const;
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
     void paintTimeGrid(juce::Graphics&, const project::Project&) const;
+    [[nodiscard]] int playheadPixel(double seconds) const;
+    [[nodiscard]] juce::Rectangle<float> playheadHandleBounds(int pixel) const;
     void paintPlayhead(juce::Graphics&) const;
     int rulerTicksTop_ = barLabelHeight;
     class TrackHeader;
@@ -173,6 +175,7 @@ private:
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
+    std::optional<double> playheadGrabOffset_;
     std::optional<project::TakeRange> songRange_;
     static constexpr int automationHeight = 124;
 };

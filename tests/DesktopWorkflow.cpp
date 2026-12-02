@@ -810,13 +810,14 @@ private:
         Timeline timeline(controller_);
         timeline.refresh(1100, 450);
         const auto source = controller_.snapshot();
+        const auto rulerY = static_cast<float>(timeline.rulerHeight() - 10);
         const auto event = [&](float x, float down) {
             const auto flags = juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier;
             const auto now = juce::Time::getCurrentTime();
-            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, 20 }, juce::ModifierKeys(flags),
-                0, 0, 0, 0, 0, &timeline, &timeline, now, { down, 20 }, now, 1, x != down);
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { x, rulerY }, juce::ModifierKeys(flags),
+                0, 0, 0, 0, 0, &timeline, &timeline, now, { down, rulerY }, now, 1, x != down);
         };
-        controller_.seek(0.5);
+        controller_.seek(1);
         const auto loopStart = static_cast<float>(Timeline::headerWidth + timeline.zoom());
         const auto loopEnd = static_cast<float>(Timeline::headerWidth + 3.0 * timeline.zoom());
         timeline.mouseDown(event(loopStart, loopStart));
@@ -825,7 +826,7 @@ private:
         timeline.mouseUp(event(loopEnd, loopStart));
         const PlaybackLoop expected { { 1920 }, { 5760 }, true };
         require(controller_.playbackLoop() == expected && controller_.snapshot().revision == source.revision
-            && std::abs(controller_.positionSeconds() - 0.5) < 0.001, "Loop selection changed the project or playhead");
+            && std::abs(controller_.positionSeconds() - 1) < 0.001, "Loop selection changed the project or playhead");
         require(!controller_.setPlaybackLoop({ 1920 }, { 1920 }) && controller_.playbackLoop() == expected,
             "Invalid loop discarded the current region");
 
@@ -1030,7 +1031,7 @@ private:
         timeline.refresh(1100, 520);
         const auto row = [&](std::size_t index) { return static_cast<float>(timeline.trackTop(index) + timeline.trackHeightAt(index) / 2); };
         const auto pixelsPerSecond = static_cast<float>(timeline.zoom());
-        const juce::Point<float> ruler { Timeline::headerWidth + pixelsPerSecond, 20 };
+        const juce::Point<float> ruler { Timeline::headerWidth + pixelsPerSecond, static_cast<float>(timeline.rulerHeight() - 10) };
         const juce::Point<float> emptyLane { 950, row(0) }, midiBody { Timeline::headerWidth + 40.0f, row(2) };
         const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
             const auto now = juce::Time::getCurrentTime();
@@ -1055,6 +1056,29 @@ private:
         require(playheadAt(0), "A ruler drag moved the playhead");
         click(ruler);
         require(playheadAt(1), "The ruler click did not seek to one second");
+
+        const auto playhead = ruler.translated(5, 0);
+        require(timeline.getMouseCursor() == juce::MouseCursor::NormalCursor && !timeline.getMouseClickGrabsKeyboardFocus(),
+            "The timeline replaced the pointer or enabled automatic click focus");
+        click(playhead);
+        require(playheadAt(1), "Clicking the playhead moved it to the edge of its handle");
+
+        const auto held = playhead.translated(pixelsPerSecond, 0);
+        const auto released = held.translated(pixelsPerSecond, 30);
+        timeline.mouseDown(event(playhead, playhead));
+        timeline.mouseDrag(event(held, playhead));
+        require(playheadAt(2), "The playhead did not follow the drag while held");
+        timeline.mouseUp(event(released, playhead));
+        require(playheadAt(3) && controller_.snapshot().revision == original.revision,
+            "Releasing the playhead outside the ruler lost its position or changed the project");
+
+        const auto movedPlayhead = released.withY(playhead.y);
+        const auto beforeStart = movedPlayhead.withX(Timeline::headerWidth - pixelsPerSecond);
+        timeline.mouseDown(event(movedPlayhead, movedPlayhead));
+        timeline.mouseDrag(event(beforeStart, movedPlayhead));
+        timeline.mouseUp(event(beforeStart, movedPlayhead));
+        require(playheadAt(0), "Dragging the playhead before the timeline did not stop at zero");
+        click(ruler);
 
         click(midiBody);
         require(timeline.selectedClip() == clipId && playheadAt(1), "Selecting a MIDI clip moved the playhead or lost selection");

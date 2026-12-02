@@ -16,7 +16,16 @@ type Fields = {
   method?: string;
   operation?: string;
   attempt?: number;
+  gain_before_db?: number;
+  gain_after_db?: number;
+  revision?: string;
 };
+const controlErrors = new Set([
+  "session_unavailable", "connection_lost", "invalid_response", "edit_rejected", "task_busy", "task_changed",
+  "wrong_generation", "stale_revision", "preview_required", "outcome_unknown", "unknown_request",
+  "request_id_conflict", "invalid_target", "no_change",
+]);
+
 type Outcome = "ok" | "error" | "cancelled" | "unknown";
 type Scope = { emit: (record: object) => void; spanId?: string };
 
@@ -26,10 +35,10 @@ export function withDiagnostics<T>(emit: (record: object) => void, run: () => T)
   return scopes.run({ emit }, run);
 }
 
-export function diagnosticEvent(stage: string, fields: Fields = {}, outcome: Outcome = "ok") {
+export function diagnosticEvent(stage: string, fields: Fields = {}, outcome: Outcome = "ok", errorCode?: string) {
   const scope = scopes.getStore();
   scope?.emit({
-    stage, phase: "end", span_id: randomUUID(), parent_span_id: scope.spanId, outcome, ...fields,
+    stage, phase: "end", span_id: randomUUID(), parent_span_id: scope.spanId, outcome, error_code: errorCode, ...fields,
   });
 }
 
@@ -44,7 +53,7 @@ export function diagnosticError(error: unknown) {
   if (status !== undefined) return { error_code: "http_error", http_status: status };
   if (failure instanceof SyntaxError) return { error_code: "invalid_json" };
   if (failure instanceof ZodError) return { error_code: "invalid_schema" };
-  if (typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code)) return { error_code: code };
+  if (typeof code === "string" && controlErrors.has(code)) return { error_code: code };
   if (failure?.name === "APIConnectionError" || failure?.constructor.name === "APIConnectionError"
       || failure?.name === "TypeError") return { error_code: "connection_failed" };
 

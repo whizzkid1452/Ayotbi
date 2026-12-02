@@ -1,6 +1,8 @@
 #include "SongWorkflow.h"
 
 #include "desktop/DesktopController.h"
+#include "desktop/RenderPanel.h"
+#include "desktop/Timeline.h"
 #include "project/TimeGrid.h"
 #include "render/RenderJob.h"
 #include "storage/JuceFilePath.h"
@@ -107,7 +109,7 @@ public:
 private:
     enum class Phase {
         audio, midi, instrument, presetSaved, presetEdited, presetApplied, wrongPresetRejected,
-        saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered
+        saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered, rulerRangeRendered
     };
 
     void arrangeAudio()
@@ -291,10 +293,56 @@ private:
         phase_ = Phase::productionSaved;
     }
 
+    void exportRulerRange()
+    {
+        auto panel = createRenderPanel(*controller_);
+        juce::TextEditor* parent = nullptr;
+        juce::TextButton* exportButton = nullptr;
+        for (auto* child : panel->getChildren()) {
+            if (child->getTitle() == juce::String::fromUTF8("렌더 출력 부모 폴더 경로"))
+                parent = dynamic_cast<juce::TextEditor*>(child);
+            if (auto* button = dynamic_cast<juce::TextButton*>(child);
+                button && button->getButtonText() == juce::String::fromUTF8("WAV 내보내기"))
+                exportButton = button;
+        }
+        require(parent && exportButton && exportButton->isEnabled() && exportButton->onClick,
+            "Render panel is missing the mix export action");
+
+        Timeline timeline(*controller_);
+        timeline.refresh(1100, 450);
+        const auto pointAt = [&](double seconds) {
+            return juce::Point<float> { Timeline::headerWidth + static_cast<float>(timeline.zoom() * seconds), 8.0f };
+        };
+        const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                now, down, now, 1, position != down);
+        };
+
+        const auto begin = pointAt(0.75), end = pointAt(1.5);
+        timeline.mouseDown(event(begin, begin));
+        timeline.mouseUp(event(begin, begin));
+        require(!controller_->playbackLoop() && std::abs(controller_->positionSeconds() - 0.75) < 0.001,
+            "Clicking the upper ruler did not seek without selecting a range");
+
+        const auto source = controller_->snapshot();
+        timeline.mouseDown(event(end, end));
+        timeline.mouseDrag(event(begin, end));
+        timeline.mouseUp(event(begin, end));
+        require(controller_->playbackLoop() == PlaybackLoop { { 1440 }, { 2400 }, true }
+            && controller_->snapshot().revision == source.revision, "Dragging the upper ruler did not select the range");
+
+        parent->setText(output_.getFullPathName());
+        exportButton->onClick();
+        require(controller_->rendering(), "The ruler range did not reach the render worker");
+        phase_ = Phase::rulerRangeRendered;
+    }
+
     void timerCallback() override
     {
         try {
-            require(juce::Time::getMillisecondCounterHiRes() - start_ < 45000, "Song workflow timed out: " + controller_->status().toStdString());
+            require(juce::Time::getMillisecondCounterHiRes() - start_ < 55000, "Song workflow timed out: " + controller_->status().toStdString());
             if (controller_->busy() || controller_->recoveryWriting()) return;
 
             require(!controller_->audioDeviceOpen(), "Offline song editing or render opened a physical audio device");
@@ -411,8 +459,22 @@ private:
                     "WAV does not match the reopened song");
                 const auto wav = readWav(folder.getChildFile("mix.wav"), static_cast<int>(verified.plan.frames));
                 require(wav.getRMSLevel(0, 5000, 10000) > 0.02f, "The reopened production WAV is silent");
+                lastVerifiedFolder_ = folder;
+                exportRulerRange();
+                break;
+            }
+            case Phase::rulerRangeRendered: {
+                const auto folder = controller_->lastRenderFolder();
+                require(folder.isDirectory() && folder != lastVerifiedFolder_,
+                    "Exporting the ruler range failed: " + controller_->renderStatus().toStdString());
+                const auto range = render::verifyPackage(folder);
+                require(range.sourceDocumentHash == saved_.documentHash
+                    && range.plan.settings.beginSeconds == 0.75 && range.plan.settings.endSeconds == 1.5
+                    && range.plan.firstFrame == 36000 && range.plan.frames == 36000,
+                    "The exported WAV did not match the ruler range across the tempo change");
+                (void)readWav(folder.getChildFile("mix.wav"), 36000);
                 stopTimer();
-                completion_(true, "Blank song to verified WAV passed: tempo-matched sample, edited and repeated MIDI, consolidation, Undo/Redo, save, reopen and export with VST3");
+                completion_(true, "Blank song to verified WAV passed: save, reopen and export with VST3, including the selected ruler range");
                 break;
             }
             }

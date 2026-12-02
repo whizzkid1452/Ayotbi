@@ -293,7 +293,7 @@ Timeline::Timeline(DesktopController& controller, const ShortcutSettings& shortc
     setAccessible(true);
     setHasFocusOutline(true);
     setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
-    setDescription(juce::String::fromUTF8("위아래 화살표로 트랙, 좌우 화살표로 클립을 선택합니다. Shift와 좌우 화살표로 클립을 옮기고 Enter로 MIDI 노트를 편집합니다. 곡 시작 표시를 왼쪽으로 끌어 곡 앞에 마디를 추가합니다."));
+    setDescription(juce::String::fromUTF8("위아래 화살표로 트랙, 좌우 화살표로 클립을 선택합니다. Shift와 좌우 화살표로 클립을 옮기고 Enter로 MIDI 노트를 편집합니다. 곡 시작 표시를 왼쪽으로 끌어 곡 앞에 마디를 추가합니다. 눈금 위쪽을 드래그해 루프와 내보내기 범위를 정합니다."));
 }
 
 Timeline::~Timeline()
@@ -1053,10 +1053,12 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
 
     g.setColour(colour.withAlpha(active ? 0.055f : 0.02f));
     g.fillRect(left, rulerHeight(), right - left, getHeight() - rulerHeight());
+    g.setColour(colour.withAlpha(active ? 0.26f : 0.1f));
+    g.fillRect(left, 0, right - left, barLabelHeight);
     g.setColour(colour.withAlpha(active ? 0.9f : 0.35f));
-    g.fillRect(left, rulerTicksTop_, right - left, rangeLineHeight);
-    g.fillRect(left, rulerTicksTop_, 2, rangeCapHeight);
-    g.fillRect(right - 2, rulerTicksTop_, 2, rangeCapHeight);
+    g.fillRect(left, barLabelHeight - rangeLineHeight, right - left, rangeLineHeight);
+    g.fillRect(left, barLabelHeight - rangeCapHeight, 2, rangeCapHeight);
+    g.fillRect(right - 2, barLabelHeight - rangeCapHeight, 2, rangeCapHeight);
 }
 
 void Timeline::paintSongRange(juce::Graphics& g, const project::Project& project) const
@@ -1752,11 +1754,12 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         if (event.x < headerWidth) return;
         if (popup) {
             showTimeMenu(event, source);
-        } else if (event.mods.isShiftDown() || event.mods.isAltDown()) {
+        } else if (event.y < barLabelHeight || event.mods.isShiftDown() || event.mods.isAltDown()) {
             const bool songForm = event.mods.isAltDown();
+            const bool seekOnClick = !songForm && !event.mods.isShiftDown();
             const auto division = songForm ? project::GridDivision::bar : controller_.gridDivision();
             if (const auto position = tickAtRuler(project, event.position.x, division))
-                loopGesture_ = LoopGesture { source, *position, *position, division, songForm };
+                loopGesture_ = LoopGesture { source, *position, *position, division, songForm, seekOnClick };
         }
         return;
     }
@@ -1867,6 +1870,8 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     }
 
     if (loopGesture_) {
+        if (loopGesture_->seekOnClick && !event.mouseWasDraggedSinceMouseDown()) return;
+
         if (const auto position = tickAtRuler(*loopGesture_->source.project, event.position.x, loopGesture_->gridDivision))
             loopGesture_->current = *position;
         repaint();
@@ -1939,24 +1944,26 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
 
     if (loopGesture_) {
         const auto pending = std::exchange(loopGesture_, std::nullopt);
-        const auto source = controller_.snapshot();
-        const auto end = tickAtRuler(*source.project, event.position.x, pending->gridDivision);
-        if (end && *end != pending->origin && source.generation == pending->source.generation
-            && source.revision == pending->source.revision) {
-            const auto begin = std::min(pending->origin, *end);
-            const auto stop = std::max(pending->origin, *end);
-            if (pending->songForm) songRange_ = project::TakeRange { begin, stop };
-            else controller_.setPlaybackLoop(begin, stop);
+        if (!pending->seekOnClick || !event.mouseWasClicked()) {
+            const auto source = controller_.snapshot();
+            const auto end = tickAtRuler(*source.project, event.position.x, pending->gridDivision);
+            if (end && *end != pending->origin && source.generation == pending->source.generation
+                && source.revision == pending->source.revision) {
+                const auto begin = std::min(pending->origin, *end);
+                const auto stop = std::max(pending->origin, *end);
+                if (pending->songForm) songRange_ = project::TakeRange { begin, stop };
+                else controller_.setPlaybackLoop(begin, stop, pending->seekOnClick ? std::optional(true) : std::nullopt);
+            }
+            repaint();
+            return;
         }
-        repaint();
-        return;
     }
 
     if (!gesture_) {
         const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight() };
         if (event.mods.isLeftButtonDown() && event.mouseWasClicked()
             && ruler.contains(event.getMouseDownPosition()) && ruler.contains(event.getPosition())) {
-            controller_.seek((event.x - headerWidth) / zoom());
+            controller_.seek((event.position.x - headerWidth) / zoom());
             repaint();
         }
         return;

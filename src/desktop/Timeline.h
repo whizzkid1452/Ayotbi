@@ -100,6 +100,11 @@ private:
     void paintSongRange(juce::Graphics&, const project::Project&) const;
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
     void paintTimeGrid(juce::Graphics&, const project::Project&) const;
+    [[nodiscard]] juce::Rectangle<int> projectStartHandleBounds() const;
+    [[nodiscard]] bool canExtendProjectStart() const;
+    void beginProjectStartDrag(float x);
+    void previewProjectStartDrag(float x);
+    void paintProjectStartHandle(juce::Graphics&, const project::Project&) const;
     [[nodiscard]] int playheadPixel(double seconds) const;
     [[nodiscard]] juce::Rectangle<float> playheadHandleBounds(int pixel) const;
     void paintPlayhead(juce::Graphics&) const;
@@ -183,6 +188,14 @@ private:
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
+    struct ProjectStartDrag {
+        project::ProjectSnapshot source;
+        float originX;
+        double pixelsPerBar;
+        int maximumBars;
+        int addedBars = 0;
+    };
+    std::optional<ProjectStartDrag> projectStartDrag_;
     std::optional<double> playheadGrabOffset_;
     std::optional<project::TakeRange> songRange_;
     static constexpr int automationHeight = 124;

@@ -14,5 +14,6 @@ struct SongFormEdit {
 };
 
 [[nodiscard]] ClipEditPlan planSongFormEdit(const Project&, const SongFormEdit&, const std::function<Id()>& newId);
+[[nodiscard]] ClipEditPlan planPrependBars(const Project&, int bars, const std::function<Id()>& newId);
 
 }

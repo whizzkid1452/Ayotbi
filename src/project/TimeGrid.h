@@ -28,6 +28,7 @@ struct BarPosition {
 enum class TimeMapKind { tempo, meter };
 
 [[nodiscard]] std::optional<BarPosition> barAt(const Project&, Ticks);
+[[nodiscard]] std::int64_t barNumber(const Project&, const BarPosition&);
 [[nodiscard]] GridDivision adaptiveGridDivision(const Project&, double pixelsPerQuarter);
 [[nodiscard]] GridDivision timelineGridDivision(const Project&, const BarPosition&, GridDivision, double pixelsPerSecond);
 [[nodiscard]] Ticks snapTimelineTicks(const Project&, Ticks, GridDivision, double pixelsPerSecond = 0);

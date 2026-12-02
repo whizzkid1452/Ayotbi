@@ -466,6 +466,7 @@ void to_json(Json& j, const Project& v)
     if (!v.markers.empty()) j["markers"] = v.markers;
     if (!v.takeGroups.empty()) j["takeGroups"] = v.takeGroups;
     if (!v.trackFolders.empty()) j["trackFolders"] = v.trackFolders;
+    if (v.barOne.value != 0) j["barOneTick"] = v.barOne.value;
     if (v.musicalKey) {
         const auto scale = std::find_if(musicalScales.begin(), musicalScales.end(),
             [&](const auto& entry) { return entry.second == v.musicalKey->scale; });
@@ -478,7 +479,8 @@ void to_json(Json& j, const Project& v)
 void from_json(const Json& j, Project& v)
 {
     fields(j, { "schemaVersion", "id", "name", "ticksPerQuarter", "sampleRateHz", "masterGainDb", "tempoMap", "timeSignatures",
-                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" }, { "markers", "takeGroups", "musicalKey", "trackFolders" });
+                "trackOrder", "tracks", "assets", "audioClips", "patterns", "midiClips", "plugins", "routes", "automation" },
+        { "markers", "takeGroups", "musicalKey", "trackFolders", "barOneTick" });
     v.schemaVersion = smallInteger(j, "schemaVersion"); v.id = text(j, "id"); v.name = text(j, "name");
     v.ticksPerQuarter = smallInteger(j, "ticksPerQuarter"); v.sampleRateHz = smallInteger(j, "sampleRateHz");
     v.masterGainDb = number(j, "masterGainDb"); v.tempoMap = j.at("tempoMap").get<std::vector<TempoPoint>>();
@@ -491,6 +493,7 @@ void from_json(const Json& j, Project& v)
     v.markers = j.contains("markers") ? objectMap<TimelineMarker>(j, "markers") : std::map<Id, TimelineMarker> {};
     v.takeGroups = j.contains("takeGroups") ? objectMap<TakeGroup>(j, "takeGroups") : std::map<Id, TakeGroup> {};
     v.trackFolders = j.contains("trackFolders") ? objectMap<TrackFolder>(j, "trackFolders") : std::map<Id, TrackFolder> {};
+    v.barOne = { j.contains("barOneTick") ? integer(j, "barOneTick") : 0 };
     v.musicalKey.reset();
     if (j.contains("musicalKey")) {
         const auto& key = j.at("musicalKey");

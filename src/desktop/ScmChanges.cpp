@@ -205,6 +205,8 @@ project::Apply planDiscard(const project::Project& head, const project::Project&
         case Kind::takeGroup: revert(head.takeGroups, current.takeGroups, id, commands); break;
         case Kind::project:
             commands.push_back(project::SetSettings { head.name, head.ticksPerQuarter, head.sampleRateHz, head.masterGainDb });
+            if (head.barOne != current.barOne)
+                commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures, head.barOne });
             if (head.trackOrder != current.trackOrder) {
                 // Order can only return when the same tracks exist; otherwise the editor rejects it with a reason.
                 commands.push_back(project::SetTrackOrder { head.trackOrder });
@@ -212,7 +214,7 @@ project::Apply planDiscard(const project::Project& head, const project::Project&
             break;
         case Kind::tempoPoint:
         case Kind::timeSignature:
-            commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures });
+            commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures, head.barOne });
             break;
     }
     return { std::move(commands) };
@@ -222,7 +224,7 @@ project::Apply planDiscardAll(const project::Project& head, const project::Proje
 {
     std::vector<project::Command> commands;
     commands.push_back(project::SetSettings { head.name, head.ticksPerQuarter, head.sampleRateHz, head.masterGainDb });
-    commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures });
+    commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures, head.barOne });
     revertAll(head.tracks, current.tracks, commands);
     revertAll(head.assets, current.assets, commands);
     revertAll(head.audioClips, current.audioClips, commands);

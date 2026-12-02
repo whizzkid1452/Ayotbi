@@ -115,19 +115,16 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
     click_.onClick = [this] {
         controller_.setMetronome(controller_.metronome() == MetronomeMode::off ? enabledClickMode_ : MetronomeMode::off);
     };
-    click_.setTooltip(tr("메트로놈 · 오른쪽 클릭으로 모드와 녹음 카운트인을 고릅니다."));
     click_.onPopupMenu = [this] { showMetronomeMenu(); };
 
     rewind_.setTitle(tr("처음으로"));
-    rewind_.setTooltip(tr("곡의 처음으로 이동합니다."));
     rewind_.onClick = [this] { controller_.seek(0); };
 
     play_.setTitle(tr("재생"));
     stop_.setTitle(tr("정지"));
     record_.setTitle(tr("녹음"));
-    play_.setTooltip(tr("재생 / 일시 정지 · Space"));
+    showShortcutHints(ShortcutSettings::defaults());
     stop_.setTooltip(tr("정지 · 다시 누르면 처음으로 이동합니다."));
-    record_.setTooltip(tr("준비한 트랙 녹음 · 트랙 헤더의 R로 대상을 고릅니다."));
     play_.onClick = [this] { controller_.playPause(); };
     stop_.onClick = [this] {
         if (!controller_.playing()) controller_.seek(0);
@@ -151,9 +148,7 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
     time_.setJustificationType(juce::Justification::centred);
     time_.setTooltip(tr("재생 위치(분:초)"));
 
-    loop_.setTooltip(tr("루프 재생 켜기·끄기 · 눈금을 드래그해 구간을 정합니다."));
     loop_.onClick = [this] { controller_.togglePlaybackLoop(); };
-    punch_.setTooltip(tr("펀치 녹음 · 루프 구간 안에서만 녹음합니다."));
     punch_.onClick = [this] { controller_.togglePunchRecording(); };
     for (auto* field : { &loopBegin_, &loopEnd_ }) {
         field->format = position_.format;
@@ -171,6 +166,50 @@ ControlBar::ControlBar(DesktopController& controller) : controller_(controller),
         if (onComputerKeysChanged) onComputerKeysChanged(computerKeys_.getToggleState());
     };
     refresh();
+}
+
+bool ControlBar::performShortcut(ShortcutAction action)
+{
+    const auto click = [](juce::Button& button) {
+        if (button.isEnabled() && button.onClick) button.onClick();
+    };
+    switch (action) {
+        case ShortcutAction::playPause: click(play_); return true;
+        case ShortcutAction::record:
+            if (controller_.inputActive()) controller_.stopInput();
+            else click(record_);
+            return true;
+        case ShortcutAction::goToBeginning: click(rewind_); return true;
+        case ShortcutAction::stop: controller_.stop(); return true;
+        case ShortcutAction::cycle: click(loop_); return true;
+        case ShortcutAction::metronome: click(click_); return true;
+        case ShortcutAction::autopunch: click(punch_); return true;
+        case ShortcutAction::goToPosition:
+            if (position_.isEnabled()) position_.beginTextEdit();
+            return true;
+        case ShortcutAction::keyboard:
+            if (computerKeys_.isEnabled()) {
+                const bool enabled = !computerKeysEnabled();
+                computerKeys_.setToggleState(enabled, juce::dontSendNotification);
+                if (onComputerKeysChanged) onComputerKeysChanged(enabled);
+            }
+            return true;
+        default: return false;
+    }
+}
+
+void ControlBar::showShortcutHints(const ShortcutSettings& shortcuts)
+{
+    const auto hint = [&](juce::SettableTooltipClient& control, const char* text, ShortcutAction action) {
+        const auto key = shortcuts.keyFor(action);
+        control.setTooltip(tr(text) + (key.isValid() ? tr(" · ") + key.getTextDescriptionWithIcons() : juce::String {}));
+    };
+    hint(play_, "재생·정지", ShortcutAction::playPause);
+    hint(rewind_, "곡의 처음으로 이동합니다.", ShortcutAction::goToBeginning);
+    hint(record_, "준비한 트랙에서 녹음합니다.", ShortcutAction::record);
+    hint(click_, "메트로놈 · 오른쪽 클릭으로 모드와 카운트인을 고릅니다.", ShortcutAction::metronome);
+    hint(loop_, "루프 재생 켜기·끄기 · 눈금을 드래그해 구간을 정합니다.", ShortcutAction::cycle);
+    hint(punch_, "펀치 녹음 · 루프 구간 안에서만 녹음합니다.", ShortcutAction::autopunch);
 }
 
 bool ControlBar::available() const

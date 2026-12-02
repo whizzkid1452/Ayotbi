@@ -83,7 +83,7 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
         controller_.applyClipCommands(project::planAudioCrossfade(*source.project, *selected.begin(), *selected.rbegin()), source);
     };
     split_.setTooltip(tr("선택한 클립을 재생 위치에서 둘로 나눕니다."));
-    erase_.setTooltip(tr("선택한 클립을 삭제합니다 · Delete"));
+    erase_.setTooltip(tr("선택한 클립을 삭제합니다."));
     crossfade_.setTooltip(tr("같은 트랙에서 겹치는 오디오 클립 두 개 사이에 크로스페이드를 만듭니다."));
 
     chooser_.setTitle(tr("편집할 클립"));
@@ -206,7 +206,7 @@ void ClipDetail::showMidi(const project::Id& clip, const std::set<project::Id>& 
 
     shownMidi_ = clip;
     shownMidiGroup_ = comparison;
-    pianoRoll_ = createPianoRollPanel(controller_, clip, comparison);
+    pianoRoll_ = createPianoRollPanel(controller_, clip, comparison, timeline_.shortcuts());
     addAndMakeVisible(*pianoRoll_);
 }
 

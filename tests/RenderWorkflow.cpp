@@ -1066,9 +1066,10 @@ private:
                 bool openEnabled = false;
                 bool saveDisabled = false;
                 for (juce::PopupMenu::MenuItemIterator item(projectMenu); item.next();) {
-                    if (item.getItem().text == juce::String::fromUTF8("프로젝트 열기…")) openEnabled = item.getItem().isEnabled;
-                    if (item.getItem().text.upToFirstOccurrenceOf("\t", false, false) == juce::String::fromUTF8("저장"))
-                        saveDisabled = !item.getItem().isEnabled;
+                    const auto& entry = item.getItem();
+                    const auto label = entry.text.upToFirstOccurrenceOf("\t", false, false);
+                    if (label == juce::String::fromUTF8("프로젝트 열기…")) openEnabled = entry.isEnabled;
+                    if (label == juce::String::fromUTF8("저장")) saveDisabled = !entry.isEnabled;
                 }
                 require(openEnabled && saveDisabled, "Render listening must allow opening a project while keeping save disabled");
 

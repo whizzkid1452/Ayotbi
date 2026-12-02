@@ -79,26 +79,26 @@ long double warpSample(const AudioClip& clip, long double beat)
 long double warpedClipTicks(const AudioClip& clip, long double sample)
 {
     const auto first = clip.sourceOffset.value;
-    if (!clip.loop) return warpBeat(clip, first + sample) - warpBeat(clip, first);
+    if (!clip.loop) return warpBeat(clip, first + sample) - warpBeat(clip, static_cast<long double>(first));
 
     const auto cycle = clip.sourceLength.value;
     const auto phase = clip.loop->phase.value;
     const auto turns = std::floor((phase + sample) / cycle);
     const auto remainder = phase + sample - turns * cycle;
-    return turns * (warpBeat(clip, first + cycle) - warpBeat(clip, first))
-        + warpBeat(clip, first + remainder) - warpBeat(clip, first + phase);
+    return turns * (warpBeat(clip, static_cast<long double>(first + cycle)) - warpBeat(clip, static_cast<long double>(first)))
+        + warpBeat(clip, first + remainder) - warpBeat(clip, static_cast<long double>(first + phase));
 }
 
 long double warpedClipSample(const AudioClip& clip, long double ticks)
 {
     const auto first = clip.sourceOffset.value;
-    const auto begin = warpBeat(clip, first);
+    const auto begin = warpBeat(clip, static_cast<long double>(first));
     if (!clip.loop) return warpSample(clip, begin + ticks) - first;
 
     const auto cycle = clip.sourceLength.value;
     const auto phase = clip.loop->phase.value;
-    const auto span = warpBeat(clip, first + cycle) - begin;
-    const auto position = ticks + warpBeat(clip, first + phase) - begin;
+    const auto span = warpBeat(clip, static_cast<long double>(first + cycle)) - begin;
+    const auto position = ticks + warpBeat(clip, static_cast<long double>(first + phase)) - begin;
     const auto turns = std::floor(position / span);
     return turns * cycle + warpSample(clip, begin + position - turns * span) - first - phase;
 }
@@ -112,7 +112,7 @@ long double ticksPerSample(const Project& project, const AudioClip& clip, int sa
 
 double secondsAtTicks(const Project& project, Ticks ticks)
 {
-    return secondsAtMusicalTicks(project, ticks.value);
+    return secondsAtMusicalTicks(project, static_cast<long double>(ticks.value));
 }
 
 std::optional<Ticks> ticksAtSeconds(const Project& project, double seconds)
@@ -197,7 +197,7 @@ AudioClipEditResult planWarpMarker(const Project& project, const Id& id, Samples
     if (target && source.value != windowStart) {
         const auto start = std::ranges::lower_bound(clip.warp, Samples { windowStart }, {}, &WarpAnchor::source);
         if (start != clip.warp.end() && start->source.value != windowStart) {
-            const Ticks fixed { static_cast<std::int64_t>(std::round(warpBeat(clip, windowStart))) };
+            const Ticks fixed { static_cast<std::int64_t>(std::round(warpBeat(clip, static_cast<long double>(windowStart)))) };
             if (fixed <= std::prev(start)->beat || fixed >= start->beat)
                 return failure(id, "warp_clip_start", "이 구간은 한 틱보다 짧아 클립 시작에 마커를 고정할 수 없습니다.");
             clip.warp.insert(start, { { windowStart }, fixed });
@@ -208,7 +208,7 @@ AudioClipEditResult planWarpMarker(const Project& project, const Id& id, Samples
         if (anchor == clip.warp.end() || anchor->source != source) return failure(id, "missing_warp_marker", "삭제할 마커가 없습니다.");
         clip.warp.erase(anchor);
     } else {
-        const auto targetBeat = warpBeat(clip, windowStart) + static_cast<long double>(target->value) - clip.position.value;
+        const auto targetBeat = warpBeat(clip, static_cast<long double>(windowStart)) + static_cast<long double>(target->value) - clip.position.value;
         if (target->value < 0 || targetBeat <= 0 || targetBeat >= clip.warp.back().beat.value)
             return failure(id, "warp_target", "대상 박은 고정된 원본 시작과 끝 사이에 있어야 합니다.");
 
@@ -325,8 +325,8 @@ AudioClipEditResult planAudioCrossfade(const Project& project, const Id& first, 
 
     const auto leftStart = audioClipSecondsAtSample(project, earlier, 0);
     const auto rightStart = audioClipSecondsAtSample(project, later, 0);
-    const auto leftEnd = audioClipSecondsAtSample(project, earlier, earlier.playbackLength().value);
-    const auto rightEnd = audioClipSecondsAtSample(project, later, later.playbackLength().value);
+    const auto leftEnd = audioClipSecondsAtSample(project, earlier, static_cast<long double>(earlier.playbackLength().value));
+    const auto rightEnd = audioClipSecondsAtSample(project, later, static_cast<long double>(later.playbackLength().value));
     if (!(leftStart < rightStart && rightStart < leftEnd && leftEnd < rightEnd))
         return failure(first, "invalid_crossfade_overlap", "앞 클립의 끝과 뒤 클립의 시작이 겹치는 구간이 필요합니다.");
 

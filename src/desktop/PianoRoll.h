@@ -1,5 +1,6 @@
 #pragma once
 #include "DesktopController.h"
+#include "ShortcutSettings.h"
 #include "MidiStepCapture.h"
 
 #include <array>
@@ -7,7 +8,7 @@
 namespace ayotbi::desktop {
 class PianoRoll final : public juce::Component {
 public:
-    explicit PianoRoll(DesktopController&);
+    explicit PianoRoll(DesktopController&, const ShortcutSettings& = ShortcutSettings::defaults());
     void setClip(project::Id);
     void setComparisonClips(std::set<project::Id>);
     void setFolded(bool);
@@ -56,6 +57,7 @@ private:
     void updateAccessibleSelection(bool announce = false);
     void paintComparison(juce::Graphics&, const project::Project&, juce::Rectangle<int> visible) const;
     DesktopController& controller_;
+    const ShortcutSettings& shortcuts_;
     project::Id clipId_;
     std::set<project::Id> selected_, comparisonClips_;
     std::optional<Gesture> gesture_;

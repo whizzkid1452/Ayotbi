@@ -23,7 +23,7 @@ std::optional<TakeRange> audioRange(const Project& project, const AudioClip& cli
     if (asset == project.assets.end() || asset->second.sampleRateHz <= 0 || clip.sourceLength.value <= 0
         || clip.position.value < 0 || clip.position.value == std::numeric_limits<std::int64_t>::max()) return {};
 
-    const auto stop = audioClipSecondsAtSample(project, clip, clip.playbackLength().value);
+    const auto stop = audioClipSecondsAtSample(project, clip, static_cast<long double>(clip.playbackLength().value));
     auto end = ticksAtSeconds(project, stop);
     if (!end) return {};
 

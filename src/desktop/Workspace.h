@@ -106,6 +106,8 @@ private:
     void chooseTemplateArchive(bool archive);
     [[nodiscard]] juce::File templateFolder(const juce::String& id) const;
     void runShortcut(ShortcutAction);
+    void movePlayheadByBars(int offset);
+    void bounceSelectedTrack();
     [[nodiscard]] juce::String shortcutLabel(ShortcutAction) const;
     void selectInputTrack(const project::Id&, bool monitor);
     [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
@@ -116,13 +118,13 @@ private:
     TabLook tabLook_;
     juce::MenuBarComponent menuBar_ { this };
     DesktopController controller_;
+    ShortcutSettings shortcuts_;
     Timeline timeline_;
     std::unique_ptr<ControlCommands> controlCommands_;
     std::unique_ptr<ControlServer> controlServer_, assistantControl_;
     juce::File assistantControlDirectory_;
     SourceControlPanel sourceControl_;
     juce::ApplicationProperties preferences_;
-    ShortcutSettings shortcuts_;
     std::unique_ptr<BrowserPanel> browser_;
     std::unique_ptr<juce::Component> emptyProject_;
     ReviewsView reviews_;

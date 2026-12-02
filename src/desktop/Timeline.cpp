@@ -8,6 +8,7 @@
 #include "project/RenderPlan.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 
@@ -932,6 +933,45 @@ void Timeline::editClipRepetitions()
         }), true);
 }
 
+void Timeline::editClipSourceOffset()
+{
+    if (selected_.size() != 1 || controller_.inputActive() || controller_.automationRecording() || controller_.editingLocked()) return;
+
+    const auto source = controller_.snapshot();
+    const auto id = primary_;
+    const auto range = project::clipSourceOffset(*source.project, id);
+    if (!range || range->maximum <= 0) return;
+
+    const auto caption = [](const char* value) { return juce::String::fromUTF8(value); };
+    auto* dialog = new juce::AlertWindow(caption("클립 내용 이동"),
+        caption("타임라인의 시작과 끝을 고정한 채 클립이 읽는 원본 구간을 바꿉니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    const auto unit = range->unit == project::ClipSourceOffset::Unit::samples ? caption("샘플") : caption("틱");
+    dialog->addTextEditor("offset", juce::String(static_cast<juce::int64>(range->current)),
+        caption("원본 시작 (0~") + juce::String(static_cast<juce::int64>(range->maximum)) + " " + unit + ")");
+    auto* input = dialog->getTextEditor("offset");
+    input->setInputRestrictions(19, "0123456789");
+    const auto read = [input, limit = range->maximum]() -> std::optional<std::int64_t> {
+        const auto value = input->getText().toStdString();
+        std::int64_t offset = 0;
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, offset);
+        if (parsed.ec != std::errc {} || parsed.ptr != end || offset < 0 || offset > limit) return {};
+        return offset;
+    };
+
+    const auto apply = caption("이동");
+    dialog->addButton(apply, 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(caption("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    input->onTextChange = [dialog, apply, read] { dialog->getButton(apply)->setEnabled(read().has_value()); };
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), source, id, read](int choice) {
+            if (!safe || choice != 1) return;
+            if (const auto offset = read())
+                safe->controller_.applyClipCommands(project::planSlipClip(*source.project, id, *offset), source);
+        }), true);
+}
+
 void Timeline::showEditMenu(juce::Point<int> screenPosition)
 {
     const bool hasSelection = !selected_.empty();
@@ -939,6 +979,7 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
     const bool midiOnly = hasSelection && std::ranges::all_of(selected_, [&](const auto& id) {
         return source.project->midiClips.contains(id);
     });
+    const auto offset = selected_.size() == 1 ? project::clipSourceOffset(*source.project, primary_) : std::nullopt;
     juce::PopupMenu menu;
     menu.addItem(1, juce::String::fromUTF8("잘라내기"), hasSelection);
     menu.addItem(2, juce::String::fromUTF8("복사"), hasSelection);
@@ -946,6 +987,8 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
     menu.addItem(4, juce::String::fromUTF8("복제"), hasSelection);
     menu.addItem(7, juce::String::fromUTF8("MIDI 연결 복제"), midiOnly);
     menu.addItem(8, juce::String::fromUTF8("클립 반복…"), selected_.size() == 1);
+    menu.addItem(10, juce::String::fromUTF8("클립 내용 이동…"), offset && offset->maximum > 0
+        && !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked());
     menu.addItem(9, juce::String::fromUTF8("선택 클립 통합"), hasSelection && !controller_.busy() && !controller_.inputActive()
         && !controller_.automationRecording() && !controller_.editingLocked());
     menu.addItem(5, juce::String::fromUTF8("삭제"), hasSelection);
@@ -964,6 +1007,7 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
                 case 6: safe->selectAll(); break;
                 case 7: safe->duplicateSelected(project::MidiPasteMode::linkPattern); break;
                 case 8: safe->editClipRepetitions(); break;
+                case 10: safe->editClipSourceOffset(); break;
                 case 9:
                     safe->controller_.consolidateClips(safe->selected_, [safe](project::Id clip) {
                         if (safe) safe->selectClip(std::move(clip));

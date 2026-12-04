@@ -302,7 +302,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     timeline_.onPerformanceKey = [this](const juce::KeyPress& key) { return playComputerKey(key); };
     controlBar_.onStatus = [this](const juce::String& message) { showStatus(message); };
     import_.onClick = [this] { browser_->chooseAudio(); };
-    save_.onClick = [this] { controller_.save(); };
+    save_.onClick = [this] { save(); };
     undo_.onClick = [this] { controller_.execute(project::Undo {}); };
     redo_.onClick = [this] { controller_.execute(project::Redo {}); };
     demo_.onClick = [this] { controller_.createDemo(); };
@@ -335,6 +335,17 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
+    controller_.onChooseSaveLocation = [this](DesktopController::SaveCompletion completion) {
+        chooseSaveDestination(false, std::move(completion));
+    };
+    controller_.onProjectSavedAs = [this] {
+        const auto path = controller_.folder().getFullPathName();
+        const auto source = controller_.snapshot();
+        const auto id = juce::String(source.project->id);
+        projectPreferencesKey_ = "projectUi." + juce::URL::addEscapeChars(path + "\n" + id, true);
+        recentProjectRegistered_ = false;
+        if (activeTab_ == &render_) toolGeneration_ = source.generation;
+    };
     controller_.onTakesCommitted = [this](const std::vector<RecordedTakeSelection>& takes) {
         if (takes.empty()) return;
         const auto selected = std::ranges::find(takes, timeline_.selectedTrack(), &RecordedTakeSelection::track);
@@ -409,6 +420,8 @@ Workspace::~Workspace()
     stopTimer();
     releaseComputerKeys();
     controller_.onChange = {};
+    controller_.onChooseSaveLocation = {};
+    controller_.onProjectSavedAs = {};
     controller_.onTakesCommitted = {};
     controller_.onMissingMedia = {};
     controller_.onMissingPlugins = {};
@@ -1260,6 +1273,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             menu.addSubMenu(tr("최근 프로젝트"), recent, canOpen && recent.getNumItems() > 0);
             menu.addSeparator();
             addButton(save_, false, ShortcutAction::save);
+            addCommand("다른 이름으로 저장…", ShortcutAction::saveAs, canSave());
             add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);
             add(tr("누락 미디어 재연결"), [](Workspace& w) { w.showMissingMedia(); }, controller_.missingMedia().has_value());
             add(tr("미사용 미디어 보관함"), [](Workspace& w) {
@@ -1380,7 +1394,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             if (assistantButton_.isEnabled())
                 addCommand("AI 편집", ShortcutAction::assistant, true, assistant_ && assistantWidth_ > 0);
             add(tr("AI 편집 진단 내보내기…"), [](Workspace& w) { w.chooseAssistantDiagnosticTask(); });
-            if (assistantButton_.isEnabled()) add(tr("협업 계정…"), [](Workspace& w) {
+            add(tr("협업 계정…"), [](Workspace& w) {
                 w.showTool(createCollaborationPanel(), nullptr, tr("협업 계정"));
             });
             menu.addSeparator();
@@ -1580,7 +1594,7 @@ void Workspace::toggleRecord()
 void Workspace::openProject(const juce::File& folder)
 {
     const auto current = controller_.folder().getFullPathName();
-    if (controller_.folder().getChildFile("project.json").existsAsFile()) {
+    if (controller_.storedDocumentHash()) {
         recentProjects_.removeString(current);
         recentProjects_.insert(0, current);
     }
@@ -1605,6 +1619,35 @@ void Workspace::chooseOpenProject(bool selectFolder, juce::File startingFolder)
         }
         safe->openProject(folder);
     });
+}
+
+void Workspace::chooseSaveDestination(bool saveAs, DesktopController::SaveCompletion completion)
+{
+    if (saveChooser_ || !canSave()) return;
+
+    const auto source = controller_.snapshot();
+    const auto folder = controller_.folder();
+    const bool hasUserFolder = controller_.storedDocumentHash() && !folder.getChildFile(".local/ayotbi-workspace.json").existsAsFile();
+    auto parent = hasUserFolder ? folder.getParentDirectory()
+        : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    if (!parent.isDirectory()) parent = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    auto name = juce::File::createLegalFileName(juce::String::fromUTF8(source.project->name.c_str()));
+    if (name.isEmpty()) name = tr("새 프로젝트");
+    const auto initial = parent.getNonexistentChildFile(name, {}, false);
+    saveChooser_ = std::make_unique<juce::FileChooser>(
+        saveAs ? tr("다른 이름으로 저장") : tr("프로젝트 저장 위치 선택"), initial, "*", true, false, this);
+    saveChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer(this), folder, generation = source.generation,
+            completion = std::move(completion)](const juce::FileChooser& chooser) mutable {
+            if (!safe) return;
+
+            const auto destination = chooser.getResult();
+            safe->saveChooser_.reset();
+            if (destination == juce::File {} || safe->controller_.folder() != folder
+                || safe->controller_.snapshot().generation != generation) return;
+
+            safe->controller_.saveAs(destination, std::move(completion));
+        });
 }
 
 void Workspace::choosePackDestination()
@@ -1744,6 +1787,7 @@ void Workspace::runShortcut(ShortcutAction action)
         case Action::newEmptyProject: if (available) controller_.createProject(); break;
         case Action::openProject: if (controller_.projectOpeningAvailable()) chooseOpenProject(); break;
         case Action::save: click(save_); break;
+        case Action::saveAs: chooseSaveDestination(true); break;
         case Action::importAudio: click(import_); break;
         case Action::bounce: click(render_); break;
         case Action::undo: click(undo_); break;

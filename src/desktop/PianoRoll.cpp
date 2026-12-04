@@ -293,7 +293,7 @@ void PianoRoll::paint(juce::Graphics& g)
     const int first = std::max(0, (visible.getY() - rulerHeight) / rowHeight);
     const int last = std::min(rowCount_ - 1, (visible.getBottom() - rulerHeight) / rowHeight);
     const auto& key = source.project->musicalKey;
-    g.setFont(juce::FontOptions(10.0f));
+    g.setFont(workspaceColours::captionFont());
     for (int row = first; row <= last; ++row) {
         const int pitch = pitchRows_[static_cast<std::size_t>(row)], y = rulerHeight + row * rowHeight;
         const bool black = juce::MidiMessage::isMidiNoteBlack(pitch);
@@ -336,7 +336,8 @@ void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int hor
 {
     juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(area);
     g.setColour(workspaceColours::raised); g.fillRect(area);
-    g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(11.0f));
+    g.setColour(workspaceColours::secondary);
+    g.setFont(workspaceColours::captionFont());
     const double labelStep = std::max(1.0, std::ceil(40 / pixelsPerQuarter_));
     const double labelPixels = labelStep * pixelsPerQuarter_;
     const auto rulerOrigin = keyWidth + static_cast<double>(activePatternOffset_) * pixelsPerQuarter_

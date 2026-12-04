@@ -60,7 +60,7 @@ juce::String musicalPosition(const project::Project& project, std::int64_t ticks
     if (!bar) return {};
     const auto units = unitsOf(project, { ticks });
     const auto offset = ticks - bar->start.value;
-    return juce::String(bar->index + 1) + ". " + juce::String(offset / units.beat + 1) + ". "
+    return juce::String(project::barNumber(project, *bar)) + ". " + juce::String(offset / units.beat + 1) + ". "
         + juce::String(offset % units.beat / units.sixteenth + 1);
 }
 
@@ -69,11 +69,17 @@ std::optional<double> parseMusicalPosition(const project::Project& project, cons
     auto parts = juce::StringArray::fromTokens(input.trim(), ". :", {});
     parts.removeEmptyStrings();
     if (parts.isEmpty() || parts.size() > 3) return {};
-    for (const auto& part : parts)
-        if (!part.containsOnly("0123456789") || part.length() > 9) return {};
+    const auto barDigits = parts[0].startsWithChar('-') ? parts[0].substring(1) : parts[0];
+    if (barDigits.isEmpty() || !barDigits.containsOnly("0123456789") || barDigits.length() > 9) return {};
+    for (int index = 1; index < parts.size(); ++index)
+        if (!parts[index].containsOnly("0123456789") || parts[index].length() > 9) return {};
 
+    const auto origin = project::barAt(project, project.barOne);
+    if (!origin) return {};
+    const auto barIndex = parts[0].getLargeIntValue() + origin->index - 1;
+    if (barIndex < 0) return {};
     const auto value = [&](int index) { return index < parts.size() ? std::max<std::int64_t>(1, parts[index].getLargeIntValue()) : 1; };
-    const auto start = barStart(project, value(0) - 1);
+    const auto start = barStart(project, barIndex);
     if (!start) return {};
     const auto units = unitsOf(project, { *start });
     return static_cast<double>(*start + (value(1) - 1) * units.beat + (value(2) - 1) * units.sixteenth);

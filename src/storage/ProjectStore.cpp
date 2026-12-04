@@ -391,25 +391,8 @@ StoreResult<fs::path> ProjectStore::packDocument(const fs::path& requested, proj
     StagedDirectory staged(parent);
     ProjectStore packed(staged.path());
     packed.prepare();
-    const auto copyContent = [&](ContentKind kind, const std::string& hash) -> std::optional<StoreError> {
-        const auto copied = packed.importContent(kind, contentPath(kind, hash), cancelled);
-        if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
-        if (std::get<std::string>(copied) != hash)
-            return StoreError { "content_hash_mismatch", "Project content changed while packing", {} };
-
-        return {};
-    };
-    for (const auto& [hash, asset] : project.assets) {
-        (void)asset;
-        if (auto error = copyContent(ContentKind::audio, hash)) return *error;
-    }
-    std::set<std::string> states;
-    for (const auto& [id, plugin] : project.plugins) {
-        (void)id;
-        if (plugin.stateHash && states.insert(*plugin.stateHash).second) {
-            if (auto error = copyContent(ContentKind::pluginState, *plugin.stateHash)) return *error;
-        }
-    }
+    const auto copied = copyProjectContentTo(packed, { std::make_shared<const project::Project>(std::move(project)) }, cancelled);
+    if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
 
     atomicWrite(staged.path() / ".local/staging", staged.path() / "project.json", document);
     fs::remove_all(staged.path() / ".local");
@@ -418,6 +401,26 @@ StoreResult<fs::path> ProjectStore::packDocument(const fs::path& requested, proj
 
     staged.publish(destination);
     return destination;
+}
+
+StoreResult<std::monostate> ProjectStore::copyProjectContentTo(ProjectStore& destination,
+    const std::vector<std::shared_ptr<const project::Project>>& projects, const std::function<bool()>& cancelled) const
+{
+    std::set<std::pair<ContentKind, std::string>> references;
+    for (const auto& project : projects) {
+        for (const auto& [hash, asset] : project->assets)
+            references.emplace(ContentKind::audio, hash);
+        for (const auto& [id, plugin] : project->plugins)
+            if (plugin.stateHash) references.emplace(ContentKind::pluginState, *plugin.stateHash);
+    }
+
+    for (const auto& [kind, hash] : references) {
+        const auto copied = destination.importContent(kind, contentPath(kind, hash), cancelled);
+        if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
+        if (std::get<std::string>(copied) != hash)
+            return StoreError { "content_hash_mismatch", "Project content changed while copying", {} };
+    }
+    return std::monostate {};
 }
 
 StoreResult<std::vector<ArchivedAudio>> ProjectStore::archivedAudio()

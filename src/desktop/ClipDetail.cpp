@@ -3,6 +3,7 @@
 #include "TrackColour.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -22,7 +23,7 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     getProperties().set("detailFlexible", true);
     getProperties().set("detailMinimumHeight", 160);
     for (auto* component : std::initializer_list<juce::Component*> { &heading_, &info_, &gainLabel_, &fadeInLabel_, &fadeOutLabel_,
-             &hint_, &startLabel_, &endLabel_, &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &warp_, &chooser_ })
+             &hint_, &startLabel_, &endLabel_, &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &crossfade_, &sampleTiming_, &warp_, &normalize_, &slip_, &chooser_ })
         addChildComponent(component);
 
     heading_.setFont(strongFont(labelSize));
@@ -70,6 +71,10 @@ ClipDetail::ClipDetail(DesktopController& controller, Timeline& timeline) : cont
     fadeIn_.setTooltip(tr("페이드 인 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
     fadeOut_.setTooltip(tr("페이드 아웃 길이(밀리초) · 드래그하거나 더블클릭해 입력합니다."));
 
+    slip_.onClick = [this] { timeline_.editClipSourceOffset(); };
+    slip_.setTooltip(tr("타임라인 위치와 길이를 유지하며 읽을 원본 구간을 바꿉니다."));
+    normalize_.onClick = [this] { normalizePeak(); };
+    normalize_.setTooltip(tr("클립에서 사용한 원본 샘플의 피크를 기준으로 클립 게인을 맞춥니다."));
     warp_.onClick = [this] { editWarpMarker(); };
     warp_.setTooltip(tr("원본 샘플을 곡의 박에 고정하거나 이웃 마커 사이에서 이동합니다."));
     sampleTiming_.onClick = [this] { editSampleAdjustment(); };
@@ -128,6 +133,8 @@ void ClipDetail::refresh()
     crossfade_.setVisible(multiple);
     sampleTiming_.setVisible(audio && !linkedAudio);
     warp_.setVisible(audio && !linkedAudio);
+    normalize_.setVisible(audio && !linkedAudio);
+    slip_.setVisible(audio && !linkedAudio);
     hint_.setVisible(none);
     chooser_.setVisible(none);
 
@@ -190,6 +197,9 @@ void ClipDetail::refresh()
     fadeOut_.setValue((end - fadeOutAt) * 1000.0);
     for (auto* component : std::initializer_list<juce::Component*> { &start_, &end_, &gain_, &fadeIn_, &fadeOut_, &split_, &erase_, &sampleTiming_, &warp_ })
         component->setEnabled(editable);
+    normalize_.setEnabled(editable && !controller_.busy());
+    const auto sourceOffset = project::clipSourceOffset(project, primary);
+    slip_.setEnabled(editable && sourceOffset && sourceOffset->maximum > 0);
     resized();
     repaint();
 }
@@ -214,6 +224,40 @@ void ClipDetail::applyGain(double value)
 {
     const auto primary = timeline_.selectedClip();
     controller_.editClip(project::GainAudioClip { primary, std::round(value * 100.0) / 100.0 }, controller_.snapshot());
+}
+
+void ClipDetail::normalizePeak()
+{
+    const auto source = controller_.snapshot();
+    const auto id = timeline_.selectedClip();
+    if (!source.project->audioClips.contains(id)) return;
+
+    auto* dialog = new juce::AlertWindow(tr("클립 피크 정규화"),
+        tr("원본 샘플의 피크로 클립 게인을 계산합니다. 페이드, 피치, 플러그인 처리 전의 값입니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    dialog->addTextEditor("target", "-1", tr("목표 피크 (-60~0 dBFS)"));
+    auto* input = dialog->getTextEditor("target");
+    input->setInputRestrictions(8, "-0123456789.");
+    const auto readTarget = [input]() -> std::optional<double> {
+        auto value = input->getText();
+        if (value.startsWithChar('-')) value = value.substring(1);
+        if (!value.containsAnyOf("0123456789") || !value.containsOnly("0123456789.")
+            || value.indexOfChar('.') != value.lastIndexOfChar('.')) return {};
+
+        const auto target = input->getText().getDoubleValue();
+        if (target < -60.0 || target > 0.0) return {};
+        return target;
+    };
+
+    const auto apply = tr("정규화");
+    dialog->addButton(apply, 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(tr("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    input->onTextChange = [dialog, apply, readTarget] { dialog->getButton(apply)->setEnabled(readTarget().has_value()); };
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), id, readTarget](int choice) {
+            if (!safe || choice != 1) return;
+            if (const auto target = readTarget()) safe->controller_.normalizeAudioClipPeak(id, *target);
+        }), true);
 }
 
 void ClipDetail::applyEdge(project::ClipEdge edge, double target)
@@ -424,11 +468,16 @@ void ClipDetail::resized()
     }
     area.removeFromTop(12);
     auto actions = area.removeFromTop(controlHeight);
-    for (auto* button : { &split_, &crossfade_, &erase_, &sampleTiming_, &warp_ }) {
+    const std::array buttons { &split_, &crossfade_, &erase_, &sampleTiming_, &warp_, &normalize_, &slip_ };
+    auto remaining = static_cast<int>(std::count_if(buttons.begin(), buttons.end(),
+        [](const auto* button) { return button->isVisible(); }));
+    for (auto* button : buttons) {
         if (!button->isVisible()) continue;
-        const int desired = button == &split_ || button == &sampleTiming_ ? 130 : button == &erase_ ? 54 : 94;
-        button->setBounds(actions.removeFromLeft(desired));
+        const int desired = button == &split_ || button == &sampleTiming_ || button == &normalize_ ? 130 : button == &erase_ ? 54 : 94;
+        const auto buttonWidth = std::max(0, (actions.getWidth() - (remaining - 1) * 6) / remaining);
+        button->setBounds(actions.removeFromLeft(std::min(desired, buttonWidth)));
         actions.removeFromLeft(6);
+        --remaining;
     }
 }
 

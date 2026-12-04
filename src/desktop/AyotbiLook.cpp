@@ -74,7 +74,7 @@ AyotbiLook::AyotbiLook()
     setColour(juce::Slider::textBoxBackgroundColourId, raised);
     setColour(juce::Slider::textBoxOutlineColourId, separator);
 #if JUCE_MAC
-    setColour(juce::PopupMenu::backgroundColourId, surface.withAlpha(0.72f));
+    setColour(juce::PopupMenu::backgroundColourId, surface.withAlpha(0.5f));
 #else
     setColour(juce::PopupMenu::backgroundColourId, surface);
 #endif
@@ -99,7 +99,7 @@ AyotbiLook::AyotbiLook()
 
 juce::Font AyotbiLook::getTextButtonFont(juce::TextButton&, int buttonHeight)
 {
-    return juce::Font(juce::FontOptions(juce::jmin(bodySize, static_cast<float>(buttonHeight) * 0.55f)));
+    return juce::Font(bodyFont().withHeight(juce::jmin(bodySize, static_cast<float>(buttonHeight) * 0.65f)));
 }
 
 void AyotbiLook::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& backgroundColour,

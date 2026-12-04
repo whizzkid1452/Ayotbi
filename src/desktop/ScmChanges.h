@@ -4,6 +4,7 @@
 #include "project/Editor.h"
 
 #include <juce_core/juce_core.h>
+#include <nlohmann/json_fwd.hpp>
 
 namespace ayotbi::desktop {
 
@@ -18,6 +19,7 @@ struct ChangeRow {
 
 [[nodiscard]] std::vector<ChangeRow> summariseChanges(const std::vector<project::MusicChange>&, const project::Project& current);
 [[nodiscard]] juce::String objectKindName(project::MusicObjectKind);
+[[nodiscard]] nlohmann::json summariseCommitChanges(const std::vector<project::MusicChange>&, bool firstCommit);
 
 // Edit commands that return one object (with its folded children) to the state recorded at HEAD.
 // The editor validates the result; a revert that would leave dangling references is rejected there.

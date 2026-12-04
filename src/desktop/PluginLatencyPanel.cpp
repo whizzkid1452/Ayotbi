@@ -360,7 +360,7 @@ public:
             timerCallback();
         };
         undo_.onClick = [this] { controller_.execute(project::Undo {}); timerCallback(); }; redo_.onClick = [this] { controller_.execute(project::Redo {}); timerCallback(); };
-        play_.onClick = [this] { controller_.playPause(); timerCallback(); }; save_.onClick = [this] { controller_.save(); timerCallback(); };
+        play_.onClick = [this] { controller_.playPause(); timerCallback(); }; save_.onClick = [this] { controller_.requestSave(); timerCallback(); };
         for (auto* duplicate : std::initializer_list<juce::Component*> { &undo_, &redo_, &play_, &save_, &status_ }) duplicate->setVisible(false);
         tracks_.setTooltip(text("장치 체인을 볼 트랙입니다. 편곡에서 트랙을 선택해도 바뀝니다."));
         scan_.setTooltip(text("VST3 오디오 효과를 검사해 목록에 추가합니다."));

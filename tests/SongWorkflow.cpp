@@ -1,6 +1,8 @@
 #include "SongWorkflow.h"
 
 #include "desktop/DesktopController.h"
+#include "desktop/RenderPanel.h"
+#include "desktop/Timeline.h"
 #include "project/TimeGrid.h"
 #include "render/RenderJob.h"
 #include "storage/JuceFilePath.h"
@@ -86,7 +88,7 @@ public:
     {
         try {
             require(root_.createDirectory().wasOk() && output_.createDirectory().wasOk(), "Cannot create song workflow fixture");
-            controller_ = std::make_unique<DesktopController>(song_, root_.getChildFile("catalogue.xml"));
+            controller_ = std::make_unique<DesktopController>(draft_, root_.getChildFile("catalogue.xml"));
             require(controller_->snapshot().project->tracks.empty(), "Song workflow did not start blank");
             makeAudio(root_.getChildFile("Rhythm.wav"));
             makeMidi(root_.getChildFile("Keys.mid"));
@@ -107,7 +109,8 @@ public:
 private:
     enum class Phase {
         audio, midi, instrument, presetSaved, presetEdited, presetApplied, wrongPresetRejected,
-        saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered
+        saveAndRender, finalReopen, productionSaved, productionReopened, productionRendered, rulerRangeRendered,
+        rejectedSaveAs, savedCopy, updatedCopy
     };
 
     void arrangeAudio()
@@ -171,11 +174,23 @@ private:
         require(controller_->hasTrackInstrument(midiTrack_, source), "VST3 instrument was not connected: " + controller_->status().toStdString());
         require(controller_->editMixer(midiTrack_, { -4.0 }, source), "Cannot mix the instrument track");
 
-        settings_.endSeconds = project::projectEndSeconds(*controller_->snapshot().project);
+        const auto sourceAfterMix = controller_->snapshot();
+        settings_.endSeconds = project::projectEndSeconds(*sourceAfterMix.project);
         settings_.stems = { audioTrack_, midiTrack_ };
         require(std::abs(settings_.endSeconds - 3.0) < 0.000001, "Song arrangement length differs");
         controller_->exportAudio(settings_, output_);
         require(!controller_->rendering() && controller_->lastRenderFolder() == juce::File {}, "Unsaved song reached the render worker");
+
+        controller_->onChooseSaveLocation = [this](DesktopController::SaveCompletion) { firstSaveLocationRequested_ = true; };
+        controller_->requestSave();
+        require(firstSaveLocationRequested_ && controller_->dirty() && controller_->folder() == draft_
+            && controller_->snapshot().project == sourceAfterMix.project && !draft_.getChildFile("project.json").exists(),
+            "Cancelling first Save should preserve the draft");
+
+        controller_->onChooseSaveLocation = [this](DesktopController::SaveCompletion completion) {
+            controller_->saveAs(song_, std::move(completion));
+        };
+        firstProjectId_ = sourceAfterMix.project->id;
         renderSong();
     }
 
@@ -291,10 +306,68 @@ private:
         phase_ = Phase::productionSaved;
     }
 
+    void exportRulerRange()
+    {
+        auto panel = createRenderPanel(*controller_);
+        juce::TextEditor* parent = nullptr;
+        juce::TextButton* exportButton = nullptr;
+        for (auto* child : panel->getChildren()) {
+            if (child->getTitle() == juce::String::fromUTF8("렌더 출력 부모 폴더 경로"))
+                parent = dynamic_cast<juce::TextEditor*>(child);
+            if (auto* button = dynamic_cast<juce::TextButton*>(child);
+                button && button->getButtonText() == juce::String::fromUTF8("WAV 내보내기"))
+                exportButton = button;
+        }
+        require(parent && exportButton && exportButton->isEnabled() && exportButton->onClick,
+            "Render panel is missing the mix export action");
+
+        Timeline timeline(*controller_);
+        timeline.refresh(1100, 450);
+        const auto pointAt = [&](double seconds) {
+            return juce::Point<float> { Timeline::headerWidth + static_cast<float>(timeline.zoom() * seconds), 8.0f };
+        };
+        const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                now, down, now, 1, position != down);
+        };
+
+        const auto begin = pointAt(0.75), end = pointAt(1.5);
+        timeline.mouseDown(event(begin, begin));
+        timeline.mouseUp(event(begin, begin));
+        require(!controller_->playbackLoop() && std::abs(controller_->positionSeconds() - 0.75) < 0.001,
+            "Clicking the upper ruler did not seek without selecting a range");
+
+        const auto source = controller_->snapshot();
+        timeline.mouseDown(event(end, end));
+        timeline.mouseDrag(event(begin, end));
+        timeline.mouseUp(event(begin, end));
+        require(controller_->playbackLoop() == PlaybackLoop { { 1440 }, { 2400 }, true }
+            && controller_->snapshot().revision == source.revision, "Dragging the upper ruler did not select the range");
+
+        parent->setText(output_.getFullPathName());
+        exportButton->onClick();
+        require(controller_->rendering(), "The ruler range did not reach the render worker");
+        phase_ = Phase::rulerRangeRendered;
+    }
+
+    void trySaveAs()
+    {
+        const auto source = controller_->snapshot();
+        const auto track = source.project->audioClips.begin()->second.trackId;
+        require(controller_->renameTrack(track, "Edited copy", source), "Cannot make the unsaved change before Save As");
+        require(controller_->setPlaybackLoop({ 480 }, { 1440 }, true), "Cannot prepare the loop before Save As");
+        require(blocked_.createDirectory().wasOk()
+            && blocked_.getChildFile("keep.txt").replaceWithText("existing"), "Cannot prepare the existing destination");
+        controller_->saveAs(blocked_);
+        phase_ = Phase::rejectedSaveAs;
+    }
+
     void timerCallback() override
     {
         try {
-            require(juce::Time::getMillisecondCounterHiRes() - start_ < 45000, "Song workflow timed out: " + controller_->status().toStdString());
+            require(juce::Time::getMillisecondCounterHiRes() - start_ < 55000, "Song workflow timed out: " + controller_->status().toStdString());
             if (controller_->busy() || controller_->recoveryWriting()) return;
 
             require(!controller_->audioDeviceOpen(), "Offline song editing or render opened a physical audio device");
@@ -351,6 +424,9 @@ private:
                 require(!controller_->dirty() && controller_->storedDocumentHash().has_value(),
                     "Song save failed: " + controller_->status().toStdString());
                 saved_ = stored(storage::ProjectStore(song_.getFullPathName().toStdString()).load());
+                require(controller_->folder() == song_ && saved_.project.id == firstProjectId_
+                    && controller_->canUndo() && !draft_.getChildFile("project.json").exists(),
+                    "First Save did not adopt the chosen folder");
                 const bool changingMeter = meterIndex_ == meters.size();
                 const auto [numerator, denominator] = changingMeter ? meters.front() : meters[meterIndex_];
                 const auto& meter = saved_.project.timeSignatures.front();
@@ -411,8 +487,63 @@ private:
                     "WAV does not match the reopened song");
                 const auto wav = readWav(folder.getChildFile("mix.wav"), static_cast<int>(verified.plan.frames));
                 require(wav.getRMSLevel(0, 5000, 10000) > 0.02f, "The reopened production WAV is silent");
+                lastVerifiedFolder_ = folder;
+                exportRulerRange();
+                break;
+            }
+            case Phase::rulerRangeRendered: {
+                const auto folder = controller_->lastRenderFolder();
+                require(folder.isDirectory() && folder != lastVerifiedFolder_,
+                    "Exporting the ruler range failed: " + controller_->renderStatus().toStdString());
+                const auto range = render::verifyPackage(folder);
+                require(range.sourceDocumentHash == saved_.documentHash
+                    && range.plan.settings.beginSeconds == 0.75 && range.plan.settings.endSeconds == 1.5
+                    && range.plan.firstFrame == 36000 && range.plan.frames == 36000,
+                    "The exported WAV did not match the ruler range across the tempo change");
+                (void)readWav(folder.getChildFile("mix.wav"), 36000);
+                trySaveAs();
+                break;
+            }
+            case Phase::rejectedSaveAs: {
+                const auto original = stored(storage::ProjectStore(storage::filePath(song_)).load());
+                require(controller_->folder() == song_ && original.documentHash == saved_.documentHash && controller_->dirty()
+                    && !blocked_.getChildFile("project.json").exists() && blocked_.getChildFile("keep.txt").loadFileAsString() == "existing",
+                    "A conflicting Save As changed the original or cleared its edits");
+                controller_->saveAs(copy_);
+                phase_ = Phase::savedCopy;
+                break;
+            }
+            case Phase::savedCopy: {
+                const auto copy = stored(storage::ProjectStore(storage::filePath(copy_)).load());
+                const auto original = stored(storage::ProjectStore(storage::filePath(song_)).load());
+                const auto loop = controller_->playbackLoop();
+                require(controller_->folder() == copy_ && !controller_->dirty() && copy.project.name == copy_.getFileName().toStdString()
+                    && copy.project.id != original.project.id && original.documentHash == saved_.documentHash,
+                    "Save As did not adopt an independent project or changed the original");
+                const auto track = copy.project.audioClips.begin()->second.trackId;
+                require(copy.project.tracks.at(track).name == "Edited copy" && !copy.project.assets.empty()
+                    && !copy.project.plugins.empty() && copy.project.plugins.at(presetPlugin_).stateHash.has_value(),
+                    "Save As lost a live edit, audio or plugin state");
+                require(loop && loop->begin.value == 480 && loop->end.value == 1440 && loop->enabled,
+                    "Save As lost the active loop");
+                require(controller_->execute(project::Undo {}) && controller_->snapshot().project->id == copy.project.id
+                    && controller_->snapshot().project->name == copy.project.name
+                    && controller_->snapshot().project->tracks.at(track).name != "Edited copy"
+                    && controller_->execute(project::Redo {}) && controller_->snapshot().project->tracks.at(track).name == "Edited copy",
+                    "Save As did not preserve Undo and Redo under the new name");
+                require(controller_->renameTrack(track, "Saved in copy", controller_->snapshot()), "Cannot edit the new project");
+                controller_->requestSave();
+                phase_ = Phase::updatedCopy;
+                break;
+            }
+            case Phase::updatedCopy: {
+                const auto copy = stored(storage::ProjectStore(storage::filePath(copy_)).load());
+                const auto original = stored(storage::ProjectStore(storage::filePath(song_)).load());
+                const auto track = copy.project.audioClips.begin()->second.trackId;
+                require(!controller_->dirty() && copy.project.tracks.at(track).name == "Saved in copy"
+                    && original.documentHash == saved_.documentHash, "Ordinary Save updated the wrong folder after Save As");
                 stopTimer();
-                completion_(true, "Blank song to verified WAV passed: tempo-matched sample, edited and repeated MIDI, consolidation, Undo/Redo, save, reopen and export with VST3");
+                completion_(true, "Song save, reopen, Save As with audio and VST3, and selected ruler range export passed");
                 break;
             }
             }
@@ -424,9 +555,10 @@ private:
 
     std::function<void(bool, juce::String)> completion_;
     const juce::File root_ = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-song-" + juce::Uuid().toString());
-    const juce::File song_ = root_.getChildFile("song"), output_ = root_.getChildFile("exports");
+    const juce::File draft_ = root_.getChildFile("draft"), song_ = root_.getChildFile("song"), output_ = root_.getChildFile("exports"),
+        copy_ = root_.getChildFile(juce::String::fromUTF8("다른 이름의 곡")), blocked_ = root_.getChildFile("existing");
     std::unique_ptr<DesktopController> controller_;
-    project::Id audioTrack_, midiTrack_, presetPlugin_, presetParameter_;
+    project::Id audioTrack_, midiTrack_, presetPlugin_, presetParameter_, firstProjectId_;
     const juce::File presetFile_ = root_.getChildFile("original.ayotbi-preset"), wrongPreset_ = root_.getChildFile("wrong.ayotbi-preset");
     std::shared_ptr<const project::Project> presetApplied_;
     double originalGain_ = 0.0;
@@ -435,6 +567,7 @@ private:
     project::RenderSettings settings_;
     juce::File lastVerifiedFolder_;
     std::size_t meterIndex_ = 0;
+    bool firstSaveLocationRequested_ = false;
     Phase phase_ = Phase::audio;
     const double start_ = juce::Time::getMillisecondCounterHiRes();
 };

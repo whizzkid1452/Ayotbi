@@ -256,7 +256,8 @@ inline constexpr int instrumentOutputProjectSchema = 11;
 inline constexpr int frozenTrackProjectSchema = 12;
 inline constexpr int drumPadProjectSchema = 13;
 inline constexpr int manualWarpProjectSchema = 14;
-inline constexpr int latestProjectSchema = manualWarpProjectSchema;
+inline constexpr int barOriginProjectSchema = 15;
+inline constexpr int latestProjectSchema = barOriginProjectSchema;
 inline constexpr double minSampleBpm = 20.0, maxSampleBpm = 300.0;
 inline constexpr int maxSampleTranspose = 48;
 
@@ -282,6 +283,7 @@ struct Project {
     std::map<Id, TakeGroup> takeGroups;
     std::optional<MusicalKey> musicalKey;
     std::map<Id, TrackFolder> trackFolders;
+    Ticks barOne {};
     bool operator==(const Project&) const = default;
 };
 

@@ -48,17 +48,36 @@ $sine = Join-Path $stage "Plugins\Ayotbi Sine.vst3"
 if (-not (Test-Path -LiteralPath $sine -PathType Container)) { throw "번들 Sine 플러그인이 없습니다." }
 $buildInfo = Invoke-Checked (Join-Path $stage "ayotbi-build-info.exe") @() | Out-String
 $tools = Invoke-Checked (Join-Path $stage "ayotbi-version.exe") @("tools") | Out-String
-$scan = Invoke-Checked (Join-Path $stage "Ayotbi Plugin Probe.exe") @("--scan", "--format", "VST3", "--candidate", $sine) | Out-String
 $buildInfo | Set-Content -LiteralPath (Join-Path $output "build-info.json") -Encoding UTF8
 $tools | Set-Content -LiteralPath (Join-Path $output "git-tools.json") -Encoding UTF8
-$scan | Set-Content -LiteralPath (Join-Path $output "sine-scan.json") -Encoding UTF8
+
+$scanPath = Join-Path $output "sine-scan.json"
+$scanErrors = [System.IO.Path]::GetTempFileName()
+try {
+    # The probe uses the Windows GUI subsystem, so collect its streams and exit code explicitly.
+    $probe = Join-Path $stage "Ayotbi Plugin Probe.exe"
+    $probeArguments = @("--scan", "--format", "VST3", "--candidate", ('"{0}"' -f $sine))
+    $process = Start-Process -FilePath $probe -ArgumentList $probeArguments -NoNewWindow -PassThru -Wait `
+        -RedirectStandardOutput $scanPath -RedirectStandardError $scanErrors
+    $scan = Get-Content -LiteralPath $scanPath -Raw
+    if ($process.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($scan)) {
+        $errorOutput = Get-Content -LiteralPath $scanErrors -Raw
+        throw "Sine 검색 보고서를 받지 못했습니다. (종료 코드 $($process.ExitCode)) $scan $errorOutput"
+    }
+} finally {
+    Remove-Item -LiteralPath $scanErrors
+}
+
 $scanReport = $scan | ConvertFrom-Json
+if (-not $scanReport -or -not $scanReport.PSObject.Properties["results"] -or -not $scanReport.PSObject.Properties["failedCandidates"]) {
+    throw "Sine 검색 보고서 형식이 올바르지 않습니다. $scan"
+}
 $sineFound = $scanReport.results |
     Where-Object { $_.status -eq "passed" } |
     ForEach-Object { $_.plugins } |
     Where-Object { $_.name -eq "Ayotbi Sine" -and $_.status -eq "passed" }
 if (-not ($tools | ConvertFrom-Json).found -or $scanReport.failedCandidates -or -not $sineFound) {
-    throw "설치 후보에서 Git·LFS 또는 Sine 검색에 실패했습니다."
+    throw "설치 후보에서 Git/LFS 또는 Sine 검색에 실패했습니다."
 }
 
 $version = ($buildInfo | ConvertFrom-Json).version

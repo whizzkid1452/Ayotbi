@@ -1,4 +1,5 @@
 #include "SnapshotSave.h"
+#include "FileIO.h"
 
 #include <cmath>
 #include <exception>
@@ -123,5 +124,44 @@ StoreResult<SavedProjectSnapshot> saveProjectSnapshot(const CapturedProjectSnaps
     auto saved = store.save(std::get<project::ProjectSnapshot>(prepared), std::move(expectedDocumentHash));
     if (const auto* error = std::get_if<StoreError>(&saved)) return *error;
     return SavedProjectSnapshot { std::get<SaveResult>(std::move(saved)).documentHash, captured.source };
+}
+
+StoreResult<StoredProject> saveProjectCopy(const CapturedProjectSnapshot& captured,
+    const project::ProjectSnapshot& activeAtDispatch, const ProjectStore& source, const ProjectCopyDestination& destination)
+{
+    if (!sameSnapshot(captured.source, activeAtDispatch)) return stale();
+
+    namespace fs = std::filesystem;
+    try {
+        const auto folder = fs::absolute(destination.folder).lexically_normal();
+        const auto parent = folder.parent_path();
+        detail::rejectSymlink(parent);
+        detail::rejectSymlink(folder);
+        if (!fs::is_directory(parent) || fs::exists(folder))
+            return StoreError { "copy_destination", "Choose a new project name in an existing folder", {} };
+
+        detail::StagedDirectory staged(parent);
+        ProjectStore output(staged.path());
+        const auto copied = source.copyProjectContentTo(output, destination.retainedProjects, destination.cancelled);
+        if (const auto* error = std::get_if<StoreError>(&copied)) return *error;
+
+        auto prepared = materialiseProjectSnapshot(captured, activeAtDispatch, output);
+        if (const auto* error = std::get_if<StoreError>(&prepared)) return *error;
+        auto snapshot = std::get<project::ProjectSnapshot>(std::move(prepared));
+        auto document = *snapshot.project;
+        document.id = destination.identity.id;
+        document.name = destination.identity.name;
+        snapshot.project = std::make_shared<const project::Project>(document);
+
+        auto saved = output.save(snapshot, {});
+        if (const auto* error = std::get_if<StoreError>(&saved)) return *error;
+        if (destination.cancelled && destination.cancelled())
+            return StoreError { "cancelled", "Project copy cancelled", {} };
+
+        staged.publish(folder);
+        return StoredProject { std::move(document), std::get<SaveResult>(std::move(saved)).documentHash };
+    } catch (const std::exception& error) {
+        return StoreError { "storage_io", error.what(), {} };
+    }
 }
 }

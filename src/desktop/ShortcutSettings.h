@@ -12,7 +12,7 @@ enum class ShortcutAction {
     forward, fastRewind, fastForward, goToPosition, cycle,
     cycleFromSelection, goToLeftLocator, goToRightLocator, metronome, autopunch,
     addMarker, addMarkerExact, previousMarker, nextMarker,
-    newProject, newEmptyProject, openProject, save, importAudio,
+    newProject, newEmptyProject, openProject, save, saveAs, importAudio,
     bounce, undo, redo, selectAll, deselectAll,
     invertSelection, deleteSelection, cut, copy, paste,
     repeatSelection, splitAtPlayhead, previousItem, nextItem, nudgeLeft,

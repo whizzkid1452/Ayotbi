@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Ayotbi VERSION 0.1.4 LANGUAGES C CXX)
+project(Ayotbi VERSION 0.1.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -144,6 +144,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(ayotbi-control PRIVATE ayotbi_control_wire)
 
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
+        src/desktop/AudioClipPeak.cpp
         src/desktop/AssistantPanel.cpp src/desktop/AssistantDiagnostics.cpp src/desktop/ControlServer.cpp src/desktop/ControlCommands.cpp src/control/EditCommands.cpp
         src/desktop/DesktopController.cpp
         src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
@@ -230,6 +231,13 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(AyotbiRenderWorker PRIVATE ayotbi_session tracktion::tracktion_engine juce::juce_cryptography
         nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
     add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
+
+    add_custom_target(dev-staging
+        COMMAND "${CMAKE_COMMAND}" -E env "AYOTBI_COLLABORATION_ORIGIN=https://samat.studio" "$<TARGET_FILE:Ayotbi>"
+        DEPENDS Ayotbi
+        USES_TERMINAL
+        VERBATIM
+    )
 
     set(ayotbi_package_tools ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control)
     set(ayotbi_sine_package "${CMAKE_CURRENT_BINARY_DIR}/AyotbiSine_artefacts/$<CONFIG>/VST3/Ayotbi Sine.vst3")

@@ -23,6 +23,7 @@ private:
     void applyEdge(project::ClipEdge, double target);
     void editSampleAdjustment();
     void editWarpMarker();
+    void normalizePeak();
 
     DesktopController& controller_;
     Timeline& timeline_;
@@ -36,7 +37,8 @@ private:
     DragNumberField fadeIn_ { juce::String::fromUTF8("페이드 인 ms") }, fadeOut_ { juce::String::fromUTF8("페이드 아웃 ms") };
     juce::TextButton split_ { juce::String::fromUTF8("재생 위치에서 분할") }, erase_ { juce::String::fromUTF8("삭제") },
         crossfade_ { juce::String::fromUTF8("크로스페이드") }, sampleTiming_ { juce::String::fromUTF8("템포 추종·전조…") },
-        warp_ { juce::String::fromUTF8("Warp 마커…") };
+        warp_ { juce::String::fromUTF8("Warp 마커…") }, normalize_ { juce::String::fromUTF8("피크 정규화…") },
+        slip_ { juce::String::fromUTF8("내용 이동…") };
     juce::ComboBox chooser_;
     std::vector<project::Id> choices_;
     juce::Colour colour_;

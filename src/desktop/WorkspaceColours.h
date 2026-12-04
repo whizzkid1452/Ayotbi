@@ -57,10 +57,10 @@ inline const std::array<juce::Colour, 16> trackPalette {
 [[nodiscard]] inline juce::Colour trackColour(std::size_t index) { return trackPalette[index % trackPalette.size()]; }
 
 // Type scale. Only these four sizes are used.
-inline constexpr float captionSize = 11.0f;
-inline constexpr float bodySize = 12.0f;
-inline constexpr float labelSize = 13.0f;
-inline constexpr float titleSize = 15.0f;
+inline constexpr float captionSize = 13.0f;
+inline constexpr float bodySize = 14.0f;
+inline constexpr float labelSize = 15.0f;
+inline constexpr float titleSize = 17.0f;
 
 [[nodiscard]] inline juce::FontOptions captionFont() { return juce::FontOptions(captionSize); }
 [[nodiscard]] inline juce::FontOptions bodyFont() { return juce::FontOptions(bodySize); }

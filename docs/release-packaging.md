@@ -33,7 +33,7 @@ packaging/package-macos.sh build/macos-release .local/ayotbi-macos-release --not
 ```
 
 1. 첫 자동 업데이트 지원 버전은 DMG로 한 번 설치한다. 다음 릴리스부터 `CMakeLists.txt`의 `project(Ayotbi VERSION …)` 값을 이전 릴리스보다 높인다. 이 값이 앱의 `CFBundleVersion`에 반영된다.
-2. 공증과 스테이플링을 끝낸 DMG로 Sparkle의 `generate_appcast`를 실행한다. 업데이트 목록에는 다운로드 주소와 파일의 EdDSA 서명이 들어간다. 개인키는 배포 환경의 키체인이나 비밀 저장소에 둔다.
+2. 최종 DMG로 Sparkle의 `generate_appcast`를 실행한다. 업데이트 목록에는 다운로드 주소와 파일의 EdDSA 서명이 들어간다. 개인키는 배포 환경의 키체인이나 비밀 저장소에 둔다. Developer ID로 배포할 때는 공증과 스테이플링을 먼저 마친다. 기존 macOS 베타 채널은 임시 코드 서명이 적용된 앱을 기존 Sparkle 키로 검증한 뒤 배포할 수 있다. 이 경우 macOS의 첫 실행 확인 절차가 적용될 수 있다.
 3. 버전이 포함된 DMG를 먼저 게시하고, 다운로드를 확인한 뒤 `SUFeedURL`에 해당하는 `appcast.xml`을 갱신한다. 비공개 저장소를 사용하는 경우 앱 사용자가 읽을 수 있는 HTTPS 배포 주소를 사용한다.
 
 자동 업데이트를 지원하는 앱은 시작할 때 새 버전을 확인하고, 준비된 업데이트는 앱이 종료될 때 설치된다. 다음 실행부터 새 버전이 열리며, **도구 → 업데이트 확인…**으로도 확인할 수 있다. 종료 요청은 기존 프로젝트 확인을 거친다. 배포 전에는 이전 설치본에서 다운로드한 다음 앱을 종료하고, 같은 설치 경로에서 새 버전이 실행되는지 확인한다. [Sparkle 설정](https://sparkle-project.org/documentation/customization/) · [업데이트 게시](https://sparkle-project.org/documentation/publishing/)

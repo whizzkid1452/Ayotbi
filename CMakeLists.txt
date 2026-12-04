@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Ayotbi VERSION 0.1.10 LANGUAGES C CXX)
+project(Ayotbi VERSION 0.1.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -147,7 +147,7 @@ if(AYOTBI_BUILD_DESKTOP)
         src/desktop/AudioClipPeak.cpp
         src/desktop/AssistantPanel.cpp src/desktop/AssistantDiagnostics.cpp src/desktop/ControlServer.cpp src/desktop/ControlCommands.cpp src/control/EditCommands.cpp
         src/desktop/DesktopController.cpp
-        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
+        src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/TimelineClipDrop.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
         src/desktop/MixerController.cpp src/desktop/MixerPanel.cpp src/desktop/RoutingPanel.cpp src/desktop/MidiController.cpp src/desktop/MidiFileExchange.cpp
         src/desktop/AutomationController.cpp src/desktop/AutomationPanel.cpp src/desktop/AutomationCurveView.cpp
         src/desktop/PluginController.cpp src/desktop/PresetController.cpp src/desktop/PluginLatencyPanel.cpp src/desktop/NativePluginEditor.cpp src/desktop/RecoveryController.cpp src/desktop/RecoveryPanel.cpp src/desktop/MediaRepairPanel.cpp

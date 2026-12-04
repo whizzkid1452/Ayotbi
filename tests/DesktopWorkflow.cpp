@@ -56,6 +56,7 @@ private:
                     require(controller_.execute(project::Redo {}) && controller_.snapshot().project->tracks.size() == 2, "Import Redo lost tracks");
                     verifyGestures();
                     verifyMidiClipGestures();
+                    verifyRegionDrop();
                     verifyMidiGestures();
                     verifyMidiClipTrimSplit();
                     verifyMidiFileExchange();
@@ -1182,6 +1183,133 @@ private:
         require(controller_.snapshot().revision == before.revision + 1, "Stale drag committed over a newer edit");
         require(controller_.snapshot().project->audioClips.at(clipId) == clip->second, "Stale drag changed the clip");
         undo();
+    }
+
+    void verifyRegionDrop()
+    {
+        const auto original = controller_.snapshot();
+        const auto& project = *original.project;
+        const auto clipId = std::ranges::find_if(project.audioClips, [&](const auto& entry) {
+            return entry.second.trackId == project.trackOrder.front();
+        })->first;
+        const auto originalGrid = controller_.gridDivision();
+        controller_.setGridDivision(project::GridDivision::bar);
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 520);
+        const auto& clip = project.audioClips.at(clipId);
+        const auto x = static_cast<float>(Timeline::headerWidth + timeline.zoom()
+            * project::secondsAtTicks(project, clip.position) + 24);
+        const juce::Point<float> begin { x, timeline.trackTop(0) + timeline.trackHeightAt(0) / 2.0f };
+        const auto below = static_cast<float>(timeline.trackTop(project.trackOrder.size()) + 24);
+        const juce::Point<float> end { x + static_cast<float>(2 * timeline.zoom()), below };
+        const auto event = [&](juce::Point<float> position, int extra = 0) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                juce::ModifierKeys::leftButtonModifier | extra, 0, 0, 0, 0, 0, &timeline, &timeline,
+                now, begin, now, 1, position != begin);
+        };
+        const auto undo = [&] {
+            require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == project,
+                "Region drop Undo did not restore the song");
+            timeline.refresh(1100, 520);
+        };
+
+        timeline.mouseDown(event(begin));
+        timeline.mouseDrag(event(end));
+        require(controller_.snapshot().revision == original.revision, "A new-track preview committed a model edit");
+        timeline.mouseUp(event(end));
+        const auto moved = controller_.snapshot();
+        const auto& movedClip = moved.project->audioClips.at(clipId);
+        const auto destination = moved.project->trackOrder.back();
+        const auto expected = project::snapTimelineTicks(project,
+            *project::ticksAtSeconds(project, project::secondsAtTicks(project, clip.position) + 2), project::GridDivision::bar);
+        require(moved.revision == original.revision + 1 && moved.project->tracks.size() == project.tracks.size() + 1
+            && movedClip.trackId == destination && movedClip.position == expected && timeline.selectedTrack() == destination,
+            "Dropping below the arrangement should create and select one track at the shown bar");
+        undo();
+
+        const auto copyModifier = juce::ModifierKeys::altModifier;
+        timeline.mouseDown(event(begin, copyModifier));
+        timeline.mouseDrag(event(end, copyModifier));
+        timeline.mouseUp(event({ begin.x, below }, copyModifier));
+        const auto copied = controller_.snapshot();
+        const auto& placed = copied.project->audioClips.at(timeline.selectedClip());
+        require(timeline.selectedClip() != clipId && copied.project->audioClips.at(clipId) == clip
+            && placed.position == clip.position && placed.assetHash == clip.assetHash
+            && placed.trackId == copied.project->trackOrder.back(),
+            "Option-drop must copy at the final pointer coordinate and preserve exact time for vertical drags");
+        undo();
+
+        const auto boundary = static_cast<float>(timeline.trackTop(1));
+        timeline.mouseDown(event(begin));
+        timeline.mouseDrag(event({ begin.x, boundary }));
+        timeline.mouseUp(event({ begin.x, boundary }));
+        require(controller_.snapshot().project->trackOrder.at(1) == controller_.snapshot().project->audioClips.at(clipId).trackId,
+            "Dropping on the insertion line must create a track between the rows");
+        undo();
+
+        timeline.mouseDown(event(begin));
+        timeline.mouseDrag(event(end));
+        timeline.mouseUp(event({ begin.x + 70, 0 }));
+        require(*controller_.snapshot().project == project, "Releasing outside the tracks must reject a previously valid preview");
+
+        timeline.mouseDown(event(begin));
+        timeline.mouseDrag(event(end));
+        timeline.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        timeline.mouseUp(event(end));
+        require(*controller_.snapshot().project == project, "Esc must cancel creation of the previewed track");
+
+        {
+            juce::Viewport viewport;
+            viewport.setScrollBarsShown(true, true);
+            viewport.setViewedComponent(&timeline, false);
+            viewport.setSize(460, 185);
+            timeline.refresh(viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
+            const auto visible = viewport.getViewArea();
+            const juce::Point<float> edge { static_cast<float>(visible.getRight() - 3), static_cast<float>(visible.getBottom() - 3) };
+
+            timeline.mouseDown(event(begin));
+            timeline.mouseDrag(event(edge));
+            require(viewport.getViewPositionX() > 0 && viewport.getViewPositionY() > 0,
+                "Dragging near the viewport edge must advance both scroll axes");
+            timeline.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+            require(*controller_.snapshot().project == project, "Auto-scroll must not create an edit");
+        }
+
+        const project::Id instrumentTrack = "drop-test-midi";
+        const project::Id instrumentClip = "drop-test-phrase";
+        auto order = project.trackOrder;
+        order.push_back(instrumentTrack);
+        const project::Ticks offGrid { 245 };
+        require(controller_.execute(project::Apply { {
+            project::Put<project::Track> { instrumentTrack, { "Drop test MIDI", project::TrackKind::midi } },
+            project::SetTrackOrder { std::move(order) },
+            project::Put<project::Route> { "drop-test-out", { instrumentTrack, {} } },
+            project::Put<project::Pattern> { "drop-test-pattern", { { 3840 }, {} } },
+            project::Put<project::MidiClip> { instrumentClip, { instrumentTrack, "drop-test-pattern", offGrid, {}, { 3840 } } }
+        } }), "Cannot prepare mixed drop fixture");
+        timeline.refresh(1100, 520);
+        timeline.selectClip(clipId);
+        const auto midiRow = project.trackOrder.size();
+        const juce::Point<float> midiStart {
+            static_cast<float>(Timeline::headerWidth + timeline.zoom() * project::secondsAtTicks(project, offGrid) + 24),
+            timeline.trackTop(midiRow) + timeline.trackHeightAt(midiRow) / 2.0f
+        };
+        const juce::Point<float> midiEnd { midiStart.x, static_cast<float>(timeline.trackTop(midiRow + 1) + 24) };
+        timeline.mouseDown(event(midiStart, juce::ModifierKeys::shiftModifier));
+        timeline.mouseDrag(event(midiEnd));
+        timeline.mouseUp(event(midiEnd));
+        const auto mixed = controller_.snapshot();
+        const auto& movedMidi = mixed.project->midiClips.at(instrumentClip);
+        require(mixed.project->tracks.size() == project.tracks.size() + 3 && movedMidi.trackId == mixed.project->trackOrder.back()
+            && movedMidi.position == offGrid && movedMidi.patternId == "drop-test-pattern"
+            && mixed.project->audioClips.at(clipId).trackId == mixed.project->trackOrder.at(mixed.project->trackOrder.size() - 2)
+            && timeline.selectedClips().size() == 2,
+            "A mixed vertical drop must keep the off-grid positions and make separate audio and MIDI tracks");
+        require(controller_.execute(project::Undo {}), "Cannot undo the mixed region drop");
+        undo();
+        controller_.setGridDivision(originalGrid);
     }
 
     void verifyMidiClipGestures()

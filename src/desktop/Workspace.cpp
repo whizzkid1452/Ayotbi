@@ -318,6 +318,11 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
     timeline_.onBounceTrack = [this] { bounceSelectedTrack(); };
+    timeline_.onDropStatus = [this](const auto& message) { showStatus(message); };
+    timeline_.onMidiTrackEdit = [this](const auto& id) {
+        timeline_.selectTrack(id);
+        if (midi_.onClick) midi_.onClick();
+    };
     timeline_.onTrackHeightsChanged = [this] { storeProjectPreferences(); };
     timeline_.onSoundDropped = [this](const juce::File& file) { browser_->noteImported(file); };
     timeline_.onZoomChanged = [this] { storeProjectPreferences(); };

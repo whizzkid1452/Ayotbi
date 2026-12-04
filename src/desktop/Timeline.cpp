@@ -19,7 +19,11 @@ using namespace workspaceColours;
 
 const juce::Colour grid = separator;
 
-void paintClipSurface(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour, bool selected)
+constexpr float clipDragThreshold = 3.0f;
+
+}
+
+void Timeline::paintClipSurface(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour, bool selected)
 {
     g.setColour(colour.interpolatedWith(background, 0.77f));
     g.fillRect(bounds);
@@ -28,8 +32,6 @@ void paintClipSurface(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colo
 
     g.setColour(selected ? accent : colour.withAlpha(0.45f));
     g.drawRect(bounds, selected ? 2 : 1);
-}
-
 }
 
 class Timeline::TrackHeader final : public juce::Component {
@@ -305,7 +307,10 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     lastMinimumWidth_ = minimumWidth;
     lastMinimumHeight_ = minimumHeight;
     const auto snapshot = controller_.snapshot();
-    if (gesture_ && (gesture_->source.generation != snapshot.generation || gesture_->source.revision != snapshot.revision)) gesture_.reset();
+    if (gesture_ && (gesture_->source.generation != snapshot.generation || gesture_->source.revision != snapshot.revision)) {
+        if (gesture_->mode == DragMode::move) beginDragAutoRepeat(0);
+        gesture_.reset();
+    }
     if (loopGesture_ && (loopGesture_->source.generation != snapshot.generation || loopGesture_->source.revision != snapshot.revision))
         loopGesture_.reset();
     if (projectStartDrag_ && (projectStartDrag_->source.generation != snapshot.generation
@@ -394,7 +399,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         }
 
     setSize(std::max(minimumWidth, headerWidth + static_cast<int>(duration * zoom())),
-        std::max(minimumHeight, rowTop(rows_.size())));
+        std::max(minimumHeight, rowTop(rows_.size()) + defaultTrackHeight));
     automationCurve_.setVisible(automationTrack_.has_value());
     if (automationTrack_) {
         automationCurve_.setLane(automationLane_);
@@ -577,6 +582,10 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
     }
     menu.addItem(2, juce::String::fromUTF8("위로 이동"), previous.has_value());
     menu.addItem(3, juce::String::fromUTF8("아래로 이동"), next.has_value());
+    if (source.project->tracks.at(id).kind == project::TrackKind::midi && onMidiTrackEdit)
+        menu.addItem(juce::String::fromUTF8("MIDI·악기…"), true, false, [safe, id] {
+            if (safe && safe->onMidiTrackEdit) safe->onMidiTrackEdit(id);
+        });
     menu.addSeparator();
     menu.addItem(4, juce::String::fromUTF8("트랙 삭제…"));
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor).withParentComponent(this),
@@ -828,15 +837,18 @@ void Timeline::selectTrack(project::Id id)
 void Timeline::selectClips(std::set<project::Id> ids, project::Id primary)
 {
     if (!ids.contains(primary)) primary = ids.empty() ? project::Id {} : *ids.begin();
-    if (selected_ == ids && primary_ == primary) return;
+    auto track = selectedTrack_;
+    const auto source = controller_.snapshot();
+    if (const auto clip = source.project->audioClips.find(primary); clip != source.project->audioClips.end())
+        track = clip->second.trackId;
+    else if (const auto midi = source.project->midiClips.find(primary); midi != source.project->midiClips.end())
+        track = midi->second.trackId;
+
+    if (selected_ == ids && primary_ == primary && selectedTrack_ == track) return;
 
     selected_ = std::move(ids);
     primary_ = std::move(primary);
-    const auto source = controller_.snapshot();
-    if (const auto clip = source.project->audioClips.find(primary_); clip != source.project->audioClips.end())
-        selectedTrack_ = clip->second.trackId;
-    else if (const auto midi = source.project->midiClips.find(primary_); midi != source.project->midiClips.end())
-        selectedTrack_ = midi->second.trackId;
+    selectedTrack_ = std::move(track);
     updateAccessibleSelection();
     if (onSelection) onSelection();
     repaint();
@@ -993,6 +1005,7 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
         && !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked());
     menu.addItem(9, juce::String::fromUTF8("선택 클립 통합"), hasSelection && !controller_.busy() && !controller_.inputActive()
         && !controller_.automationRecording() && !controller_.editingLocked());
+    menu.addItem(11, juce::String::fromUTF8("현재 시간 그대로 새 트랙으로 이동"), hasSelection && canDropClips());
     menu.addItem(5, juce::String::fromUTF8("삭제"), hasSelection);
     menu.addSeparator();
     menu.addItem(6, juce::String::fromUTF8("모든 클립 선택"));
@@ -1010,6 +1023,7 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
                 case 7: safe->duplicateSelected(project::MidiPasteMode::linkPattern); break;
                 case 8: safe->editClipRepetitions(); break;
                 case 10: safe->editClipSourceOffset(); break;
+                case 11: safe->moveSelectionToNewTracks(); break;
                 case 9:
                     safe->controller_.consolidateClips(safe->selected_, [safe](project::Id clip) {
                         if (safe) safe->selectClip(std::move(clip));
@@ -1500,6 +1514,7 @@ void Timeline::paint(juce::Graphics& g)
         g.fillPath(marker);
     }
 
+    paintClipDrop(g, project, visible);
     if (dropPoint_) {
         if (const auto placement = importPlacement(*dropPoint_)) {
             const auto row = trackRowAt(dropPoint_->y);
@@ -1782,15 +1797,19 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         const auto bounds = clipBounds(project, hit->second);
         const auto left = event.x - bounds.getX();
         const auto right = bounds.getRight() - event.x;
+        const int trimWidth = std::min(8, bounds.getWidth() / 4);
         const bool fadeHandle = std::holds_alternative<project::AudioClip>(TimelineClip { hit->second })
-            && bounds.getWidth() >= 32 && event.y - bounds.getY() <= 13;
-        const auto mode = left < 8 ? DragMode::trimLeft : right < 8 ? DragMode::trimRight
-            : fadeHandle && left < 16 ? DragMode::fadeIn : fadeHandle && right < 16 ? DragMode::fadeOut : DragMode::move;
+            && bounds.getWidth() >= 40 && event.y - bounds.getY() <= 13;
+        const auto mode = left < trimWidth ? DragMode::trimLeft : right <= trimWidth ? DragMode::trimRight
+            : fadeHandle && left < 16 ? DragMode::fadeIn : fadeHandle && right <= 16 ? DragMode::fadeOut : DragMode::move;
         if (mode != DragMode::move && !popup) selection = linked;
         selectClips(std::move(selection), hit->first);
         if (!popup) {
+            const bool keepTracks = mode == DragMode::move && std::ranges::any_of(selected_, [&](const auto& id) {
+                return project::linkedClips(project, id).size() > 1;
+            });
             gesture_ = Gesture { source, hit->first, hit->second, mode,
-                event.position.x, controller_.gridDivision(), selected_, {}, linked.size() > 1, {} };
+                event.position, controller_.gridDivision(), selected_, {}, keepTracks, {}, {}, { getWidth(), getHeight() } };
         }
         return true;
     };
@@ -1801,57 +1820,6 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
     else if (!hit && !event.mods.isShiftDown()) {
         if (const auto row = trackRowAt(event.y)) selectTrack(rows_[*row].id);
         selectClips({});
-    }
-}
-
-void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, double delta)
-{
-    const auto& project = *gesture.source.project;
-    const auto clipAtId = [&](const project::Id& id) -> TimelineClip {
-        const auto audio = project.audioClips.find(id);
-        if (audio != project.audioClips.end()) return audio->second;
-        return project.midiClips.at(id);
-    };
-    const auto anchor = std::visit([](const auto& clip) { return clip.position; }, gesture.original);
-    const auto anchorRow = std::visit([&](const auto& clip) { return rowFor(clip.trackId); }, gesture.original);
-    const auto seconds = project::secondsAtTicks(project, anchor);
-    const auto target = project::ticksAtSeconds(project, juce::jlimit(0.0, 86400.0, seconds + delta));
-    if (!target) return;
-
-    auto horizontal = delta == 0.0 ? std::int64_t {} : project::snapTimelineTicks(project, *target, gesture.gridDivision, zoom()).value - anchor.value;
-    const auto row = trackRowAt(event.y);
-    auto vertical = row && anchorRow && !gesture.keepTrack
-        ? static_cast<std::ptrdiff_t>(*row) - static_cast<std::ptrdiff_t>(*anchorRow) : 0;
-    for (const auto& id : gesture.moving) {
-        std::visit([&](const auto& clip) {
-            horizontal = std::max(horizontal, -clip.position.value);
-            horizontal = std::min(horizontal, std::numeric_limits<std::int64_t>::max() - clip.position.value);
-            if (vertical == 0) return;
-
-            const auto from = rowFor(clip.trackId);
-            const auto destination = from ? static_cast<std::ptrdiff_t>(*from) + vertical : -1;
-            if (destination < 0 || static_cast<std::size_t>(destination) >= rows_.size()) {
-                vertical = 0;
-                return;
-            }
-
-            const auto& target = rows_[static_cast<std::size_t>(destination)];
-            if (target.folder || project.tracks.at(target.id).kind != project.tracks.at(clip.trackId).kind)
-                vertical = 0;
-        }, clipAtId(id));
-    }
-
-    gesture.moved.clear();
-    for (const auto& id : gesture.moving) {
-        auto clip = clipAtId(id);
-        std::visit([&](auto& item) {
-            item.position.value += horizontal;
-            if (vertical != 0) {
-                const auto index = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(*rowFor(item.trackId)) + vertical);
-                item.trackId = rows_[index].id;
-            }
-        }, clip);
-        gesture.moved.emplace(id, std::move(clip));
     }
 }
 
@@ -1880,9 +1848,17 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
     if (!gesture_) return;
     auto& gesture = *gesture_;
     const auto& project = *gesture.source.project;
-    const double delta = juce::jlimit(-86400.0, 86400.0, (event.position.x - gesture.originX) / zoom());
+    const double delta = juce::jlimit(-86400.0, 86400.0, (event.position.x - gesture.origin.x) / zoom());
     if (gesture.mode == DragMode::move) {
-        previewMove(gesture, event, delta);
+        if (!gesture.drop && event.position.getDistanceFrom(gesture.origin) < clipDragThreshold) return;
+
+        const auto point = scrollClipDrag(event);
+        gesture.drop = previewMove(gesture, point, event.mods.isAltDown());
+        if (gesture.drop->insertion && gesture.drop->error.isEmpty()) {
+            const auto needed = rowTop(gesture.drop->targetRow)
+                + static_cast<int>(gesture.drop->newTracks.size()) * defaultTrackHeight;
+            if (needed > getHeight()) setSize(getWidth(), needed);
+        }
         repaint();
         return;
     }
@@ -1968,16 +1944,15 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
         return;
     }
 
-    const auto gesture = std::move(*gesture_);
+    auto gesture = std::move(*gesture_);
     gesture_.reset();
-    if (gesture.mode == DragMode::move && !gesture.moved.empty()) {
-        std::vector<project::ClipMove> moves;
-        for (const auto& [id, clip] : gesture.moved) {
-            std::visit([&moves, &clipId = id](const auto& item) {
-                moves.push_back({ clipId, item.trackId, item.position });
-            }, clip);
+    if (gesture.mode == DragMode::move) {
+        beginDragAutoRepeat(0);
+        if (gesture.drop || event.position.getDistanceFrom(gesture.origin) >= clipDragThreshold) {
+            const auto drop = previewMove(gesture, event.position, event.mods.isAltDown());
+            if (!commitDrop(drop, gesture.source, gesture.clipId))
+                setSize(gesture.originalSize.x, gesture.originalSize.y);
         }
-        controller_.applyClipCommands(project::planMoveClips(*gesture.source.project, moves), gesture.source);
     } else if (!gesture.edgeChange.commands.empty()) {
         controller_.applyClipCommands(gesture.edgeChange, gesture.source);
     }
@@ -2180,7 +2155,7 @@ bool Timeline::keyPressed(const juce::KeyPress& key)
             return true;
         }
         if (!gesture_ && !loopGesture_) songRange_.reset();
-        gesture_.reset();
+        cancelClipGesture();
         loopGesture_.reset();
         repaint();
         return true;

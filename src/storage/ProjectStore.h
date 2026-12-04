@@ -69,6 +69,8 @@ public:
         const std::function<StoreResult<std::set<std::string>>()>& trackedAudio);
     [[nodiscard]] StoreResult<std::monostate> restoreArchivedAudio(const std::string& hash);
     [[nodiscard]] StoreResult<std::monostate> validateContent(const project::Project&, bool verifyHashes = true) const;
+    [[nodiscard]] StoreResult<std::monostate> copyProjectContentTo(ProjectStore& destination,
+        const std::vector<std::shared_ptr<const project::Project>>& projects, const std::function<bool()>& cancelled) const;
     [[nodiscard]] StoreResult<CacheCollection> collectLocalCache(const std::set<std::string>& protectedSnapshots,
         const std::vector<std::shared_ptr<const project::Project>>& protectedProjects = {});
     [[nodiscard]] StoreResult<SaveResult> save(const project::ProjectSnapshot&,

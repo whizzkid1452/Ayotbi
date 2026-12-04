@@ -63,6 +63,7 @@ Json commandJson(const Command& command)
             j["value"] = c.ids;
         } else if constexpr (std::is_same_v<T, SetTimeMap>) {
             j["value"] = { { "tempo", c.tempo }, { "meters", c.meters } };
+            if (c.barOne) j["value"]["barOneTick"] = c.barOne->value;
         } else if constexpr (std::is_same_v<T, SetMusicalKey>) {
             j["value"] = c.value ? Json { { "root", c.value->root }, { "scale", static_cast<int>(c.value->scale) } } : Json(nullptr);
         } else {
@@ -127,6 +128,10 @@ std::optional<ValidationIssue> applyCommand(Project& p, const SetTrackOrder& c)
 std::optional<ValidationIssue> applyCommand(Project& p, const SetTimeMap& c)
 {
     p.tempoMap = c.tempo; p.timeSignatures = c.meters;
+    if (c.barOne) {
+        p.barOne = *c.barOne;
+        if (p.barOne.value != 0) p.schemaVersion = std::max(p.schemaVersion, barOriginProjectSchema);
+    }
     return std::nullopt;
 }
 
@@ -214,6 +219,7 @@ std::vector<std::string> changedPaths(const Project& before, const Project& afte
     if (before.trackOrder != after.trackOrder) changes.push_back("trackOrder");
     if (before.tempoMap != after.tempoMap) changes.push_back("tempoMap");
     if (before.timeSignatures != after.timeSignatures) changes.push_back("timeSignatures");
+    if (before.barOne != after.barOne) changes.push_back("barOneTick");
     if (before.musicalKey != after.musicalKey) changes.push_back("musicalKey");
     changedObjects(changes, "tracks", before.tracks, after.tracks);
     changedObjects(changes, "assets", before.assets, after.assets);
@@ -251,8 +257,8 @@ std::optional<Id> changedFrozenTrack(const Project& before, const Project& after
         const auto next = after.tracks.find(id);
         if (next == after.tracks.end() || !next->second.frozen) continue;
 
-        const auto ownsClip = [&](const auto& clip) { return clip.trackId == id; };
-        const auto ownsPluginLane = [&](const AutomationLane& lane) {
+        const auto ownsClip = [&trackId = id](const auto& clip) { return clip.trackId == trackId; };
+        const auto ownsPluginLane = [&track](const AutomationLane& lane) {
             return lane.target == AutomationTarget::pluginParameter
                 && std::ranges::find(track.pluginChain, lane.targetId) != track.pluginChain.end();
         };
@@ -325,6 +331,24 @@ Editor Editor::checkpointed(Id newGeneration) const
     if (newGeneration == generation_) throw std::invalid_argument("Checkpoint requires a fresh generation");
     Editor result(*history_[cursor_], std::move(newGeneration), undoLimit_, requestLimit_);
     result.history_ = history_; result.cursor_ = cursor_; result.undoGroup_ = undoGroup_;
+    return result;
+}
+
+Editor Editor::copiedForSaveAs(Project persisted, Id newGeneration) const
+{
+    if (newGeneration == generation_) throw std::invalid_argument("Save As requires a fresh generation");
+
+    Editor result(std::move(persisted), std::move(newGeneration), undoLimit_, requestLimit_);
+    const auto saved = result.history_.front();
+    result.history_ = history_;
+    result.cursor_ = cursor_;
+    for (auto& state : result.history_) {
+        auto renamed = *state;
+        renamed.id = saved->id;
+        renamed.name = saved->name;
+        state = std::make_shared<const Project>(std::move(renamed));
+    }
+    result.history_[cursor_] = saved;
     return result;
 }
 

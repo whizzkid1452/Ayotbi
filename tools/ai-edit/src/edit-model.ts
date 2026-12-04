@@ -1,0 +1,91 @@
+import { z } from "zod";
+
+import { createOpenAiInterpreter, editInstructions, intentSchema, modelResponseSchema, requestText,
+  type InterpretEdit } from "./edit-intent.js";
+
+export const modelChoice = z.enum(["auto", "gpt", "claude"]);
+export type ModelChoice = z.infer<typeof modelChoice>;
+
+const hostedSession = z.object({ origin: z.url(), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+const hostedIntent = z.object({ intent: intentSchema });
+
+export async function createInterpreter(model: ModelChoice, readHostedSession?: () => Promise<unknown>): Promise<InterpretEdit> {
+  if (model === "gpt") return createOpenAiInterpreter();
+
+  if (model === "claude") {
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey?.trim()) throw new Error("Claude를 사용하려면 ANTHROPIC_API_KEY를 설정해주세요.");
+
+    const { ChatAnthropic } = await import("@langchain/anthropic");
+    const client = new ChatAnthropic({
+      apiKey, model: process.env.AYOTBI_ASSIST_CLAUDE_MODEL ?? "claude-sonnet-5-5",
+      maxTokens: 1500, maxRetries: 0,
+    }).withStructuredOutput(modelResponseSchema, { name: "ayotbi_edit_intent" });
+
+    return async (text) => intentSchema.parse(await client.invoke([
+      { role: "system", content: editInstructions }, { role: "user", content: requestText.parse(text) },
+    ], { signal: AbortSignal.timeout(20_000) }));
+  }
+
+  const apiKey = process.env.DASHSCOPE_API_KEY;
+  if (!apiKey?.trim()) {
+    if (readHostedSession) return createHostedInterpreter(readHostedSession);
+    throw new Error("Auto를 사용하려면 DASHSCOPE_API_KEY를 설정해주세요.");
+  }
+
+  const { ChatOpenAI } = await import("@langchain/openai");
+  const format = JSON.stringify(z.toJSONSchema(modelResponseSchema));
+  const client = new ChatOpenAI({
+    apiKey, model: process.env.AYOTBI_ASSIST_QWEN_MODEL ?? "qwen3.8-flash",
+    configuration: { baseURL: process.env.AYOTBI_ASSIST_QWEN_BASE_URL ?? "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" },
+    useResponsesApi: false, timeout: 20_000, maxRetries: 0, maxTokens: 1500,
+    modelKwargs: { enable_thinking: false, response_format: { type: "json_object" } },
+  });
+
+  return async (text) => {
+    const reply = await client.invoke([
+      { role: "system", content: editInstructions + "\nReturn a JSON object matching this schema: " + format },
+      { role: "user", content: requestText.parse(text) },
+    ]);
+    if (typeof reply.content !== "string") throw new Error("Auto의 편집 응답을 읽을 수 없습니다.");
+
+    return intentSchema.parse(JSON.parse(reply.content));
+  };
+}
+
+function createHostedInterpreter(readSession: () => Promise<unknown>): InterpretEdit {
+  return async (input) => {
+    const text = requestText.parse(input);
+    const { origin, token } = hostedSession.parse(await readSession());
+    const url = new URL(origin);
+    const loopback = url.protocol === "http:" && url.hostname === "127.0.0.1";
+    if ((!loopback && url.protocol !== "https:") || url.pathname !== "/"
+        || url.username || url.password || url.search || url.hash)
+      throw new Error("AI 편집 서버 주소를 확인해주세요.");
+
+    let response: Response;
+    try {
+      response = await fetch(new URL("/v1/assistant/interpret", url), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ text }),
+        redirect: "error",
+        signal: AbortSignal.timeout(23_000),
+      });
+    } catch {
+      throw new Error("AI 편집 서버에 연결할 수 없습니다. 잠시 후 다시 시도해주세요.");
+    }
+
+    switch (response.status) {
+      case 200:
+        return hostedIntent.parse(await response.json()).intent;
+      case 401:
+      case 403:
+        throw new Error("AI 편집을 사용하려면 도구 → 협업 계정에서 다시 로그인해주세요.");
+      case 429:
+        throw new Error("오늘 사용할 수 있는 Qwen 요청을 모두 사용했습니다.");
+      default:
+        throw new Error("AI 편집 서버가 요청을 처리하지 못했습니다. 잠시 후 다시 시도해주세요.");
+    }
+  };
+}

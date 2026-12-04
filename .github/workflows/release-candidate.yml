@@ -1,0 +1,130 @@
+name: Desktop release candidate
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure headless tools
+        run: cmake --preset headless-debug
+      - name: Build headless tools
+        run: cmake --build --preset headless-debug
+      - name: Test
+        run: ctest --preset headless-debug
+
+  draft:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+    steps:
+      - name: Create unpublished candidate
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="candidate-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Desktop candidate $tag" --notes "Internal candidate, not signed or approved for distribution. Confirm both packaging jobs, signing, notarization, and license conditions before publishing."
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: draft
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            preset: macos-release
+            platform: macos-arm64
+          - os: windows-2022
+            preset: windows-release
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify dependencies
+        run: |
+          cmake --version
+          ninja --version
+          git --version
+          git lfs version
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+      - name: Activate MSVC x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installation = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'Visual Studio C++ build tools are missing' }
+          Import-Module "$installation\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')) {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+      - name: Configure release
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build release
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Package macOS candidate
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/package-macos.sh build/macos-release .local/desktop-candidate
+      - name: Package Windows candidate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($iscc) {
+            $path = $iscc.Source
+          } else {
+            $path = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (-not (Test-Path -LiteralPath $path)) { throw 'Inno Setup 6 is required on the runner' }
+          }
+          ./packaging/package-windows.ps1 -BuildDirectory build/windows-release -OutputDirectory .local/desktop-candidate -IsccPath $path
+      - name: Attach candidate only to unpublished release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.draft.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = true
+          folder=.local/desktop-candidate
+          staging="$RUNNER_TEMP/desktop-candidate-assets"
+          mkdir -p "$staging"
+          if [[ "$PLATFORM" == macos-arm64 ]]; then
+            cp "$folder"/Ayotbi-*.dmg "$staging/"
+          else
+            cp "$folder"/Ayotbi-*.exe "$staging/"
+          fi
+          for file in SHA256SUMS.txt build-info.json git-tools.json sine-scan.json; do
+            cp "$folder/$file" "$staging/$PLATFORM-$file"
+          done
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$staging"/*

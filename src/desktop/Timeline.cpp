@@ -8,6 +8,7 @@
 #include "project/RenderPlan.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 
@@ -216,15 +217,9 @@ private:
         slider.onDragEnd = [this] { mixGroup_.reset(); };
     }
 
-    void editSwitch(bool project::Track::*field)
+    void editSwitch(bool project::Track::* field)
     {
-        const auto source = owner_.controller_.snapshot();
-        const auto found = source.project->tracks.find(id_);
-        if (found == source.project->tracks.end()) return;
-
-        auto track = found->second;
-        track.*field = !(track.*field);
-        owner_.controller_.execute(project::Apply { { project::Put<project::Track> { id_, std::move(track), project::PutMode::replace } } });
+        owner_.toggleTrackSwitch(id_, field);
     }
 
     void editMix(bool gain)
@@ -289,15 +284,16 @@ private:
     juce::TextButton collapse_, menu_;
 };
 
-Timeline::Timeline(DesktopController& controller) : controller_(controller)
+Timeline::Timeline(DesktopController& controller, const ShortcutSettings& shortcuts)
+    : controller_(controller), shortcuts_(shortcuts)
 {
     formats_.registerBasicFormats();
-    setMouseCursor(juce::MouseCursor::CrosshairCursor);
     setWantsKeyboardFocus(true);
+    setMouseClickGrabsKeyboardFocus(false);
     setAccessible(true);
     setHasFocusOutline(true);
     setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
-    setDescription(juce::String::fromUTF8("위아래 화살표로 트랙, 좌우 화살표로 클립을 선택합니다. Shift와 좌우 화살표로 클립을 옮기고 Enter로 MIDI 노트를 편집합니다."));
+    setDescription(juce::String::fromUTF8("위아래 화살표로 트랙, 좌우 화살표로 클립을 선택합니다. Shift와 좌우 화살표로 클립을 옮기고 Enter로 MIDI 노트를 편집합니다. 곡 시작 표시를 왼쪽으로 끌어 곡 앞에 마디를 추가합니다. 눈금 위쪽을 드래그해 루프와 내보내기 범위를 정합니다."));
 }
 
 Timeline::~Timeline()
@@ -313,6 +309,9 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
     if (gesture_ && (gesture_->source.generation != snapshot.generation || gesture_->source.revision != snapshot.revision)) gesture_.reset();
     if (loopGesture_ && (loopGesture_->source.generation != snapshot.generation || loopGesture_->source.revision != snapshot.revision))
         loopGesture_.reset();
+    if (projectStartDrag_ && (projectStartDrag_->source.generation != snapshot.generation
+        || projectStartDrag_->source.revision != snapshot.revision))
+        projectStartDrag_.reset();
     const auto& project = *snapshot.project;
     auto valid = selected_;
     std::erase_if(valid, [&](const auto& id) { return !project.audioClips.contains(id) && !project.midiClips.contains(id); });
@@ -320,6 +319,7 @@ void Timeline::refresh(int minimumWidth, int minimumHeight)
         valid.clear();
         selectedTrack_.clear();
         automationLane_.clear();
+        playheadGrabOffset_.reset();
         songRange_.reset();
         if (clipboard_ && (clipboard_->source->id != project.id || clipboardFolder_ != controller_.folder()))
             clipboard_.reset();
@@ -594,16 +594,7 @@ void Timeline::showTrackMenu(const project::Id& id, juce::Rectangle<int> anchor)
             }
             if (choice == 2 && previous) safe->controller_.moveTrack(id, *previous, source);
             if (choice == 3 && next) safe->controller_.moveTrack(id, *next, source);
-            if (choice == 4) {
-                juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
-                    .withIconType(juce::MessageBoxIconType::WarningIcon)
-                    .withTitle(juce::String::fromUTF8("트랙 삭제"))
-                    .withMessage(juce::String::fromUTF8("트랙의 클립과 장치, 연결을 함께 삭제합니다. 실행 취소로 복원할 수 있습니다."))
-                    .withButton(juce::String::fromUTF8("삭제")).withButton(juce::String::fromUTF8("취소")),
-                    [safe, source, id](int result) {
-                        if (safe && result == 1) safe->controller_.editRouting(project::RemoveTrack { id }, source);
-                    });
-            }
+            if (choice == 4) safe->confirmDeleteTrack(id, source);
         });
 }
 
@@ -945,6 +936,45 @@ void Timeline::editClipRepetitions()
         }), true);
 }
 
+void Timeline::editClipSourceOffset()
+{
+    if (selected_.size() != 1 || controller_.inputActive() || controller_.automationRecording() || controller_.editingLocked()) return;
+
+    const auto source = controller_.snapshot();
+    const auto id = primary_;
+    const auto range = project::clipSourceOffset(*source.project, id);
+    if (!range || range->maximum <= 0) return;
+
+    const auto caption = [](const char* value) { return juce::String::fromUTF8(value); };
+    auto* dialog = new juce::AlertWindow(caption("클립 내용 이동"),
+        caption("타임라인의 시작과 끝을 고정한 채 클립이 읽는 원본 구간을 바꿉니다."),
+        juce::MessageBoxIconType::NoIcon, getTopLevelComponent());
+    const auto unit = range->unit == project::ClipSourceOffset::Unit::samples ? caption("샘플") : caption("틱");
+    dialog->addTextEditor("offset", juce::String(static_cast<juce::int64>(range->current)),
+        caption("원본 시작 (0~") + juce::String(static_cast<juce::int64>(range->maximum)) + " " + unit + ")");
+    auto* input = dialog->getTextEditor("offset");
+    input->setInputRestrictions(19, "0123456789");
+    const auto read = [input, limit = range->maximum]() -> std::optional<std::int64_t> {
+        const auto value = input->getText().toStdString();
+        std::int64_t offset = 0;
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, offset);
+        if (parsed.ec != std::errc {} || parsed.ptr != end || offset < 0 || offset > limit) return {};
+        return offset;
+    };
+
+    const auto apply = caption("이동");
+    dialog->addButton(apply, 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(caption("취소"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    input->onTextChange = [dialog, apply, read] { dialog->getButton(apply)->setEnabled(read().has_value()); };
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer(this), source, id, read](int choice) {
+            if (!safe || choice != 1) return;
+            if (const auto offset = read())
+                safe->controller_.applyClipCommands(project::planSlipClip(*source.project, id, *offset), source);
+        }), true);
+}
+
 void Timeline::showEditMenu(juce::Point<int> screenPosition)
 {
     const bool hasSelection = !selected_.empty();
@@ -952,6 +982,7 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
     const bool midiOnly = hasSelection && std::ranges::all_of(selected_, [&](const auto& id) {
         return source.project->midiClips.contains(id);
     });
+    const auto offset = selected_.size() == 1 ? project::clipSourceOffset(*source.project, primary_) : std::nullopt;
     juce::PopupMenu menu;
     menu.addItem(1, juce::String::fromUTF8("잘라내기"), hasSelection);
     menu.addItem(2, juce::String::fromUTF8("복사"), hasSelection);
@@ -959,6 +990,8 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
     menu.addItem(4, juce::String::fromUTF8("복제"), hasSelection);
     menu.addItem(7, juce::String::fromUTF8("MIDI 연결 복제"), midiOnly);
     menu.addItem(8, juce::String::fromUTF8("클립 반복…"), selected_.size() == 1);
+    menu.addItem(10, juce::String::fromUTF8("클립 내용 이동…"), offset && offset->maximum > 0
+        && !controller_.inputActive() && !controller_.automationRecording() && !controller_.editingLocked());
     menu.addItem(9, juce::String::fromUTF8("선택 클립 통합"), hasSelection && !controller_.busy() && !controller_.inputActive()
         && !controller_.automationRecording() && !controller_.editingLocked());
     menu.addItem(5, juce::String::fromUTF8("삭제"), hasSelection);
@@ -977,6 +1010,7 @@ void Timeline::showEditMenu(juce::Point<int> screenPosition)
                 case 6: safe->selectAll(); break;
                 case 7: safe->duplicateSelected(project::MidiPasteMode::linkPattern); break;
                 case 8: safe->editClipRepetitions(); break;
+                case 10: safe->editClipSourceOffset(); break;
                 case 9:
                     safe->controller_.consolidateClips(safe->selected_, [safe](project::Id clip) {
                         if (safe) safe->selectClip(std::move(clip));
@@ -1019,10 +1053,12 @@ void Timeline::paintPlaybackLoop(juce::Graphics& g, const project::Project& proj
 
     g.setColour(colour.withAlpha(active ? 0.055f : 0.02f));
     g.fillRect(left, rulerHeight(), right - left, getHeight() - rulerHeight());
+    g.setColour(colour.withAlpha(active ? 0.26f : 0.1f));
+    g.fillRect(left, 0, right - left, barLabelHeight);
     g.setColour(colour.withAlpha(active ? 0.9f : 0.35f));
-    g.fillRect(left, rulerTicksTop_, right - left, rangeLineHeight);
-    g.fillRect(left, rulerTicksTop_, 2, rangeCapHeight);
-    g.fillRect(right - 2, rulerTicksTop_, 2, rangeCapHeight);
+    g.fillRect(left, barLabelHeight - rangeLineHeight, right - left, rangeLineHeight);
+    g.fillRect(left, barLabelHeight - rangeCapHeight, 2, rangeCapHeight);
+    g.fillRect(right - 2, barLabelHeight - rangeCapHeight, 2, rangeCapHeight);
 }
 
 void Timeline::paintSongRange(juce::Graphics& g, const project::Project& project) const
@@ -1097,7 +1133,7 @@ void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project)
         g.drawVerticalLine(startX, 0, static_cast<float>(getHeight()));
         g.setColour(secondary);
         g.drawVerticalLine(startX, tickBottom - barTickHeight, tickBottom);
-        g.drawText(juce::String(static_cast<juce::int64>(bar->index + 1)), startX + 6, 0,
+        g.drawText(juce::String(static_cast<juce::int64>(project::barNumber(project, *bar))), startX + 6, 0,
             std::max(0, endX - startX - 8), barLabelHeight, juce::Justification::centredLeft);
 
         const auto meter = std::prev(std::ranges::upper_bound(project.timeSignatures, bar->start, {}, &project::TimeSignature::position));
@@ -1134,23 +1170,87 @@ void Timeline::paintTimeGrid(juce::Graphics& g, const project::Project& project)
     }
 }
 
+juce::Rectangle<int> Timeline::projectStartHandleBounds() const
+{
+    return { headerWidth - 15, 0, 15, barLabelHeight };
+}
+
+bool Timeline::canExtendProjectStart() const
+{
+    return !controller_.playing() && !controller_.busy() && !controller_.inputActive()
+        && !controller_.automationRecording() && !controller_.editingLocked();
+}
+
+void Timeline::beginProjectStartDrag(float x)
+{
+    if (!canExtendProjectStart()) return;
+
+    const auto source = controller_.snapshot();
+    const auto& project = *source.project;
+    const auto bar = project::barAt(project, {});
+    if (!bar) return;
+
+    const auto beats = static_cast<double>(bar->length.value) / project.ticksPerQuarter;
+    const auto barSeconds = beats * 60.0 / project.tempoMap.front().bpm;
+    const auto available = std::floor((86400.0 - project::projectEndSeconds(project)) / barSeconds);
+    if (barSeconds > 0 && available >= 1)
+        projectStartDrag_ = ProjectStartDrag { source, x, zoom() * barSeconds,
+            static_cast<int>(std::min(available, static_cast<double>(std::numeric_limits<int>::max()))) };
+}
+
+void Timeline::previewProjectStartDrag(float x)
+{
+    auto& drag = *projectStartDrag_;
+    const auto requested = std::ceil((drag.originX - x) / drag.pixelsPerBar);
+    drag.addedBars = static_cast<int>(std::clamp(requested, 0.0, static_cast<double>(drag.maximumBars)));
+    repaint();
+}
+
+void Timeline::paintProjectStartHandle(juce::Graphics& g, const project::Project& project) const
+{
+    const auto bounds = projectStartHandleBounds().reduced(2, 4).toFloat();
+    juce::Path flag;
+    flag.addTriangle(bounds.getX(), bounds.getY(), bounds.getRight(), bounds.getY(), bounds.getRight(), bounds.getBottom());
+    g.setColour(projectStartDrag_ ? accent : secondary);
+    g.fillPath(flag);
+
+    if (projectStartDrag_ && projectStartDrag_->addedBars > 0) {
+        const auto first = project::barAt(project, {});
+        const auto number = first ? project::barNumber(project, *first) : 1;
+        g.drawText(juce::String::fromUTF8("곡 시작 ") + juce::String(static_cast<juce::int64>(number - projectStartDrag_->addedBars)),
+            projectStartHandleBounds().translated(-100, 0).withWidth(95), juce::Justification::centredRight);
+    }
+}
+
+int Timeline::playheadPixel(double seconds) const
+{
+    return headerWidth + static_cast<int>(seconds * zoom());
+}
+
+juce::Rectangle<float> Timeline::playheadHandleBounds(int pixel) const
+{
+    constexpr float halfWidth = 7.0f;
+    const auto top = static_cast<float>(rulerTicksTop_ + 2);
+    return { static_cast<float>(pixel) + 0.5f - halfWidth, top, 2.0f * halfWidth, rulerHeight() - top };
+}
+
 void Timeline::paintPlayhead(juce::Graphics& g) const
 {
-    const auto pixel = headerWidth + static_cast<int>(controller_.positionSeconds() * zoom());
-    const auto x = static_cast<float>(pixel) + 0.5f;
-    const auto tip = static_cast<float>(rulerHeight());
-    const auto top = static_cast<float>(rulerTicksTop_ + 2);
-    constexpr float halfWidth = 7.0f, corner = 2.0f, tipHeight = 6.0f;
+    const auto pixel = playheadPixel(controller_.positionSeconds());
+    const auto bounds = playheadHandleBounds(pixel);
+    const auto left = bounds.getX(), right = bounds.getRight();
+    const auto x = bounds.getCentreX(), top = bounds.getY(), tip = bounds.getBottom();
+    constexpr float corner = 2.0f, tipHeight = 6.0f;
 
     juce::Path handle;
-    handle.startNewSubPath(x - halfWidth + corner, top);
-    handle.lineTo(x + halfWidth - corner, top);
-    handle.quadraticTo(x + halfWidth, top, x + halfWidth, top + corner);
-    handle.lineTo(x + halfWidth, tip - tipHeight);
+    handle.startNewSubPath(left + corner, top);
+    handle.lineTo(right - corner, top);
+    handle.quadraticTo(right, top, right, top + corner);
+    handle.lineTo(right, tip - tipHeight);
     handle.lineTo(x, tip);
-    handle.lineTo(x - halfWidth, tip - tipHeight);
-    handle.lineTo(x - halfWidth, top + corner);
-    handle.quadraticTo(x - halfWidth, top, x - halfWidth + corner, top);
+    handle.lineTo(left, tip - tipHeight);
+    handle.lineTo(left, top + corner);
+    handle.quadraticTo(left, top, left + corner, top);
     handle.closeSubPath();
 
     g.setColour(secondary.interpolatedWith(background, 0.38f));
@@ -1181,6 +1281,7 @@ void Timeline::paint(juce::Graphics& g)
     g.setColour(secondary);
     g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, barLabelHeight, juce::Justification::centredLeft);
     paintTimeGrid(g, project);
+    paintProjectStartHandle(g, project);
 
     for (const auto& [id, marker] : project.markers) {
         (void)id;
@@ -1574,7 +1675,8 @@ void Timeline::showTimeMenu(const juce::MouseEvent& event, const project::Projec
         available, false, [safe, source, tempoPosition] { if (safe) safe->showTempoEditor(tempoPosition, source); });
 
     const auto signatures = makeMeterMenu(*this, controller_, source, meterPosition, available);
-    menu.addSubMenu(juce::String(static_cast<juce::int64>(bar->index + 1)) + juce::String::fromUTF8("마디 박자표"), signatures, available);
+    menu.addSubMenu(juce::String(static_cast<juce::int64>(project::barNumber(model, *bar)))
+        + juce::String::fromUTF8("마디 박자표"), signatures, available);
     if (tempoPosition.value > 0 && tempo != model.tempoMap.end()) {
         menu.addItem(juce::String::fromUTF8("BPM 제거"), available, false, [safe, source, tempoPosition] {
             if (safe) safe->controller_.removeTimePoint(project::TimeMapKind::tempo, tempoPosition, source);
@@ -1618,6 +1720,21 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
 {
     const bool popup = event.mods.isPopupMenu();
     if (!event.mods.isLeftButtonDown() && !popup) return;
+
+    if (!popup && !event.mods.isShiftDown() && !event.mods.isAltDown() && event.y < rulerHeight()) {
+        const auto seconds = controller_.positionSeconds();
+        if (projectStartHandleBounds().contains(event.getPosition())) {
+            beginProjectStartDrag(event.position.x);
+            repaint();
+            return;
+        }
+        if (playheadHandleBounds(playheadPixel(seconds)).contains(event.position)) {
+            playheadGrabOffset_ = event.position.x - (headerWidth + seconds * zoom());
+            if (playheadPixel(seconds) == headerWidth) beginProjectStartDrag(event.position.x);
+            return;
+        }
+    }
+
     if (isShowing()) grabKeyboardFocus();
     const auto source = controller_.snapshot();
     const auto& project = *source.project;
@@ -1637,11 +1754,12 @@ void Timeline::mouseDown(const juce::MouseEvent& event)
         if (event.x < headerWidth) return;
         if (popup) {
             showTimeMenu(event, source);
-        } else if (event.mods.isShiftDown() || event.mods.isAltDown()) {
+        } else if (event.y < barLabelHeight || event.mods.isShiftDown() || event.mods.isAltDown()) {
             const bool songForm = event.mods.isAltDown();
+            const bool seekOnClick = !songForm && !event.mods.isShiftDown();
             const auto division = songForm ? project::GridDivision::bar : controller_.gridDivision();
             if (const auto position = tickAtRuler(project, event.position.x, division))
-                loopGesture_ = LoopGesture { source, *position, *position, division, songForm };
+                loopGesture_ = LoopGesture { source, *position, *position, division, songForm, seekOnClick };
         }
         return;
     }
@@ -1740,7 +1858,20 @@ void Timeline::previewMove(Gesture& gesture, const juce::MouseEvent& event, doub
 
 void Timeline::mouseDrag(const juce::MouseEvent& event)
 {
+    if (projectStartDrag_ && event.mouseWasDraggedSinceMouseDown()) {
+        previewProjectStartDrag(event.position.x);
+        if (projectStartDrag_->addedBars > 0 || !playheadGrabOffset_) return;
+    }
+
+    if (playheadGrabOffset_) {
+        controller_.seek((event.position.x - headerWidth - *playheadGrabOffset_) / zoom());
+        repaint();
+        return;
+    }
+
     if (loopGesture_) {
+        if (loopGesture_->seekOnClick && !event.mouseWasDraggedSinceMouseDown()) return;
+
         if (const auto position = tickAtRuler(*loopGesture_->source.project, event.position.x, loopGesture_->gridDivision))
             loopGesture_->current = *position;
         repaint();
@@ -1786,26 +1917,53 @@ void Timeline::mouseDrag(const juce::MouseEvent& event)
 
 void Timeline::mouseUp(const juce::MouseEvent& event)
 {
+    if (projectStartDrag_) {
+        if (event.mouseWasDraggedSinceMouseDown()) previewProjectStartDrag(event.position.x);
+        const auto drag = std::exchange(projectStartDrag_, std::nullopt);
+        if (drag->addedBars > 0) {
+            const bool grabbedPlayhead = std::exchange(playheadGrabOffset_, std::nullopt).has_value();
+            const auto newId = [] { return juce::Uuid().toString().toStdString(); };
+            if (canExtendProjectStart()
+                && controller_.applyClipCommands(project::planPrependBars(*drag->source.project, drag->addedBars, newId), drag->source)
+                && grabbedPlayhead)
+                controller_.seek(0);
+            repaint();
+            return;
+        }
+        if (!playheadGrabOffset_) {
+            repaint();
+            return;
+        }
+    }
+
+    if (playheadGrabOffset_) {
+        if (event.mouseWasDraggedSinceMouseDown()) mouseDrag(event);
+        playheadGrabOffset_.reset();
+        return;
+    }
+
     if (loopGesture_) {
         const auto pending = std::exchange(loopGesture_, std::nullopt);
-        const auto source = controller_.snapshot();
-        const auto end = tickAtRuler(*source.project, event.position.x, pending->gridDivision);
-        if (end && *end != pending->origin && source.generation == pending->source.generation
-            && source.revision == pending->source.revision) {
-            const auto begin = std::min(pending->origin, *end);
-            const auto stop = std::max(pending->origin, *end);
-            if (pending->songForm) songRange_ = project::TakeRange { begin, stop };
-            else controller_.setPlaybackLoop(begin, stop);
+        if (!pending->seekOnClick || !event.mouseWasClicked()) {
+            const auto source = controller_.snapshot();
+            const auto end = tickAtRuler(*source.project, event.position.x, pending->gridDivision);
+            if (end && *end != pending->origin && source.generation == pending->source.generation
+                && source.revision == pending->source.revision) {
+                const auto begin = std::min(pending->origin, *end);
+                const auto stop = std::max(pending->origin, *end);
+                if (pending->songForm) songRange_ = project::TakeRange { begin, stop };
+                else controller_.setPlaybackLoop(begin, stop, pending->seekOnClick ? std::optional(true) : std::nullopt);
+            }
+            repaint();
+            return;
         }
-        repaint();
-        return;
     }
 
     if (!gesture_) {
         const juce::Rectangle<int> ruler { headerWidth, 0, getWidth() - headerWidth, rulerHeight() };
         if (event.mods.isLeftButtonDown() && event.mouseWasClicked()
             && ruler.contains(event.getMouseDownPosition()) && ruler.contains(event.getPosition())) {
-            controller_.seek((event.x - headerWidth) / zoom());
+            controller_.seek((event.position.x - headerWidth) / zoom());
             repaint();
         }
         return;
@@ -1816,8 +1974,8 @@ void Timeline::mouseUp(const juce::MouseEvent& event)
     if (gesture.mode == DragMode::move && !gesture.moved.empty()) {
         std::vector<project::ClipMove> moves;
         for (const auto& [id, clip] : gesture.moved) {
-            std::visit([&](const auto& item) {
-                moves.push_back({ id, item.trackId, item.position });
+            std::visit([&moves, &clipId = id](const auto& item) {
+                moves.push_back({ clipId, item.trackId, item.position });
             }, clip);
         }
         controller_.applyClipCommands(project::planMoveClips(*gesture.source.project, moves), gesture.source);
@@ -1949,45 +2107,132 @@ void Timeline::updateAccessibleSelection(bool announce)
     }
 }
 
+void Timeline::confirmDeleteTrack(const project::Id& id, const project::ProjectSnapshot& source)
+{
+    if (!source.project->tracks.contains(id) || controller_.busy() || controller_.editingLocked() || controller_.inputActive()) return;
+
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
+        .withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle(juce::String::fromUTF8("트랙 삭제"))
+        .withMessage(juce::String::fromUTF8("트랙의 클립과 장치, 연결을 함께 삭제합니다. 실행 취소로 복원할 수 있습니다."))
+        .withButton(juce::String::fromUTF8("삭제")).withButton(juce::String::fromUTF8("취소")),
+        [safe = juce::Component::SafePointer(this), source, id](int result) {
+            if (safe && result == 1) safe->controller_.editRouting(project::RemoveTrack { id }, source);
+        });
+}
+
+void Timeline::toggleTrackSwitch(const project::Id& id, bool project::Track::* field)
+{
+    const auto source = controller_.snapshot();
+    const auto track = source.project->tracks.find(id);
+    if (track == source.project->tracks.end()) return;
+
+    auto updated = track->second;
+    updated.*field = !(updated.*field);
+    controller_.applyClipCommands(project::Apply { {
+        project::Put<project::Track> { track->first, std::move(updated), project::PutMode::replace }
+    } }, source);
+}
+
+void Timeline::scaleTrackHeights(double factor)
+{
+    const auto source = controller_.snapshot();
+    auto heights = trackHeights_;
+    for (const auto& id : source.project->trackOrder) {
+        const auto found = heights.find(id);
+        const auto height = found == heights.end() ? defaultTrackHeight : found->second;
+        heights[id] = juce::jlimit(minimumTrackHeight, maximumTrackHeight, juce::roundToInt(height * factor));
+    }
+    setTrackHeights(std::move(heights));
+    refresh(lastMinimumWidth_, lastMinimumHeight_);
+    if (onTrackHeightsChanged) onTrackHeightsChanged();
+}
+
+void Timeline::setCycleFromSelection()
+{
+    const auto source = controller_.snapshot();
+    const auto copied = project::copyClips(source, selected_);
+    if (const auto* selection = std::get_if<project::ClipClipboard>(&copied))
+        controller_.setPlaybackLoop(selection->begin, selection->end, true);
+}
+
+void Timeline::invertSelection()
+{
+    const auto source = controller_.snapshot();
+    std::set<project::Id> inverted;
+    const auto collect = [&](const auto& clips) {
+        for (const auto& [id, clip] : clips)
+            if (!selected_.contains(id)) inverted.insert(id);
+    };
+    collect(source.project->audioClips);
+    collect(source.project->midiClips);
+    selectClips(std::move(inverted));
+}
+
 bool Timeline::keyPressed(const juce::KeyPress& key)
 {
     if (onPerformanceKey && onPerformanceKey(key)) return true;
 
-    const auto code = key.getKeyCode();
-    const bool horizontal = code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey;
-    if (!key.getModifiers().isAnyModifierKeyDown()) {
-        if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) { navigateTrack(code == juce::KeyPress::downKey ? 1 : -1); return true; }
-        if (horizontal) { navigateClip(code == juce::KeyPress::rightKey ? 1 : -1); return true; }
-        if (code == juce::KeyPress::returnKey && onMidiEdit && controller_.snapshot().project->midiClips.contains(primary_)) {
-            onMidiEdit(primary_);
+    if (key == juce::KeyPress::escapeKey) {
+        if (projectStartDrag_) {
+            projectStartDrag_.reset();
+            playheadGrabOffset_.reset();
+            repaint();
             return true;
         }
-    }
-    if (horizontal && key.getModifiers() == juce::ModifierKeys::shiftModifier) {
-        nudgeClips(code == juce::KeyPress::rightKey ? 1 : -1);
-        return true;
-    }
-
-    if (key == juce::KeyPress::escapeKey) {
         if (!gesture_ && !loopGesture_) songRange_.reset();
         gesture_.reset();
         loopGesture_.reset();
         repaint();
         return true;
     }
-    if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
-    if (key.getModifiers().isCommandDown()) {
-        switch (key.getKeyCode()) {
-            case 'A': selectAll(); return true;
-            case 'C': copySelected(false); return true;
-            case 'X': copySelected(true); return true;
-            case 'V': pasteCopied(); return true;
-            case 'D': duplicateSelected(); return true;
-            default: break;
+
+    const auto action = shortcuts_.actionFor(key, ShortcutContext::timeline);
+    if (!action) return false;
+
+    using Action = ShortcutAction;
+    switch (*action) {
+        case Action::previousTrack: navigateTrack(-1); break;
+        case Action::nextTrack: navigateTrack(1); break;
+        case Action::previousItem: navigateClip(-1); break;
+        case Action::nextItem: navigateClip(1); break;
+        case Action::nudgeLeft: nudgeClips(-1); break;
+        case Action::nudgeRight: nudgeClips(1); break;
+        case Action::selectAll: selectAll(); break;
+        case Action::deselectAll: selectClips({}); break;
+        case Action::invertSelection: invertSelection(); break;
+        case Action::deleteSelection: deleteSelected(); break;
+        case Action::cut: copySelected(true); break;
+        case Action::copy: copySelected(false); break;
+        case Action::paste: pasteCopied(); break;
+        case Action::repeatSelection: duplicateSelected(); break;
+        case Action::splitAtPlayhead: splitSelected(); break;
+        case Action::cycleFromSelection: setCycleFromSelection(); break;
+        case Action::deleteTrack: confirmDeleteTrack(selectedTrack_, controller_.snapshot()); break;
+        case Action::muteTrack: toggleTrackSwitch(selectedTrack_, &project::Track::muted); break;
+        case Action::soloTrack: toggleTrackSwitch(selectedTrack_, &project::Track::solo); break;
+        case Action::armTrack: if (onTrackInput) onTrackInput(selectedTrack_, false); break;
+        case Action::bounceTrack: if (onBounceTrack) onBounceTrack(); break;
+        case Action::zoomTrackIn:
+        case Action::zoomTrackOut: {
+            if (const auto row = rowFor(selectedTrack_)) {
+                const auto factor = *action == Action::zoomTrackIn ? 1.25 : 0.8;
+                resizeTrack(selectedTrack_, juce::roundToInt(rowHeight(*row) * factor));
+                if (onTrackHeightsChanged) onTrackHeightsChanged();
+            }
+            break;
         }
+        case Action::resetTrackZoom:
+            if (rowFor(selectedTrack_)) {
+                resizeTrack(selectedTrack_, defaultTrackHeight);
+                if (onTrackHeightsChanged) onTrackHeightsChanged();
+            }
+            break;
+        case Action::zoomVerticalIn: scaleTrackHeights(1.25); break;
+        case Action::zoomVerticalOut: scaleTrackHeights(0.8); break;
+        default: return false;
     }
-    if (key.getKeyCode() == 'S' && !key.getModifiers().isAnyModifierKeyDown()) { splitSelected(); return true; }
-    return false;
+    return true;
 }
 
 }

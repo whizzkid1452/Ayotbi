@@ -18,9 +18,11 @@ class Timeline final : public juce::Component, public juce::DragAndDropTarget, p
     static constexpr int rangeLineHeight = 2;
 
 public:
+    void editClipSourceOffset();
     static constexpr int headerWidth = 196;
 
-    explicit Timeline(DesktopController&);
+    explicit Timeline(DesktopController&, const ShortcutSettings& = ShortcutSettings::defaults());
+    [[nodiscard]] const ShortcutSettings& shortcuts() const { return shortcuts_; }
     ~Timeline() override;
     void refresh(int minimumWidth, int minimumHeight);
     [[nodiscard]] int rulerHeight() const { return rulerTicksTop_ + rulerTicksHeight; }
@@ -46,6 +48,7 @@ public:
     std::function<void(project::Id)> onMidiEdit;
     std::function<bool(const juce::KeyPress&)> onPerformanceKey;
     std::function<void(const project::Id&, bool monitor)> onTrackInput;
+    std::function<void()> onBounceTrack;
     [[nodiscard]] double zoom() const { return controller_.timelineZoom(); }
     [[nodiscard]] int trackTop(std::size_t index) const { return rowTop(index); }
     [[nodiscard]] int trackHeightAt(std::size_t index) const { return rowHeight(index); }
@@ -98,10 +101,22 @@ private:
     void paintSongRange(juce::Graphics&, const project::Project&) const;
     void showTempoEditor(project::Ticks, const project::ProjectSnapshot&);
     void paintTimeGrid(juce::Graphics&, const project::Project&) const;
+    [[nodiscard]] juce::Rectangle<int> projectStartHandleBounds() const;
+    [[nodiscard]] bool canExtendProjectStart() const;
+    void beginProjectStartDrag(float x);
+    void previewProjectStartDrag(float x);
+    void paintProjectStartHandle(juce::Graphics&, const project::Project&) const;
+    [[nodiscard]] int playheadPixel(double seconds) const;
+    [[nodiscard]] juce::Rectangle<float> playheadHandleBounds(int pixel) const;
     void paintPlayhead(juce::Graphics&) const;
     int rulerTicksTop_ = barLabelHeight;
     class TrackHeader;
     void refreshTrackHeaders(const project::ProjectSnapshot&);
+    void confirmDeleteTrack(const project::Id&, const project::ProjectSnapshot&);
+    void toggleTrackSwitch(const project::Id&, bool project::Track::* field);
+    void scaleTrackHeights(double factor);
+    void setCycleFromSelection();
+    void invertSelection();
     void showTrackMenu(const project::Id&, juce::Rectangle<int> anchor);
     void showFolderMenu(const project::Id&, juce::Rectangle<int> anchor);
     void showFolderNameEditor(std::optional<project::Id> folder, std::optional<project::Id> track);
@@ -141,6 +156,7 @@ private:
         project::Ticks origin, current;
         project::GridDivision gridDivision;
         bool songForm = false;
+        bool seekOnClick = false;
     };
     [[nodiscard]] std::optional<project::Ticks> tickAtRuler(
         const project::Project&, float x, project::GridDivision) const;
@@ -157,7 +173,8 @@ private:
     int lastMinimumWidth_ = 0, lastMinimumHeight_ = 0;
     [[nodiscard]] std::optional<std::size_t> trackRowAt(int y) const;
     DesktopController& controller_;
-    AutomationCurveView automationCurve_ { controller_ };
+    const ShortcutSettings& shortcuts_;
+    AutomationCurveView automationCurve_ { controller_, shortcuts_ };
     project::Id automationLane_;
     std::optional<std::size_t> automationTrack_;
     juce::AudioFormatManager formats_;
@@ -173,6 +190,15 @@ private:
     juce::File clipboardFolder_;
     std::optional<Gesture> gesture_;
     std::optional<LoopGesture> loopGesture_;
+    struct ProjectStartDrag {
+        project::ProjectSnapshot source;
+        float originX;
+        double pixelsPerBar;
+        int maximumBars;
+        int addedBars = 0;
+    };
+    std::optional<ProjectStartDrag> projectStartDrag_;
+    std::optional<double> playheadGrabOffset_;
     std::optional<project::TakeRange> songRange_;
     static constexpr int automationHeight = 124;
 };

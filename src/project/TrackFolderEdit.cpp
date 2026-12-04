@@ -208,8 +208,10 @@ void trimWindow(Unit& offset, Unit& sourceLength, std::optional<ClipLoop<Unit>>&
 // displacement is measured on the timeline and bounded by the most constrained member.
 std::optional<double> clipEdgeSeconds(const Project& project, const Id& id, ClipEdge edge)
 {
-    if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end())
-        return audioClipSecondsAtSample(project, audio->second, audioEdgeRange(project, audio->second, edge).current);
+    if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
+        const auto range = audioEdgeRange(project, audio->second, edge);
+        return audioClipSecondsAtSample(project, audio->second, static_cast<long double>(range.current));
+    }
     if (const auto midi = project.midiClips.find(id); midi != project.midiClips.end() && !isFade(edge)) {
         const auto& clip = midi->second;
         return secondsAtTicks(project, { clip.position.value + midiEdgeRange(project, clip, edge).current });
@@ -232,7 +234,9 @@ ClipEditPlan editLinkedClipEdge(const Project& project, const Id& anchor, ClipEd
     for (const auto& id : clips) {
         if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
             const auto& clip = audio->second;
-            constrain(audioEdgeRange(project, clip, edge), [&](auto sample) { return audioClipSecondsAtSample(project, clip, sample); });
+            constrain(audioEdgeRange(project, clip, edge), [&](auto sample) {
+                return audioClipSecondsAtSample(project, clip, static_cast<long double>(sample));
+            });
         } else if (!isFade(edge)) {
             const auto& clip = project.midiClips.at(id);
             constrain(midiEdgeRange(project, clip, edge), [&](auto tick) { return secondsAtTicks(project, { clip.position.value + tick }); });
@@ -245,7 +249,7 @@ ClipEditPlan editLinkedClipEdge(const Project& project, const Id& anchor, ClipEd
         if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
             auto clip = audio->second;
             const auto range = audioEdgeRange(project, clip, edge);
-            const auto time = std::max(0.0, audioClipSecondsAtSample(project, clip, range.current) + delta);
+            const auto time = std::max(0.0, audioClipSecondsAtSample(project, clip, static_cast<long double>(range.current)) + delta);
             const auto sample = std::round(audioClipSampleAtSeconds(project, clip, time));
             const Samples at { sample <= static_cast<long double>(range.minimum) ? range.minimum
                 : sample >= static_cast<long double>(range.maximum) ? range.maximum : static_cast<std::int64_t>(sample) };
@@ -299,8 +303,8 @@ ClipEditPlan splitClipsAt(const Project& project, const std::set<Id>& clips, Tic
     for (const auto& [pattern, count] : splitPatterns) {
         if (count < 2) continue; // The single-clip planner already removes its own unused pattern.
 
-        const auto uses = std::ranges::count_if(project.midiClips, [&](const auto& entry) {
-            return entry.second.patternId == pattern;
+        const auto uses = std::ranges::count_if(project.midiClips, [&patternId = pattern](const auto& entry) {
+            return entry.second.patternId == patternId;
         });
         if (static_cast<std::size_t>(uses) == count && !usedByTake(project, pattern))
             edit.commands.emplace_back(Erase<Pattern> { pattern });

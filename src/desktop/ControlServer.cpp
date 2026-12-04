@@ -29,13 +29,14 @@ bool authenticated(std::string_view expected, std::string_view provided)
 
 }
 
-ControlServer::ControlServer(Dispatch dispatch)
+ControlServer::ControlServer(Dispatch dispatch, juce::File directory)
     : Thread("Ayotbi control"), token_(control::secureToken()), instanceId_(juce::Uuid().toString().toStdString()), dispatch_(std::move(dispatch))
 {
     if (!listener_.createListener(0, "127.0.0.1"))
         throw std::runtime_error("Could not listen on loopback for CLI requests");
 
-    descriptor_ = control::sessionDirectory().getChildFile(juce::String(instanceId_) + ".json");
+    if (directory == juce::File()) directory = control::sessionDirectory();
+    descriptor_ = directory.getChildFile(juce::String(instanceId_) + ".json");
     control::writePrivateJson(descriptor_, { { "protocolVersion", control::protocolVersion },
         { "instanceId", instanceId_ }, { "port", listener_.getBoundPort() }, { "token", token_ } });
     if (!startThread()) {

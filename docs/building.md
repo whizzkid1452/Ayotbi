@@ -79,7 +79,7 @@ Windows에서는 실행 파일에 `.exe`를 붙인다. 도구 출력의 의존�
 - `plugin-probe`: 테스트 VST3의 상태 복원과 자식 프로세스 실패·시간 초과를 검사한다. macOS 전용 `audio-unit-probe`는 기본 AU의 복원을 검사한다.
 - `audio-probe-startup`: Tracktion 생성·종료와 장치 미개방, 잘못된 명령의 실패 처리를 확인한다. 실제 장치 측정은 [오디오 진단 안내](audio-probe.md)를 따른다.
 - 빌드·시작 검사는 청취·녹음·루프백 지연·플러그인 호환성·서명/공증 검증을 대체하지 않는다.
-- GitHub Actions는 기존 사용량 제한 기록을 고려해 수동 실행으로 구성한다. macOS·Windows·Linux 경로가 있으며, 실행하지 않은 환경은 통과로 기록하지 않는다. 자동 실행은 계정 사용량 정책 확인 후 별도 변경한다.
+- 전체 네이티브 Debug 검사는 수동 `Native` 워크플로우를 유지한다. `main`에 반영되면 `Desktop release candidate`는 Linux 헤드리스 검사를 거쳐 macOS·Windows 설치 후보를 생성한다. GitHub Actions의 기존 사용량 차단 정책을 변경하지 않으며 실행하지 않은 환경은 통과로 기록하지 않는다.
 
 ## 배포 조건
 
@@ -87,3 +87,7 @@ JUCE와 Tracktion은 각각 별도의 라이선스 조건을 가진다. 이 저�
 
 - [고정 JUCE 라이선스](https://github.com/juce-framework/JUCE/blob/19edd538429c93d277bf95b55aaa7e3eb545f951/LICENSE.md)
 - [고정 Tracktion 라이선스](https://github.com/Tracktion/tracktion_engine/blob/0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6/LICENSE.md)
+
+### UI 글꼴
+
+대구광역시 중구청의 대구북성로 Light·ExtraBold를 앱에 포함합니다. [공공누리 제1유형 출처표시 및 서체 이용 안내](../licenses/Daegu-Bukseongro.md)를 패키지에 동봉합니다. 웹폰트를 TrueType으로 복원하고 실제 윤곽선이 없는 한글 8,392자의 문자 매핑만 제거해 기본 한글 폰트가 표시하도록 했습니다. 시간 및 숫자 표시는 고정폭으로 유지합니다. 로고는 농심 [안성탕면체](https://brand.nongshim.com/ansung/fonts/index) Bold 벡터 그래픽이며 폰트 파일은 포함하지 않습니다.

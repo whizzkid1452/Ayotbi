@@ -14,7 +14,7 @@ var (
 	errIdentityEmailConflict = errors.New("email already registered")
 )
 
-func (s *Server) admitAccount(ctx context.Context, who identity, inviteHash []byte) (string, error) {
+func (s *Server) admitAccount(ctx context.Context, who identity, inviteHash []byte, allowSignup bool) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -51,7 +51,7 @@ func (s *Server) admitAccount(ctx context.Context, who identity, inviteHash []by
 				return "", err
 			}
 		}
-		if !bootstrap && projectID == "" {
+		if !bootstrap && projectID == "" && !allowSignup {
 			return "", errInvitationRequired
 		}
 

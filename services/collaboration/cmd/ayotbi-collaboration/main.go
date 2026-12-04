@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -82,6 +83,50 @@ func openDatabase(ctx context.Context) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+func assistantSettings() (collaboration.AssistantConfig, error) {
+	config := collaboration.AssistantConfig{
+		QwenAPIKey:  os.Getenv("DASHSCOPE_API_KEY"),
+		QwenBaseURL: os.Getenv("AYOTBI_QWEN_BASE_URL"),
+		QwenModel:   os.Getenv("AYOTBI_QWEN_MODEL"),
+		DailyLimit:  100, AccountDailyLimit: 10,
+		OpenSignup: os.Getenv("AYOTBI_QWEN_OPEN_SIGNUP") == "1",
+	}
+	for name, limit := range map[string]*int{
+		"AYOTBI_QWEN_DAILY_LIMIT":         &config.DailyLimit,
+		"AYOTBI_QWEN_ACCOUNT_DAILY_LIMIT": &config.AccountDailyLimit,
+	} {
+		if raw := os.Getenv(name); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err != nil || value <= 0 || value > 1_000_000 {
+				return config, fmt.Errorf("%s must be between 1 and 1000000", name)
+			}
+			*limit = value
+		}
+	}
+	return config, nil
+}
+
+func listenAddress() (string, error) {
+	if os.Getenv("AYOTBI_LISTEN") == "" && os.Getenv("RENDER") == "true" {
+		port := os.Getenv("PORT")
+		value, err := strconv.Atoi(port)
+		if err != nil || value <= 0 || value > 65535 || os.Getenv("AYOTBI_ALLOW_LOOPBACK_HTTP") == "1" {
+			return "", errors.New("Render requires a valid PORT and HTTPS origins")
+		}
+		return net.JoinHostPort("0.0.0.0", port), nil
+	}
+
+	address := os.Getenv("AYOTBI_LISTEN")
+	if address == "" {
+		address = "127.0.0.1:8080"
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		return "", errors.New("AYOTBI_LISTEN must bind to a loopback IP behind the TLS proxy")
+	}
+	return address, nil
+}
+
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,13 +148,9 @@ func run() error {
 		return errors.New("database migration failed")
 	}
 
-	address := os.Getenv("AYOTBI_LISTEN")
-	if address == "" {
-		address = "127.0.0.1:8080"
-	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("AYOTBI_LISTEN must bind to a loopback IP behind the TLS proxy")
+	address, err := listenAddress()
+	if err != nil {
+		return err
 	}
 
 	executable, err := os.Executable()
@@ -118,6 +159,10 @@ func run() error {
 	}
 
 	storage := storageSettings()
+	assistant, err := assistantSettings()
+	if err != nil {
+		return err
+	}
 	handler, err := collaboration.NewServer(startup, pool, collaboration.Config{
 		Origin: os.Getenv("AYOTBI_ORIGIN"), Issuer: os.Getenv("AYOTBI_OIDC_ISSUER"),
 		ClientID: os.Getenv("AYOTBI_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("AYOTBI_OIDC_CLIENT_SECRET"),
@@ -127,6 +172,7 @@ func run() error {
 		Renderer:              collaboration.RendererConfig{Executable: os.Getenv("AYOTBI_RENDER_WORKER"), PluginRegistry: os.Getenv("AYOTBI_RENDER_PLUGIN_REGISTRY")},
 		Git:                   storage.Git,
 		S3:                    storage.S3,
+		Assistant:             assistant,
 	})
 	if err != nil {
 		return err

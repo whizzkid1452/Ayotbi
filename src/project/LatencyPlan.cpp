@@ -48,7 +48,7 @@ LatencyPlanResult planLatency(const Project& project, const PluginLatencySamples
         if (!count) ready.push_back(id);
 
     for (std::size_t index = 0; index < ready.size(); ++index) {
-        const auto& id = ready[index];
+        const auto id = ready[index];
         auto& latency = plan.tracks.at(id);
         latency.accumulatedSamples = inputSamples[id];
         const auto& track = project.tracks.at(id);

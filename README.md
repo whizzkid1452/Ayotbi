@@ -20,10 +20,10 @@
 
 | 기능 | 할 수 있는 일 |
 | --- | --- |
-| 녹음·편곡 | 오디오·MIDI 녹음, 샘플 탐색, 파형 타임라인, 클립 이동·분할·트림·페이드, 루프·펀치 녹음 |
+| 녹음·편곡 | 오디오·MIDI 녹음, 샘플 탐색, 파형 타임라인, 구간별 BPM·박자표, 클립 이동·분할·트림·페이드·피크 정규화, 루프·펀치 녹음 |
 | MIDI 편집 | 피아노롤, 노트 이동·길이·벨로시티 편집, 퀀타이즈, 외부 건반 스텝 입력 |
 | 믹싱 | 볼륨·팬·뮤트·솔로, 버스·센드, 오토메이션, VST3 플러그인, 플러그인 지연 보상 |
-| 저장·복구 | 자동 저장, 미완료 녹음 복구, 실행 취소·다시 실행, WAV·스템 출력 |
+| 저장·복구 | 자동 저장, 미완료 녹음 복구, 실행 취소·다시 실행, 전체 곡·선택 범위 WAV 및 스템 출력 |
 | 버전 관리 | Git 커밋·브랜치, 브랜치별 작업 공간, 음악 객체 비교, 3방향 병합과 충돌 선택 |
 | 협업 | 원격 동기화, 커밋 단위 변경 리뷰와 WAV A/B 비교, 사맛디로 믹스 게시 |
 | AI 편집 | 트랙·클립 게인 조회, 트랙 게인·음소거·솔로와 클립 게인 변경을 미리 보고 승인 후 적용 |
@@ -47,7 +47,7 @@
 
 ![한국어 요청으로 보컬 게인을 0 dB에서 -3 dB로 변경하기 전 미리 보는 AI 편집 패널](docs/assets/readme/ai-preview.png)
 
-LangChain과 OpenAI 모델은 문장을 구조화된 편집 의도로 해석합니다. 현재 프로젝트의 ID·값 조회, 명령 검증, 변경 적용은 로컬 C++ 편집 세션이 담당합니다. 모델에 제공하는 것은 입력 문장이며 곡 문서와 제어 토큰은 로컬에서 관리합니다. 미리보기 이후 revision이 바뀐 요청은 다시 검증해야 합니다.
+LangChain과 선택한 모델은 문장을 구조화된 편집 의도로 해석합니다. 현재 프로젝트의 ID·값 조회, 명령 검증, 변경 적용은 로컬 C++ 편집 세션이 담당합니다. 모델과 실행 방식은 AI 편집 보조 사용법에 정리했습니다. 미리보기 이후 revision이 바뀐 요청은 다시 검증해야 합니다.
 
 현재 지원하는 편집 범위는 트랙 게인·음소거·솔로, 오디오 클립 게인입니다. 위 화면은 고정 모델 응답을 사용한 개발 빌드 검증 예시입니다.
 
@@ -116,7 +116,7 @@ open build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app
 build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi --demo
 ```
 
-GUI·오디오 장치 없이 프로젝트 코어만 빌드하거나 Windows에서 빌드하려면 [플랫폼별 빌드 안내](docs/building.md)를 참고하세요. AI 기능은 Node.js 22 이상과 OpenAI API 키 및 [별도 설정](tools/ai-edit/README.md)이 필요합니다.
+GUI·오디오 장치 없이 프로젝트 코어만 빌드하거나 Windows에서 빌드하려면 [플랫폼별 빌드 안내](docs/building.md)를 참고하세요. 개발 빌드의 AI 도구에는 Node.js 22.13 이상이 필요합니다. macOS 설치본의 Auto (Qwen) 사용 조건과 GPT·Claude 설정은 [AI 편집 보조 사용법](tools/ai-edit/README.md)을 참고하세요.
 
 ## 검증 현황
 
@@ -131,7 +131,7 @@ npm test --prefix tools/ai-edit
 
 기존 구현 기록상 2026-11-24 통합본의 macOS Debug CTest **46/46**, 헤드리스 CTest **21/21**이 통과했습니다. AI 패널 PR에서는 macOS CTest 46개와 고정 모델 응답을 사용한 AI 테스트 34개가 통과했습니다. 실제 장치 검증과 실제 모델 품질·비용·지연 측정은 별개입니다. [구현 기록](docs/implementation-progress.md) · [AI 패널 검증](https://github.com/whizzkid1452/Ayotbi/pull/174)
 
-현재 버전은 CMake 기준 **0.1.2**입니다. macOS 베타 패키징을 구현했으며 물리 오디오·MIDI 장치, Windows 실환경, 배포 서명·공증과 라이선스 확인은 남아 있습니다. 공개 배포가 완료됐다는 의미는 아닙니다. [패키징 안내](docs/release-packaging.md) · [검증 투두](docs/validation-todo.md)
+현재 소스 버전은 [CMakeLists.txt](CMakeLists.txt)에 기록합니다. macOS 베타 패키징을 구현했으며 물리 오디오·MIDI 장치, Windows 실환경, 배포 서명·공증과 라이선스 확인은 남아 있습니다. 공개 배포가 완료됐다는 의미는 아닙니다. [패키징 안내](docs/release-packaging.md) · [검증 투두](docs/validation-todo.md)
 
 ## 개발 문서
 
@@ -139,7 +139,7 @@ npm test --prefix tools/ai-edit
 | --- | --- |
 | 프로젝트 데이터와 편집 | [프로젝트 형식](docs/project-format.md) · [편집 API](docs/project-editor.md) · [실행 세션](docs/project-session.md) |
 | 저장과 안정성 | [프로젝트 저장](docs/project-storage.md) · [자동 저장·복구](docs/auto-recovery.md) · [플러그인 스냅샷](docs/plugin-snapshots.md) |
-| 오디오 제작 | [타임라인](docs/audio-timeline.md) · [녹음](docs/audio-recording.md) · [미디 편집](docs/piano-roll.md) · [믹서](docs/mixer.md) · [라우팅](docs/routing.md) · [오토메이션](docs/automation.md) · [WAV 출력](docs/wav-export.md) |
+| 오디오 제작 | [타임라인](docs/audio-timeline.md) · [녹음](docs/audio-recording.md) · [미디 편집](docs/piano-roll.md) · [믹서](docs/mixer.md) · [라우팅](docs/routing.md) · [오토메이션](docs/automation.md) · [WAV 출력](docs/wav-export.md) · [오디오 클립 편집](docs/audio-clip-editing.md) · [기본 단축키](docs/logic-key-commands.md) |
 | 협업 서버 | [계정](docs/collaboration-identity.md) · [원격 동기화](docs/desktop-remote-sync.md) · [백업·복원](docs/collaboration-operations.md) |
 | 릴리스 | [빌드 안내](docs/building.md) · [패키징](docs/release-packaging.md) · [진행 기록](docs/implementation-progress.md) |
 

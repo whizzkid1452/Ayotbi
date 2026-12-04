@@ -8,7 +8,11 @@
 #include "VersionPanel.h"
 #include "VersionReviewPanel.h"
 #include "WorkspaceColours.h"
+#include "Workspace.h"
 #include "QuickPick.h"
+#include "collaboration/NativeAccount.h"
+
+#include <nlohmann/json.hpp>
 
 #include <array>
 
@@ -21,6 +25,20 @@ juce::String tr(const char* text) { return juce::String::fromUTF8(text); }
 
 constexpr int maxVisibleLanes = 8;
 constexpr int rowHeight = 22;
+
+juce::String commitDraftError(std::string_view code)
+{
+    if (code == "no_session" || code == "session_rejected")
+        return tr("AI를 사용하려면 도구 → 협업 계정에서 로그인해주세요.");
+    if (code == "assistant_unconfigured" || code == "assistant_unavailable")
+        return tr("현재 협업 서버에서 커밋 메시지 생성을 사용할 수 없습니다.");
+    if (code == "assistant_daily_limit")
+        return tr("오늘 사용할 수 있는 Qwen 요청을 모두 사용했습니다.");
+    if (code == "credential_store_unavailable")
+        return tr("운영체제 자격 증명 저장소에 접근하지 못했습니다.");
+
+    return tr("커밋 메시지를 생성하지 못했습니다. 잠시 후 다시 시도해주세요.");
+}
 
 juce::String refLabel(const std::string& refs)
 {
@@ -627,7 +645,7 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller)
         label->setColour(juce::Label::textColourId, secondary);
         label->setJustificationType(juce::Justification::topLeft);
     }
-    for (auto* component : std::initializer_list<juce::Component*> { &title_, &commitIcon_, &refresh_, &more_, message_.get(), &primary_,
+    for (auto* component : std::initializer_list<juce::Component*> { &title_, &commitIcon_, &refresh_, &more_, message_.get(), &draftCommit_, &primary_,
              &dropdown_, changesHeader_.get(), graphHeader_.get(), changes_.get(), graph_.get(), &status_ })
         addAndMakeVisible(component);
     addChildComponent(notice_);
@@ -644,10 +662,16 @@ SourceControlPanel::SourceControlPanel(DesktopController& controller)
     primary_.onClick = [this] { runPrimary(); };
     dropdown_.onClick = [this] { showCommitMenu(); };
     commitIcon_.onClick = [this] { commit(); };
+    draftCommit_.setComponentID("scm-draft-commit-message");
+    draftCommit_.setTooltip(tr("AI로 커밋 메시지 작성 (변경 요약을 Qwen에 전송)"));
+    draftCommit_.onClick = [this] { draftCommitMessage(); };
     refresh_.onClick = [this] { if (ready()) controller_.refreshVersions(); };
     more_.onClick = [this] { showMoreMenu(); };
     message_->onCommit = [this] { commit(); };
-    message_->onTextChange = [this] { resized(); };
+    message_->onTextChange = [this] {
+        draftCommit_.setEnabled(canDraftCommitMessage());
+        resized();
+    };
     changesHeader_->onToggle = [this] { resized(); };
     graphHeader_->onToggle = [this] { resized(); };
     for (auto* action : { &graphFilter_, &graphFetch_, &graphPull_, &graphPush_, &graphRefresh_, &graphCurrent_ })
@@ -714,6 +738,7 @@ void SourceControlPanel::resized()
     const auto& repository = controller_.versionRepository();
     const bool initialised = repository && repository->initialised;
     message_->setVisible(initialised);
+    draftCommit_.setVisible(initialised);
     commitIcon_.setVisible(initialised);
     dropdown_.setVisible(initialised && primaryAction_ == Primary::commit);
     notice_.setVisible(!initialised);
@@ -727,7 +752,9 @@ void SourceControlPanel::resized()
         return;
     }
 
-    message_->setBounds(area.removeFromTop(message_->desiredHeight()));
+    auto messageArea = area.removeFromTop(message_->desiredHeight());
+    draftCommit_.setBounds(messageArea.removeFromRight(26).removeFromTop(24));
+    message_->setBounds(messageArea.withTrimmedRight(2));
     area.removeFromTop(6);
     auto buttons = area.removeFromTop(controlHeight + 2);
     if (dropdown_.isVisible()) {
@@ -819,6 +846,7 @@ void SourceControlPanel::refreshState()
         commitIcon_.setEnabled(available && hasChanges && !committing_);
         dropdown_.setEnabled(commitIcon_.isEnabled());
     }
+    draftCommit_.setEnabled(canDraftCommitMessage());
     refresh_.setEnabled(available);
     const bool linked = controller_.remoteLink().has_value();
     graphFetch_.setVisible(onFetch != nullptr);
@@ -831,7 +859,8 @@ void SourceControlPanel::refreshState()
     graphFilter_.setToggleState(!controller_.versionGraphReference().empty(), juce::dontSendNotification);
 
     if (localStatus_.isNotEmpty() && controller_.versionStatus() != localStatusBase_) localStatus_.clear();
-    const auto status = localStatus_.isNotEmpty() ? localStatus_ : controller_.versionStatus();
+    auto status = localStatus_.isNotEmpty() ? localStatus_ : controller_.versionStatus();
+    if (commitDraftPending_) status = tr("AI가 커밋 메시지를 작성하고 있습니다…");
     if (status_.getText() != status) {
         const bool layout = status_.getText().isEmpty() != status.isEmpty();
         status_.setText(status, juce::dontSendNotification);
@@ -865,7 +894,7 @@ void SourceControlPanel::runPrimary()
     if (primaryAction_ == Primary::initialise) {
         if (!ready()) return;
         if (controller_.storedDocumentHash() && !controller_.dirty()) { controller_.initialiseVersions(); return; }
-        controller_.save([safe = juce::Component::SafePointer(this)](const storage::SavedProjectSnapshot&) {
+        controller_.requestSave([safe = juce::Component::SafePointer(this)](const storage::SavedProjectSnapshot&) {
             if (safe) safe->controller_.initialiseVersions();
         });
         return;
@@ -873,6 +902,65 @@ void SourceControlPanel::runPrimary()
     if (primaryAction_ == Primary::sync && onSync) { onSync(); return; }
     if (primaryAction_ == Primary::publish && onPublish) { onPublish(); return; }
     commit();
+}
+
+bool SourceControlPanel::canDraftCommitMessage() const
+{
+    const auto& repository = controller_.versionRepository();
+    if (!repository || !repository->initialised || controller_.pullMergePending()
+        || !ready() || committing_ || commitDraftPending_ || message_->getText().trim().isNotEmpty()) return false;
+
+    if (!repository->head) return !controller_.snapshot().project->tracks.empty();
+
+    return controller_.workingChangesCurrent() && !controller_.workingChanges().empty();
+}
+
+void SourceControlPanel::draftCommitMessage()
+{
+    if (!canDraftCommitMessage()) return;
+
+    const auto source = controller_.snapshot();
+    const auto& repository = *controller_.versionRepository();
+    auto changes = summariseCommitChanges(controller_.workingChanges(), !repository.head);
+
+    localStatus_.clear();
+    commitDraftPending_ = true;
+    refreshState();
+
+    const auto safe = juce::Component::SafePointer(this);
+    if (juce::Thread::launch([safe, changes = std::move(changes), generation = source.generation,
+            revision = source.revision, branch = repository.branch, head = repository.head] {
+        juce::String draft, error;
+        try {
+            draft = collaboration::draftCommitMessage(changes);
+        } catch (const collaboration::AccountError& failure) {
+            error = commitDraftError(failure.what());
+        } catch (const std::exception&) {
+            error = commitDraftError({});
+        }
+
+        juce::MessageManager::callAsync([safe, generation, revision, branch, head, draft, error] {
+            if (!safe) return;
+
+            safe->commitDraftPending_ = false;
+            const auto current = safe->controller_.snapshot();
+            const auto& currentRepository = safe->controller_.versionRepository();
+            const bool sameContext = current.generation == generation && current.revision == revision
+                && currentRepository && currentRepository->initialised && currentRepository->branch == branch && currentRepository->head == head
+                && !safe->controller_.pullMergePending() && !safe->committing_;
+            if (sameContext && safe->message().trim().isEmpty()) {
+                if (error.isNotEmpty()) {
+                    safe->showLocalStatus(error);
+                    return;
+                }
+                safe->setMessage(draft);
+            }
+            safe->refreshState();
+        });
+    })) return;
+
+    commitDraftPending_ = false;
+    showLocalStatus(tr("커밋 메시지 생성을 시작하지 못했습니다."));
 }
 
 void SourceControlPanel::commit()
@@ -993,7 +1081,9 @@ void SourceControlPanel::showGraphFilter()
             items.push_back({ juce::String::fromUTF8(commit.subject.c_str()), description, {},
                 [this, sha = commit.commit] { graph_->reveal(sha); } });
         }
-        if (auto* host = getParentComponent()) QuickPick::show(*host, tr("메시지·작성자·SHA로 커밋 검색"), std::move(items));
+        auto* host = static_cast<juce::Component*>(findParentComponentOfClass<Workspace>());
+        if (!host) host = getParentComponent();
+        if (host) QuickPick::show(*host, tr("메시지·작성자·SHA로 커밋 검색"), std::move(items));
     });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(graphFilter_));
 }

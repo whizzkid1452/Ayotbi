@@ -20,7 +20,7 @@
 
 | 데이터 | 표현과 제약 |
 | --- | --- |
-| 프로젝트 | schemaVersion 1~14, 프로젝트 ID·이름, ticksPerQuarter, sampleRateHz, masterGainDb. v5 선택 필드 musicalKey는 기준음 0~11과 음계 이름을 기록 |
+| 프로젝트 | schemaVersion 1~15, 프로젝트 ID와 이름, ticksPerQuarter, sampleRateHz, masterGainDb. v5 선택 필드 musicalKey는 기준음 0~11과 음계 이름을 기록. v15 선택 필드 barOneTick은 룰러의 1마디가 시작하는 tick이며 생략하면 0 |
 | ID | 객체마다 안정적인 문자열 ID. 프로젝트 안에서 중복 금지. 1-128자의 영문·숫자·밑줄·hyphen을 사용해 파일명으로도 다룰 수 있음 |
 | 음악 시간 | Ticks와 JSON의 positionTicks·lengthTicks 등으로 표현. signed int64. 기본 분해능은 4분음표당 960 tick |
 | 원본 오디오 시간 | Samples와 sourceOffsetSamples·sourceLengthSamples 등으로 표현. 원본 파일 샘플레이트 기준 signed int64 |

@@ -103,6 +103,11 @@ ControlCommands::ControlCommands(DesktopController& controller, Timeline& timeli
 {
 }
 
+Json ControlCommands::assistantContext() const
+{
+    return context({ { "section", "assistant" } });
+}
+
 Json ControlCommands::context(const Json& params) const
 {
     const auto source = controller_.snapshot();
@@ -159,6 +164,19 @@ Json ControlCommands::context(const Json& params) const
         status["midi"] = Json::array();
         for (const auto& device : controller_.midiDeviceChoices())
             status["midi"].push_back({ { "id", device.id.toStdString() }, { "name", device.name.toStdString() } });
+        return status;
+    }
+
+    if (section == "assistant") {
+        auto tracks = Json::object();
+        for (const auto& [id, track] : source.project->tracks)
+            tracks[id] = { { "name", track.name }, { "gainDb", track.gainDb }, { "muted", track.muted }, { "solo", track.solo } };
+
+        auto clips = Json::object();
+        for (const auto& [id, clip] : source.project->audioClips)
+            clips[id] = { { "trackId", clip.trackId }, { "gainDb", clip.gainDb }, { "positionTicks", std::to_string(clip.position.value) } };
+
+        status["data"] = { { "tracks", std::move(tracks) }, { "audioClips", std::move(clips) } };
         return status;
     }
 

@@ -3,7 +3,10 @@
 #include "ControlCommands.h"
 #include "AssistantPanel.h"
 #include "ControlServer.h"
+#include "collaboration/NativeAccount.h"
+#include "CollaborationPanel.h"
 #include "WorkspaceColours.h"
+#include "BrandWordmark.h"
 #include "AudioInputPanel.h"
 #include "InputPanel.h"
 #include "MidiInputPanel.h"
@@ -39,9 +42,17 @@ using namespace workspaceColours;
 juce::String tr(const char* value) { return juce::String::fromUTF8(value); }
 
 constexpr int menuBarHeight = 37;
+constexpr int brandWidth = 66;
+constexpr int brandGap = 12;
+constexpr int menuInset = 8;
 constexpr int transportHeight = 64;
 constexpr int transportActionsWidth = 220;
 constexpr int fullTransportWidth = 1100 + transportActionsWidth;
+constexpr int minimumArrangementWidth = 480;
+constexpr int minimumArrangementHeight = 200;
+constexpr int dockHeaderHeight = 38;
+constexpr int minimumAssistantContentWidth = 320;
+constexpr int collapseThreshold = 6;
 
 class EmptyProject final : public juce::Component {
 public:
@@ -86,7 +97,7 @@ private:
 
 Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     : controller_(folder, isolated ? folder.getChildFile(".local/pluginCatalogue.xml") : juce::File {}),
-      timeline_(controller_), sourceControl_(controller_)
+      timeline_(controller_, shortcuts_), sourceControl_(controller_)
 {
     setWantsKeyboardFocus(true);
     addAndMakeVisible(menuBar_);
@@ -98,9 +109,11 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     preferences_.setStorageParameters(preferences);
     auto* settings = preferences_.getUserSettings();
     shortcuts_.load(*settings);
+    controlBar_.showShortcutHints(shortcuts_);
     recentProjects_.addLines(settings->getValue("recentProjects"));
-    sidebarWidth_ = juce::jlimit(minimumSidebarWidth, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
-    detailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
+    sidebarWidth_ = juce::jlimit(1, 480, settings->getIntValue("sidebarWidth", sidebarWidth_));
+    detailHeight_ = lastDetailHeight_ = juce::jmax(140, settings->getIntValue("detailHeight", detailHeight_));
+    assistantWidth_ = lastAssistantWidth_ = juce::jlimit(320, 640, settings->getIntValue("assistantWidth", assistantWidth_));
     const auto storedView = settings->getIntValue("sidebarView", static_cast<int>(SidebarView::browser));
     sidebarView_ = storedView >= 0 && storedView <= static_cast<int>(SidebarView::reviews)
         ? static_cast<SidebarView>(storedView) : SidebarView::browser;
@@ -108,9 +121,11 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
 
     browser_ = std::make_unique<BrowserPanel>(controller_, *settings);
     browser_->targetTrack = [this] { return timeline_.selectedTrack(); };
-    addChildComponent(*browser_);
-    addChildComponent(sourceControl_);
-    addChildComponent(reviews_);
+    addAndMakeVisible(sidebarContent_);
+    sidebarContent_.setComponentID("workspace-sidebar");
+    sidebarContent_.addChildComponent(*browser_);
+    sidebarContent_.addChildComponent(sourceControl_);
+    sidebarContent_.addChildComponent(reviews_);
     sourceControl_.onOpenPanel = [this](std::unique_ptr<juce::Component> panel, juce::String title) { showTool(std::move(panel), nullptr, title); };
     sourceControl_.onReveal = [this](const project::MusicObject& object) { revealObject(object); };
     sourceControl_.onCompare = [this](const project::MusicObject& object) { openCompare(object, true); };
@@ -146,13 +161,74 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     sourceControl_.onShowOutput = [this] { showTool(createGitOutputPanel(controller_), nullptr, tr("Git 출력")); };
     statusBar_.onSync = sourceControl_.onSync;
     addAndMakeVisible(sidebarHandle_);
-    sidebarHandle_.onDragStart = [this] { dragOrigin_ = sidebarWidth_; };
-    sidebarHandle_.onDrag = [this](int delta) { sidebarWidth_ = juce::jlimit(minimumSidebarWidth, 480, dragOrigin_ + delta); resized(); };
-    sidebarHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
+    sidebarHandle_.setComponentID("resize-sidebar");
+    sidebarHandle_.onDragStart = [this] {
+        sidebarDragOrigin_ = sidebarContent_.getWidth();
+        sidebarRestoreWidth_ = juce::jmax(minimumSidebarWidth, sidebarWidth_);
+    };
+    sidebarHandle_.onDrag = [this](int delta) {
+        const auto maximum = juce::jlimit(0, 480, getWidth() - ActivityBar::width - minimumArrangementWidth - assistantContent_.getWidth());
+        const auto candidate = juce::jlimit(0, maximum, sidebarDragOrigin_ + delta);
+        const auto width = candidate <= collapseThreshold ? 0 : candidate;
+        if (sidebarView_ == SidebarView::none && width == 0) return;
+        sidebarWidth_ = width;
+        if (sidebarView_ == SidebarView::none) showSidebar(lastSidebarView_);
+        else { resized(); repaint(); }
+    };
+    sidebarHandle_.onDragEnd = [this] {
+        if (sidebarWidth_ == 0) {
+            sidebarWidth_ = sidebarRestoreWidth_;
+            showSidebar(SidebarView::none);
+        }
+        storeLayoutPreferences();
+    };
     addChildComponent(detailHandle_);
-    detailHandle_.onDragStart = [this] { dragOrigin_ = detailHeight_; };
-    detailHandle_.onDrag = [this](int delta) { detailHeight_ = juce::jmax(140, dragOrigin_ - delta); resized(); };
-    detailHandle_.onDragEnd = [this] { storeLayoutPreferences(); };
+    detailHandle_.setComponentID("resize-detail");
+    detailHandle_.onDragStart = [this] {
+        detailDragOrigin_ = detailHeight_ < dockHeaderHeight ? detailHeight_ : toolViewport_.getHeight() + dockHeaderHeight;
+    };
+    detailHandle_.onDrag = [this](int delta) {
+        const auto maximum = juce::jmax(0, getHeight() - menuBarHeight - transportHeight - StatusBar::height - minimumArrangementHeight);
+        const auto candidate = juce::jlimit(0, maximum, detailDragOrigin_ - delta);
+        detailHeight_ = candidate <= collapseThreshold ? 0 : candidate;
+        resized(); repaint();
+    };
+    detailHandle_.onDragEnd = [this] {
+        if (detailHeight_ >= 140) lastDetailHeight_ = detailHeight_;
+        if (detailHeight_ == 0) timeline_.grabKeyboardFocus();
+        storeLayoutPreferences();
+    };
+
+    addChildComponent(assistantContent_);
+    assistantContent_.setComponentID("workspace-assistant");
+    assistantContent_.addAndMakeVisible(assistantTitle_);
+    assistantTitle_.setText(tr("AI 채팅"), juce::dontSendNotification);
+    assistantTitle_.setFont(strongFont(captionSize));
+    assistantTitle_.setColour(juce::Label::textColourId, secondary);
+    assistantContent_.addAndMakeVisible(closeAssistant_);
+    closeAssistant_.onClick = [this] { closeAssistant(); };
+    addAndMakeVisible(assistantButton_);
+    assistantButton_.setComponentID("toggle-assistant");
+    assistantButton_.setTooltip(tr("AI 채팅 열기·닫기"));
+    assistantButton_.setEnabled(assistantRuntimeAvailable());
+    assistantButton_.onClick = [this] {
+        if (assistant_ && assistantWidth_ > 0) closeAssistant();
+        else showAssistant();
+    };
+    addChildComponent(assistantHandle_);
+    assistantHandle_.setComponentID("resize-assistant");
+    assistantHandle_.onDragStart = [this] { assistantDragOrigin_ = assistantContent_.getWidth(); };
+    assistantHandle_.onDrag = [this](int delta) {
+        const auto maximum = juce::jlimit(0, 640, getWidth() - ActivityBar::width - minimumArrangementWidth - sidebarContent_.getWidth());
+        const auto candidate = juce::jlimit(0, maximum, assistantDragOrigin_ - delta);
+        assistantWidth_ = candidate <= collapseThreshold ? 0 : candidate;
+        resized(); repaint();
+    };
+    assistantHandle_.onDragEnd = [this] {
+        if (assistantWidth_ >= 320) lastAssistantWidth_ = assistantWidth_;
+        if (assistantWidth_ == 0) timeline_.grabKeyboardFocus();
+        storeLayoutPreferences();
+    };
     addChildComponent(detailTitle_);
     detailTitle_.setFont(strongFont(captionSize));
     detailTitle_.setColour(juce::Label::textColourId, secondary);
@@ -161,7 +237,8 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
         button.onClick = [this, &button, create] {
             const bool tab = isDetailTab(&button);
             if (activeTab_ == &button) {
-                if (!tab) closeTool();
+                if (detailHeight_ < dockHeaderHeight) restoreDetailHeight();
+                else if (!tab) closeTool();
                 return;
             }
             detailDismissed_ = false;
@@ -183,11 +260,11 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
         return createAutomationPanel(controller_, [this](project::Id lane) {
             timeline_.showAutomationLane(std::move(lane));
             refreshTimeline();
-        });
+        }, shortcuts_);
     });
     bindTool(routing_, [this, trackSelection] { return createRoutingPanel(controller_, trackSelection); });
-    bindTool(midi_, [this, trackSelection] { return createMidiInputPanel(controller_, trackSelection); });
-    bindTool(piano_, [this] { return createPianoRollPanel(controller_, timeline_.selectedClip()); });
+    bindTool(midi_, [this, trackSelection] { return createMidiInputPanel(controller_, trackSelection, shortcuts_); });
+    bindTool(piano_, [this] { return createPianoRollPanel(controller_, timeline_.selectedClip(), {}, shortcuts_); });
     bindTool(markers_, [this] { return createMarkerPanel(controller_); });
     bindTool(takes_, [this] { return createTakePanel(controller_, timeline_); });
     bindTool(render_, [this] { return createRenderPanel(controller_); });
@@ -211,6 +288,7 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     automation_.setTooltip(tr("자동화 · 오토메이션 레인 편집과 기록"));
 
     addChildComponent(toolViewport_);
+    toolViewport_.setComponentID("workspace-detail");
     toolViewport_.setScrollBarsShown(true, true);
     addChildComponent(closeTool_);
     closeTool_.onClick = [this] { detailDismissed_ = true; closeTool(); timeline_.grabKeyboardFocus(); };
@@ -223,11 +301,12 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     timeline_.onPerformanceKey = [this](const juce::KeyPress& key) { return playComputerKey(key); };
     controlBar_.onStatus = [this](const juce::String& message) { showStatus(message); };
     import_.onClick = [this] { browser_->chooseAudio(); };
-    save_.onClick = [this] { controller_.save(); };
+    save_.onClick = [this] { save(); };
     undo_.onClick = [this] { controller_.execute(project::Undo {}); };
     redo_.onClick = [this] { controller_.execute(project::Redo {}); };
     demo_.onClick = [this] { controller_.createDemo(); };
     addAndMakeVisible(viewport_); viewport_.setViewedComponent(&timeline_, false);
+    viewport_.setComponentID("workspace-arrangement");
     viewport_.setScrollBarsShown(true, true);
     emptyProject_ = std::make_unique<EmptyProject>([this] { browser_->chooseAudio(); }, [this] { controller_.addMidiTrack(); });
     viewport_.addChildComponent(*emptyProject_);
@@ -238,11 +317,12 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
         if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->focusEditor();
     };
     timeline_.onTrackInput = [this](const project::Id& id, bool monitor) { selectInputTrack(id, monitor); };
+    timeline_.onBounceTrack = [this] { bounceSelectedTrack(); };
     timeline_.onTrackHeightsChanged = [this] { storeProjectPreferences(); };
     timeline_.onSoundDropped = [this](const juce::File& file) { browser_->noteImported(file); };
     timeline_.onZoomChanged = [this] { storeProjectPreferences(); };
     timeline_.onSelection = [this] {
-        if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : isDetailTab(activeTab_)))
+        if (!timeline_.selectedClips().empty() && activeTab_ != &clipTab_ && (tool_ == nullptr ? !detailDismissed_ : detailHeight_ > 0 && isDetailTab(activeTab_)))
             showDetail(clipTab_);
         else if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
     };
@@ -254,6 +334,17 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     projectTitle_.setMinimumHorizontalScale(0.8f);
     projectTitle_.setColour(juce::Label::textColourId, text);
     controller_.onChange = [this] { refresh(); };
+    controller_.onChooseSaveLocation = [this](DesktopController::SaveCompletion completion) {
+        chooseSaveDestination(false, std::move(completion));
+    };
+    controller_.onProjectSavedAs = [this] {
+        const auto path = controller_.folder().getFullPathName();
+        const auto source = controller_.snapshot();
+        const auto id = juce::String(source.project->id);
+        projectPreferencesKey_ = "projectUi." + juce::URL::addEscapeChars(path + "\n" + id, true);
+        recentProjectRegistered_ = false;
+        if (activeTab_ == &render_) toolGeneration_ = source.generation;
+    };
     controller_.onTakesCommitted = [this](const std::vector<RecordedTakeSelection>& takes) {
         if (takes.empty()) return;
         const auto selected = std::ranges::find(takes, timeline_.selectedTrack(), &RecordedTakeSelection::track);
@@ -292,12 +383,6 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
         report->getProperties().set("detailFlexible", true);
         showTool(std::move(report), nullptr, tr("누락된 VST3"));
     };
-    controller_.onHistoryShortcut = [this](const juce::KeyPress& key) -> std::optional<bool> {
-        const auto action = shortcuts_.actionFor(key);
-        if (action == ShortcutAction::undo) return false;
-        if (action == ShortcutAction::redo) return true;
-        return std::nullopt;
-    };
     activity_.setActive(sidebarView_);
     browser_->setVisible(sidebarView_ == SidebarView::browser);
     sourceControl_.setVisible(sidebarView_ == SidebarView::sourceControl);
@@ -313,29 +398,32 @@ void Workspace::startControl()
 {
     if (controlServer_) return;
 
-    auto commands = std::make_unique<ControlCommands>(controller_, timeline_);
-    auto server = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
+    if (!controlCommands_) controlCommands_ = std::make_unique<ControlCommands>(controller_, timeline_);
+    controlServer_ = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
         std::string_view method, const control::Json& params) {
         if (!safe || !safe->controlCommands_)
             return control::Json { { "ok", false }, { "code", "app_closing" } };
 
         return safe->controlCommands_->dispatch(method, params);
     });
-    controlCommands_ = std::move(commands);
-    controlServer_ = std::move(server);
+    assistantButton_.setEnabled(true);
 }
 
 Workspace::~Workspace()
 {
+    assistant_.reset();
+    assistantControl_.reset();
+    if (assistantControlDirectory_ != juce::File()) assistantControlDirectory_.deleteFile();
     controlServer_.reset();
     controlCommands_.reset();
     stopTimer();
     releaseComputerKeys();
     controller_.onChange = {};
+    controller_.onChooseSaveLocation = {};
+    controller_.onProjectSavedAs = {};
     controller_.onTakesCommitted = {};
     controller_.onMissingMedia = {};
     controller_.onMissingPlugins = {};
-    controller_.onHistoryShortcut = {};
     toolViewport_.setViewedComponent(nullptr, false);
     viewport_.setViewedComponent(nullptr, false);
 }
@@ -361,8 +449,9 @@ void Workspace::showSidebar(SidebarView view)
 void Workspace::storeLayoutPreferences()
 {
     auto* settings = preferences_.getUserSettings();
-    settings->setValue("sidebarWidth", sidebarWidth_);
-    settings->setValue("detailHeight", detailHeight_);
+    settings->setValue("sidebarWidth", sidebarWidth_ > 0 ? sidebarWidth_ : sidebarRestoreWidth_);
+    settings->setValue("detailHeight", detailHeight_ >= 140 ? detailHeight_ : lastDetailHeight_);
+    settings->setValue("assistantWidth", assistantWidth_ >= 320 ? assistantWidth_ : lastAssistantWidth_);
     settings->setValue("sidebarView", static_cast<int>(sidebarView_));
 }
 
@@ -382,6 +471,7 @@ void Workspace::showTool(std::unique_ptr<juce::Component> component, juce::TextB
     activeTab_ = tab;
     if (isDetailTab(tab)) lastDetailTab_ = tab;
 
+    if (detailHeight_ < dockHeaderHeight) detailHeight_ = lastDetailHeight_;
     tool_ = std::move(component);
     toolGeneration_ = controller_.snapshot().generation;
     toolViewport_.setViewedComponent(tool_.get(), false);
@@ -408,6 +498,7 @@ void Workspace::closeTool()
     }
     toolViewport_.setViewedComponent(nullptr, false);
     tool_.reset();
+    if (detailHeight_ < dockHeaderHeight) detailHeight_ = lastDetailHeight_;
 
     activeTab_ = nullptr;
     toolViewport_.setVisible(false);
@@ -507,6 +598,13 @@ void Workspace::refresh()
             closeTool();
     }
 
+    const auto source = controller_.snapshot();
+    if (assistant_ && assistantGeneration_ != source.generation) {
+        assistant_.reset();
+        closeAssistant();
+    }
+    assistantProjectChanged(assistant_.get(), source.revision);
+
     const bool inputActive = controller_.inputActive();
     const bool editingLocked = inputActive || controller_.automationRecording() || controller_.editingLocked();
     const bool available = !controller_.busy() && !inputActive;
@@ -518,7 +616,6 @@ void Workspace::refresh()
     redo_.setEnabled(controller_.canRedo() && !editingLocked);
     timeline_.setEnabled(!editingLocked);
     controlBar_.refresh();
-    const auto source = controller_.snapshot();
     if (inputGeneration_ != source.generation) {
         inputGeneration_ = source.generation;
         armedTracks_.clear();
@@ -701,8 +798,71 @@ void Workspace::openBranchPicker()
 
 void Workspace::showAssistant()
 {
-    if (controlServer_)
-        showTool(makeAssistantPanel(controlServer_->instanceId()), nullptr, tr("AI 편집"));
+    if (!assistantControl_) {
+        try {
+            if (!controlCommands_) controlCommands_ = std::make_unique<ControlCommands>(controller_, timeline_);
+
+            assistantControlDirectory_ = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                .getChildFile("ayotbi-assistant-" + juce::Uuid().toString());
+            assistantControl_ = std::make_unique<ControlServer>([safe = juce::Component::SafePointer(this)](
+                std::string_view method, const control::Json& params) {
+                using control::Json;
+                if (!safe || !safe->controlCommands_) return Json { { "ok", false }, { "code", "app_closing" } };
+
+                if (method == "assistant.hostedSession") {
+                    const auto origin = collaboration::configuredOrigin();
+                    if (!collaboration::validOrigin(origin))
+                        return Json { { "ok", false }, { "code", "assistant_unavailable" },
+                            { "message", "AI 편집 서버가 설정되지 않았습니다." } };
+                    try {
+                        const auto token = collaboration::readCredential(origin);
+                        if (token.isNotEmpty()) return Json { { "origin", origin.toStdString() }, { "token", token.toStdString() } };
+                    } catch (const collaboration::AccountError&) {
+                        return Json { { "ok", false }, { "code", "credential_store_unavailable" },
+                            { "message", "운영체제 자격 증명 저장소에 접근하지 못했습니다." } };
+                    }
+                    return Json { { "ok", false }, { "code", "authentication_required" },
+                        { "message", "AI 편집을 사용하려면 도구 → 협업 계정에서 로그인해주세요." } };
+                }
+                if (method == "context.get") {
+                    const auto section = params.value("section", std::string());
+                    if (section == "assistant" || section == "summary")
+                        return safe->controlCommands_->dispatch(method, params);
+                }
+                if (method == "edit.preview" || method == "edit.apply" || method == "edit.undo" || method == "edit.result")
+                    return safe->controlCommands_->dispatch(method, params);
+
+                return Json { { "ok", false }, { "code", "unknown_method" } };
+            }, assistantControlDirectory_);
+        } catch (const std::exception&) {
+            if (assistantControlDirectory_ != juce::File()) assistantControlDirectory_.deleteFile();
+            assistantControlDirectory_ = juce::File();
+            showStatus(tr("AI 편집 연결을 시작하지 못했습니다."));
+            return;
+        }
+    }
+
+    const auto source = controller_.snapshot();
+    if (!assistant_ || assistantGeneration_ != source.generation) {
+        const auto workspaceKey = controller_.folder().getFullPathName() + "\n" + juce::String(source.project->id);
+        assistant_ = makeAssistantPanel(assistantControl_->instanceId(), assistantControlDirectory_, workspaceKey, source.revision,
+            [this] { return controlCommands_->assistantContext(); });
+        assistantGeneration_ = source.generation;
+        assistantContent_.addAndMakeVisible(*assistant_);
+    }
+    if (assistantWidth_ == 0) assistantWidth_ = lastAssistantWidth_;
+    resized();
+    repaint();
+}
+
+void Workspace::closeAssistant()
+{
+    if (assistantWidth_ >= 320) lastAssistantWidth_ = assistantWidth_;
+    assistantWidth_ = 0;
+    resized();
+    repaint();
+    storeLayoutPreferences();
+    timeline_.grabKeyboardFocus();
 }
 
 void Workspace::openCommandPalette()
@@ -857,13 +1017,21 @@ void Workspace::paint(juce::Graphics& g)
     g.fillAll(background);
     g.setColour(surface);
     g.fillRect(getLocalBounds().withHeight(menuBarHeight + transportHeight));
+    drawBrandWordmark(g, juce::Rectangle<float>(menuInset, 0.0f, brandWidth, menuBarHeight).reduced(0.0f, 6.0f), text);
     g.setColour(separator);
     g.fillRect(0, menuBarHeight + transportHeight - 1, getWidth(), 1);
-    if (sidebarView_ != SidebarView::none) {
-        const auto x = ActivityBar::width + sidebarWidth_;
-        g.fillRect(x - 1, menuBarHeight + transportHeight, 1, getHeight() - menuBarHeight - transportHeight - StatusBar::height);
+    if (sidebarContent_.getWidth() > 0) {
+        const auto area = sidebarContent_.getBounds();
+        g.fillRect(area.getRight() - 1, area.getY(), 1, area.getHeight());
     }
-    if (tool_) {
+    if (assistantContent_.getWidth() > 0) {
+        const auto area = assistantContent_.getBounds();
+        g.setColour(surface);
+        g.fillRect(area);
+        g.setColour(separator);
+        g.fillRect(area.getX(), area.getY(), 1, area.getHeight());
+    }
+    if (tool_ && detailHeight_ >= dockHeaderHeight) {
         const auto area = toolViewport_.getBounds().withTop(detailTitle_.getY());
         g.setColour(surface);
         g.fillRect(area);
@@ -881,13 +1049,17 @@ void Workspace::resized()
     activity_.setBounds(bounds.removeFromLeft(ActivityBar::width));
 
     const bool sidebarOpen = sidebarView_ != SidebarView::none;
-    const auto maximumSidebar = juce::jmax(minimumSidebarWidth, bounds.getWidth() - 480);
-    const auto sidebarArea = bounds.removeFromLeft(sidebarOpen ? juce::jmin(sidebarWidth_, maximumSidebar) : 0);
+    const auto panelBudget = juce::jmax(0, bounds.getWidth() - minimumArrangementWidth);
+    const auto rightWidth = assistant_ ? juce::jmin(assistantWidth_, panelBudget) : 0;
+    const auto sidebarArea = bounds.removeFromLeft(sidebarOpen ? juce::jmin(sidebarWidth_, panelBudget - rightWidth) : 0);
+    sidebarContent_.setBounds(sidebarArea);
+    sidebarContent_.setVisible(sidebarArea.getWidth() > 0);
     for (auto* view : std::initializer_list<juce::Component*> { browser_.get(), &sourceControl_, &reviews_ })
-        if (view->isVisible()) view->setBounds(sidebarArea.withTrimmedRight(1));
-    sidebarHandle_.setVisible(sidebarOpen);
-    sidebarHandle_.setBounds(sidebarArea.getRight() - 3, sidebarArea.getY(), 6, sidebarArea.getHeight());
+        if (view->isVisible()) view->setBounds(0, 0, juce::jmax(minimumSidebarWidth, sidebarArea.getWidth()) - 1, sidebarArea.getHeight());
+    sidebarHandle_.setCollapsed(sidebarArea.getWidth() == 0);
+    sidebarHandle_.setBounds(juce::jmax(sidebarArea.getX(), sidebarArea.getRight() - 3), sidebarArea.getY(), 6, sidebarArea.getHeight());
 
+    layoutAssistant(bounds.removeFromRight(rightWidth));
     layoutDock(bounds);
     const bool tabs = compare_ != nullptr;
     for (auto* tab : std::initializer_list<juce::Component*> { &arrangementTab_, &compareTab_, &closeCompare_ }) tab->setVisible(tabs);
@@ -903,14 +1075,17 @@ void Workspace::resized()
     viewport_.setBounds(bounds);
     refreshTimeline();
     sidebarHandle_.toFront(false);
+    if (assistant_) assistantHandle_.toFront(false);
 }
 
 void Workspace::layoutMenuBar(juce::Rectangle<int> area)
 {
-    area = area.reduced(8, 2);
+    area = area.reduced(menuInset, 2);
+    area.removeFromLeft(brandWidth + brandGap);
     projectTitle_.setBounds(area.removeFromLeft(juce::jmin(260, area.getWidth() / 4)));
     if (getWidth() < fullTransportWidth)
         layoutEditActions(area.removeFromRight(transportActionsWidth));
+    assistantButton_.setBounds(area.removeFromRight(82).reduced(3, 2));
     menuBar_.setBounds(area);
 }
 
@@ -936,10 +1111,19 @@ void Workspace::layoutDock(juce::Rectangle<int>& area)
 {
     if (!tool_) return;
 
-    const auto height = juce::jlimit(140, juce::jmax(140, area.getHeight() - 200), detailHeight_);
+    const auto bottom = area.getBottom();
+    const auto height = juce::jlimit(0, juce::jmax(0, area.getHeight() - minimumArrangementHeight), detailHeight_);
     auto detail = area.removeFromBottom(height);
-    detailHandle_.setBounds(detail.getX(), detail.getY() - 3, detail.getWidth(), 6);
-    auto header = detail.removeFromTop(38).reduced(8, 3);
+    detailHandle_.setCollapsed(height == 0);
+    detailHandle_.setBounds(detail.getX(), juce::jmin(detail.getY() - 3, bottom - 6), detail.getWidth(), 6);
+    const bool contentVisible = height >= dockHeaderHeight;
+    for (auto* child : std::initializer_list<juce::Component*> { &toolViewport_, &detailTitle_, &closeTool_, &clipTab_, &plugins_, &mixer_, &automation_ })
+        child->setVisible(contentVisible);
+    if (!contentVisible) {
+        detailHandle_.toFront(false);
+        return;
+    }
+    auto header = detail.removeFromTop(dockHeaderHeight).reduced(8, 3);
     closeTool_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
     for (auto* tab : { &clipTab_, &plugins_, &mixer_, &automation_ }) {
         tab->setBounds(header.removeFromLeft(64));
@@ -962,6 +1146,33 @@ void Workspace::layoutDock(juce::Rectangle<int>& area)
     detailHandle_.toFront(false);
 }
 
+void Workspace::layoutAssistant(juce::Rectangle<int> area)
+{
+    assistantContent_.setBounds(area);
+    const bool visible = assistant_ && area.getWidth() > 0;
+    assistantContent_.setVisible(visible);
+    assistantButton_.setToggleState(visible, juce::dontSendNotification);
+    assistantHandle_.setVisible(assistant_ != nullptr);
+    if (!assistant_) return;
+
+    // Keep a usable internal layout while the pane is being dragged through narrow widths.
+    auto content = juce::Rectangle<int>(juce::jmax(minimumAssistantContentWidth, area.getWidth()), area.getHeight()).withTrimmedLeft(1);
+    auto header = content.removeFromTop(dockHeaderHeight).reduced(8, 3);
+    closeAssistant_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(24, 24));
+    assistantTitle_.setBounds(header);
+    assistant_->setBounds(content);
+    assistantHandle_.setCollapsed(area.getWidth() == 0);
+    assistantHandle_.setBounds(juce::jmin(area.getX() - 3, getWidth() - 6), area.getY(), 6, area.getHeight());
+}
+
+void Workspace::restoreDetailHeight()
+{
+    if (detailHeight_ >= dockHeaderHeight) return;
+    detailHeight_ = lastDetailHeight_;
+    resized();
+    repaint();
+}
+
 bool Workspace::isDetailTab(const juce::TextButton* button) const
 {
     return button == &clipTab_ || button == &plugins_ || button == &mixer_ || button == &automation_;
@@ -970,6 +1181,7 @@ bool Workspace::isDetailTab(const juce::TextButton* button) const
 void Workspace::showDetail(juce::TextButton& tab)
 {
     if (activeTab_ == &tab) {
+        restoreDetailHeight();
         if (auto* clip = dynamic_cast<ClipDetail*>(tool_.get())) clip->refresh();
         return;
     }
@@ -991,8 +1203,8 @@ void Workspace::openDetail(DetailTab tab)
 void Workspace::toggleDetail()
 {
     if (tool_) {
-        detailDismissed_ = true;
-        closeTool();
+        if (detailHeight_ < dockHeaderHeight) restoreDetailHeight();
+        else { detailDismissed_ = true; closeTool(); }
         return;
     }
     detailDismissed_ = false;
@@ -1024,6 +1236,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         const auto shortcut = shortcutLabel(action);
         return shortcut.isEmpty() ? label : label + "\t" + shortcut;
     };
+    const auto addCommand = [&](const char* label, ShortcutAction action, bool enabled = true, bool checked = false) {
+        add(menuLabel(tr(label), action), [action](Workspace& w) { w.runShortcut(action); }, enabled, checked);
+    };
     const auto addButton = [&](juce::TextButton& button, bool checked = false, std::optional<ShortcutAction> shortcut = {}) {
         auto label = shortcut ? menuLabel(button.getButtonText(), *shortcut) : button.getButtonText();
         menu.addItem(std::move(label), button.isEnabled(), checked,
@@ -1037,9 +1252,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         case 0: {
             const auto canOpen = controller_.projectOpeningAvailable();
             add(tr("새 프로젝트"), [](Workspace& w) { w.createDefaultProject(); }, available);
-            add(tr("빈 프로젝트 만들기"), [](Workspace& w) { w.controller_.createProject(); }, available);
-            add(tr("프로젝트 템플릿…"), [](Workspace& w) { w.showProjectTemplates(); }, available);
-            add(tr("프로젝트 열기…"), [](Workspace& w) { w.chooseOpenProject(); }, canOpen);
+            addCommand("빈 프로젝트 만들기", ShortcutAction::newEmptyProject, available);
+            addCommand("프로젝트 템플릿…", ShortcutAction::newProject, available);
+            addCommand("프로젝트 열기…", ShortcutAction::openProject, canOpen);
             add(tr("프로젝트 폴더 열기…"), [](Workspace& w) { w.chooseOpenProject(true); }, canOpen);
             juce::PopupMenu recent;
             for (const auto& path : recentProjects_) {
@@ -1057,13 +1272,14 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             menu.addSubMenu(tr("최근 프로젝트"), recent, canOpen && recent.getNumItems() > 0);
             menu.addSeparator();
             addButton(save_, false, ShortcutAction::save);
+            addCommand("다른 이름으로 저장…", ShortcutAction::saveAs, canSave());
             add(tr("휴대용 프로젝트 폴더 만들기…"), [](Workspace& w) { w.choosePackDestination(); }, available);
             add(tr("누락 미디어 재연결"), [](Workspace& w) { w.showMissingMedia(); }, controller_.missingMedia().has_value());
             add(tr("미사용 미디어 보관함"), [](Workspace& w) {
                 w.showTool(createUnusedMediaPanel(w.controller_), nullptr, tr("미사용 미디어 보관함"));
             }, available);
-            addButton(import_);
-            addButton(render_, activeTab_ == &render_);
+            addButton(import_, false, ShortcutAction::importAudio);
+            addButton(render_, activeTab_ == &render_, ShortcutAction::bounce);
             addButton(recovery_, activeTab_ == &recovery_);
             addButton(demo_);
             break;
@@ -1072,16 +1288,18 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             addButton(undo_, false, ShortcutAction::undo);
             addButton(redo_, false, ShortcutAction::redo);
             menu.addSeparator();
-            add(tr("재생 위치에서 분할"), [](Workspace& w) { w.timeline_.splitSelected(); }, available && !timeline_.selectedClips().empty());
+            add(menuLabel(tr("재생 위치에서 분할"), ShortcutAction::splitAtPlayhead), [](Workspace& w) { w.timeline_.splitSelected(); }, available && !timeline_.selectedClips().empty());
             add(tr("크로스페이드"), [](Workspace& w) { w.applyCrossfade(); }, available && timeline_.selectedClips().size() == 2);
-            add(tr("클립 삭제"), [](Workspace& w) { w.timeline_.deleteSelected(); }, available && !timeline_.selectedClips().empty());
+            add(menuLabel(tr("클립 삭제"), ShortcutAction::deleteSelection), [](Workspace& w) { w.timeline_.deleteSelected(); }, available && !timeline_.selectedClips().empty());
             break;
         case 2: {
-            add(menuLabel(tr("재생·정지"), ShortcutAction::playPause), [](Workspace& w) { w.runShortcut(ShortcutAction::playPause); });
-            add(tr("처음으로 이동"), [](Workspace& w) { w.controller_.seek(0); }, !controller_.inputActive());
-            add(tr("루프"), [](Workspace& w) { w.controller_.togglePlaybackLoop(); }, available,
+            addCommand("재생·정지", ShortcutAction::playPause);
+            addCommand("녹음", ShortcutAction::record, available || controller_.inputActive());
+            addCommand("처음으로 이동", ShortcutAction::goToBeginning, !controller_.inputActive());
+            addCommand("재생 위치 입력", ShortcutAction::goToPosition, !controller_.inputActive());
+            addCommand("루프", ShortcutAction::cycle, available,
                 controller_.playbackLoop().value_or(PlaybackLoop {}).enabled);
-            add(tr("펀치 녹음"), [](Workspace& w) { w.controller_.togglePunchRecording(); }, available,
+            addCommand("펀치 녹음", ShortcutAction::autopunch, available && controller_.playbackLoop().has_value(),
                 controller_.punchRange().has_value());
             menu.addSeparator();
             add(tr("템포 입력"), [](Workspace& w) { w.controlBar_.beginTempoEdit(); }, available);
@@ -1095,13 +1313,14 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                     [safe, division] { if (safe && !safe->controller_.inputActive()) safe->controller_.setGridDivision(division); });
             }
             menu.addSubMenu(tr("스냅 격자"), snap);
+            addCommand("메트로놈 켜기·끄기", ShortcutAction::metronome, available, controller_.metronome() != MetronomeMode::off);
             juce::PopupMenu clickModes;
             for (const auto& [mode, label] : { std::pair { MetronomeMode::off, "끄기" },
                      { MetronomeMode::playbackAndRecording, "재생 및 녹음 중" }, { MetronomeMode::recordingOnly, "녹음 중에만" } }) {
                 clickModes.addItem(tr(label), available, mode == controller_.metronome(),
                     [safe, mode] { if (safe) safe->controller_.setMetronome(mode); });
             }
-            menu.addSubMenu(tr("메트로놈"), clickModes);
+            menu.addSubMenu(tr("메트로놈 모드"), clickModes);
             juce::PopupMenu count;
             for (const auto& [mode, label] : { std::pair { engine::RecordingCountIn::off, "끄기" },
                      { engine::RecordingCountIn::oneBar, "1마디" }, { engine::RecordingCountIn::twoBars, "2마디" } }) {
@@ -1125,9 +1344,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             menu.addSeparator();
             addButton(clipTab_, activeTab_ == &clipTab_);
             addButton(plugins_, activeTab_ == &plugins_);
-            addButton(mixer_, activeTab_ == &mixer_);
-            addButton(automation_, activeTab_ == &automation_);
-            add(menuLabel(tr("디테일 뷰 표시"), ShortcutAction::detail), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr);
+            addCommand("믹서", ShortcutAction::mixer, mixer_.isEnabled(), activeTab_ == &mixer_);
+            addCommand("자동화", ShortcutAction::showAutomation, automation_.isEnabled(), activeTab_ == &automation_);
+            add(menuLabel(tr("디테일 뷰 표시"), ShortcutAction::detail), [](Workspace& w) { w.toggleDetail(); }, true, tool_ != nullptr && detailHeight_ > 0);
             menu.addSeparator();
             add(menuLabel(tr("확대"), ShortcutAction::zoomIn), [](Workspace& w) { w.timeline_.zoomBy(1.25); });
             add(menuLabel(tr("축소"), ShortcutAction::zoomOut), [](Workspace& w) { w.timeline_.zoomBy(1.0 / 1.25); });
@@ -1137,8 +1356,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                 !timeline_.trackHeights().empty());
             break;
         case 4: {
-            add(tr("오디오 트랙 추가"), [](Workspace& w) { w.controller_.addAudioTrack(); }, available);
-            add(tr("MIDI 트랙 추가"), [](Workspace& w) { w.controller_.addMidiTrack(); }, available);
+            addCommand("오디오 트랙 추가", ShortcutAction::newAudioTrack, available);
+            addCommand("MIDI 트랙 추가", ShortcutAction::newInstrumentTrack, available);
             menu.addSeparator();
             const auto id = timeline_.selectedTrack();
             const auto track = source.project->tracks.find(id);
@@ -1150,9 +1369,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
                 safe->timeline_.selectClip(std::move(clip));
                 safe->openDetail(DetailTab::clip);
             };
-            add(tr("제자리 바운스"), [id, selectBouncedClip](Workspace& w) {
-                w.controller_.bounceTracks({ id }, false, selectBouncedClip);
-            }, available && hasAudioTrack && !frozen);
+            add(menuLabel(tr("제자리 바운스"), ShortcutAction::bounceTrack),
+                [](Workspace& w) { w.bounceSelectedTrack(); }, available && hasAudioTrack && !frozen);
             add(tr(frozen ? "트랙 고정 해제" : "트랙 고정"), [id, frozen](Workspace& w) {
                 w.controller_.setTrackFrozen(id, !frozen);
             }, available && hasAudioTrack);
@@ -1171,10 +1389,15 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         }
         case 5:
             add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
-            add(tr("단축키 설정"), [](Workspace& w) { w.showShortcutSettings(); });
-            if (controlServer_) add(tr("AI 편집"), [](Workspace& w) { w.showAssistant(); });
+            addCommand("단축키 설정", ShortcutAction::shortcutSettings);
+            if (assistantButton_.isEnabled())
+                addCommand("AI 편집", ShortcutAction::assistant, true, assistant_ && assistantWidth_ > 0);
+            if (assistantButton_.isEnabled()) add(tr("협업 계정…"), [](Workspace& w) {
+                w.showTool(createCollaborationPanel(), nullptr, tr("협업 계정"));
+            });
             menu.addSeparator();
-            for (auto* panel : { &piano_, &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
+            addCommand("피아노롤", ShortcutAction::pianoRoll, piano_.isEnabled(), activeTab_ == &piano_);
+            for (auto* panel : { &routing_, &markers_ }) addButton(*panel, activeTab_ == panel);
 
             menu.addSeparator();
             if (checkForUpdates_) {
@@ -1273,7 +1496,7 @@ void Workspace::toggleRecord()
     const auto audio = armedAudioTracks();
     const auto track = audio.empty() ? armedMidiTrack() : audio.front();
     if (track.empty()) {
-        showStatus(tr("트랙의 R을 눌러 녹음 대상을 준비하세요."));
+        showStatus(tr("트랙 헤더에서 녹음 대상을 먼저 준비하세요."));
         return;
     }
 
@@ -1291,7 +1514,7 @@ void Workspace::toggleRecord()
 void Workspace::openProject(const juce::File& folder)
 {
     const auto current = controller_.folder().getFullPathName();
-    if (controller_.folder().getChildFile("project.json").existsAsFile()) {
+    if (controller_.storedDocumentHash()) {
         recentProjects_.removeString(current);
         recentProjects_.insert(0, current);
     }
@@ -1316,6 +1539,35 @@ void Workspace::chooseOpenProject(bool selectFolder, juce::File startingFolder)
         }
         safe->openProject(folder);
     });
+}
+
+void Workspace::chooseSaveDestination(bool saveAs, DesktopController::SaveCompletion completion)
+{
+    if (saveChooser_ || !canSave()) return;
+
+    const auto source = controller_.snapshot();
+    const auto folder = controller_.folder();
+    const bool hasUserFolder = controller_.storedDocumentHash() && !folder.getChildFile(".local/ayotbi-workspace.json").existsAsFile();
+    auto parent = hasUserFolder ? folder.getParentDirectory()
+        : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    if (!parent.isDirectory()) parent = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    auto name = juce::File::createLegalFileName(juce::String::fromUTF8(source.project->name.c_str()));
+    if (name.isEmpty()) name = tr("새 프로젝트");
+    const auto initial = parent.getNonexistentChildFile(name, {}, false);
+    saveChooser_ = std::make_unique<juce::FileChooser>(
+        saveAs ? tr("다른 이름으로 저장") : tr("프로젝트 저장 위치 선택"), initial, "*", true, false, this);
+    saveChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer(this), folder, generation = source.generation,
+            completion = std::move(completion)](const juce::FileChooser& chooser) mutable {
+            if (!safe) return;
+
+            const auto destination = chooser.getResult();
+            safe->saveChooser_.reset();
+            if (destination == juce::File {} || safe->controller_.folder() != folder
+                || safe->controller_.snapshot().generation != generation) return;
+
+            safe->controller_.saveAs(destination, std::move(completion));
+        });
 }
 
 void Workspace::choosePackDestination()
@@ -1375,39 +1627,143 @@ void Workspace::showShortcutSettings()
         auto* settings = preferences_.getUserSettings();
         shortcuts_.save(*settings);
         settings->saveIfNeeded();
+        controlBar_.showShortcutHints(shortcuts_);
     }), nullptr, tr("단축키 설정"));
+}
+
+void Workspace::movePlayheadByBars(int offset)
+{
+    if (controller_.inputActive() || controller_.automationRecording()) return;
+
+    const auto source = controller_.snapshot();
+    const auto position = project::ticksAtSeconds(*source.project, controller_.positionSeconds());
+    if (!position) return;
+
+    auto target = *position;
+    for (int step = 0; step < std::abs(offset); ++step) {
+        const auto bar = project::barAt(*source.project, target);
+        if (!bar) return;
+
+        if (offset < 0 && bar->start.value == 0) {
+            target = {};
+            break;
+        }
+
+        const project::Ticks adjacent { offset < 0 ? bar->start.value - 1 : bar->start.value + bar->length.value };
+        const auto destination = project::barAt(*source.project, adjacent);
+        if (!destination) return;
+
+        target.value = destination->start.value + std::min(target.value - bar->start.value, destination->length.value - 1);
+    }
+    controller_.seek(project::secondsAtTicks(*source.project, target));
+}
+
+void Workspace::bounceSelectedTrack()
+{
+    if (controller_.busy() || controller_.inputActive() || controller_.editingLocked()) return;
+
+    const auto source = controller_.snapshot();
+    const auto id = timeline_.selectedTrack();
+    const auto track = source.project->tracks.find(id);
+    if (track == source.project->tracks.end() || track->second.kind == project::TrackKind::bus || track->second.frozen) return;
+
+    controller_.bounceTracks({ id }, false, [safe = juce::Component::SafePointer(this)](project::Id clip) {
+        if (!safe) return;
+
+        safe->timeline_.selectClip(std::move(clip));
+        safe->openDetail(DetailTab::clip);
+    });
 }
 
 void Workspace::runShortcut(ShortcutAction action)
 {
+    if (controlBar_.performShortcut(action)) return;
+
+    using Action = ShortcutAction;
+    const bool available = !controller_.busy() && !controller_.editingLocked() && !controller_.inputActive();
+    const auto click = [](juce::TextButton& button) {
+        if (button.isEnabled() && button.onClick) button.onClick();
+    };
     switch (action) {
-        case ShortcutAction::playPause: controller_.playPause(); break;
-        case ShortcutAction::save: controller_.save(); break;
-        case ShortcutAction::undo: controller_.execute(project::Undo {}); break;
-        case ShortcutAction::redo: controller_.execute(project::Redo {}); break;
-        case ShortcutAction::commandPalette: openCommandPalette(); break;
-        case ShortcutAction::browser: showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser); break;
-        case ShortcutAction::sourceControl: showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); break;
-        case ShortcutAction::sidebar: showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none); break;
-        case ShortcutAction::detail: toggleDetail(); break;
-        case ShortcutAction::switchDetail: showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_); break;
-        case ShortcutAction::zoomIn: timeline_.zoomBy(1.25); break;
-        case ShortcutAction::zoomOut: timeline_.zoomBy(1.0 / 1.25); break;
-        case ShortcutAction::resetZoom: timeline_.zoomBy(90.0 / timeline_.zoom()); break;
+        case Action::rewind: movePlayheadByBars(-1); break;
+        case Action::forward: movePlayheadByBars(1); break;
+        case Action::fastRewind: movePlayheadByBars(-8); break;
+        case Action::fastForward: movePlayheadByBars(8); break;
+        case Action::goToLeftLocator:
+        case Action::goToRightLocator:
+            if (const auto loop = controller_.playbackLoop()) {
+                const auto tick = action == Action::goToLeftLocator ? loop->begin : loop->end;
+                controller_.seek(project::secondsAtTicks(*controller_.snapshot().project, tick));
+            }
+            break;
+        case Action::addMarker:
+        case Action::addMarkerExact:
+            if (available)
+                createMarkerAtPlayhead(controller_, juce::Uuid().toString().toStdString(), tr("마커").toStdString(), action == Action::addMarker);
+            break;
+        case Action::previousMarker:
+        case Action::nextMarker: goToAdjacentMarker(controller_, action == Action::nextMarker); break;
+        case Action::newProject: if (available) showProjectTemplates(); break;
+        case Action::newEmptyProject: if (available) controller_.createProject(); break;
+        case Action::openProject: if (controller_.projectOpeningAvailable()) chooseOpenProject(); break;
+        case Action::save: click(save_); break;
+        case Action::saveAs: chooseSaveDestination(true); break;
+        case Action::importAudio: click(import_); break;
+        case Action::bounce: click(render_); break;
+        case Action::undo: click(undo_); break;
+        case Action::redo: click(redo_); break;
+        case Action::newAudioTrack: if (available) controller_.addAudioTrack(); break;
+        case Action::newInstrumentTrack: if (available) controller_.addMidiTrack(); break;
+        case Action::browser:
+            showSidebar(sidebarView_ == SidebarView::browser ? SidebarView::none : SidebarView::browser);
+            break;
+        case Action::browserSearch:
+            showSidebar(SidebarView::browser);
+            browser_->focusSearch();
+            break;
+        case Action::mixer:
+        case Action::pianoRoll:
+        case Action::showAutomation: {
+            auto& button = action == Action::mixer ? mixer_ : action == Action::pianoRoll ? piano_ : automation_;
+            if (!button.isEnabled()) break;
+
+            const auto* clip = dynamic_cast<const ClipDetail*>(tool_.get());
+            const bool showingPianoRoll = action == Action::pianoRoll && clip && clip->isMidiEditor() && clip->hasKeyboardFocus(true);
+            if ((activeTab_ == &button || showingPianoRoll) && detailHeight_ >= dockHeaderHeight) {
+                detailDismissed_ = true;
+                closeTool();
+                timeline_.grabKeyboardFocus();
+            } else if (action == Action::pianoRoll && controller_.snapshot().project->midiClips.contains(timeline_.selectedClip())) {
+                showDetail(clipTab_);
+                if (auto* detail = dynamic_cast<ClipDetail*>(tool_.get())) detail->focusEditor();
+            } else {
+                click(button);
+            }
+            break;
+        }
+        case Action::assistant: click(assistantButton_); break;
+        case Action::shortcutSettings: showShortcutSettings(); break;
+        case Action::commandPalette: openCommandPalette(); break;
+        case Action::sourceControl: showSidebar(sidebarView_ == SidebarView::sourceControl ? SidebarView::none : SidebarView::sourceControl); break;
+        case Action::sidebar: showSidebar(sidebarView_ == SidebarView::none ? lastSidebarView_ : SidebarView::none); break;
+        case Action::detail: toggleDetail(); break;
+        case Action::switchDetail: showDetail(activeTab_ == &clipTab_ ? plugins_ : clipTab_); break;
+        case Action::zoomIn: timeline_.zoomBy(1.25); break;
+        case Action::zoomOut: timeline_.zoomBy(0.8); break;
+        case Action::resetZoom: timeline_.zoomBy(90.0 / timeline_.zoom()); break;
+        default: break;
     }
 }
 
 bool Workspace::keyPressed(const juce::KeyPress& key)
 {
     const auto action = shortcuts_.actionFor(key);
-    if (action == ShortcutAction::commandPalette || action == ShortcutAction::browser
-        || action == ShortcutAction::sourceControl || action == ShortcutAction::sidebar) {
-        runShortcut(*action);
-        return true;
+    if (dynamic_cast<const juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr) {
+        const auto modifiers = key.getModifiers();
+        const bool appCommand = action == ShortcutAction::commandPalette || action == ShortcutAction::sourceControl
+            || action == ShortcutAction::sidebar;
+        if (!appCommand || (!modifiers.isCommandDown() && !modifiers.isCtrlDown())) return false;
     }
-
-    if (dynamic_cast<const juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
-        return false;
 
     if (playComputerKey(key)) return true;
     if (key == juce::KeyPress::escapeKey && tool_) {
@@ -1416,6 +1772,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key)
         timeline_.grabKeyboardFocus();
         return true;
     }
+
     if (!action) return false;
 
     runShortcut(*action);

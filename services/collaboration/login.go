@@ -147,7 +147,8 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accountID, err := s.admitAccount(ctx, identity, attempt.InviteHash)
+	allowSignup := attempt.Redirect != "" && s.qwen != nil && s.config.Assistant.OpenSignup
+	accountID, err := s.admitAccount(ctx, identity, attempt.InviteHash, allowSignup)
 	if errors.Is(err, errInvitationRequired) {
 		problem(w, http.StatusForbidden, "invitation_required")
 		return

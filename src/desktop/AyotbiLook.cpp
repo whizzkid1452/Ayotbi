@@ -1,16 +1,38 @@
 #include "AyotbiLook.h"
+#if JUCE_MAC
+#include "MacWindowAppearance.h"
+#endif
 #include "WorkspaceColours.h"
+#include <AyotbiBrandFonts.h>
 
 namespace ayotbi::desktop {
 
 using namespace workspaceColours;
 
+#if JUCE_MAC
+namespace {
+constexpr auto popupCornerRadius = 8.0f;
+}
+#endif
+
+juce::Typeface::Ptr AyotbiLook::getTypefaceForFont(const juce::Font& font)
+{
+    if (font.getTypefaceName() == juce::Font::getDefaultSansSerifFontName() && !font.isItalic()) {
+        static const auto light = juce::Typeface::createSystemTypefaceFor(
+            AyotbiBrandFonts::DaeguBukseongroLight_ttf, AyotbiBrandFonts::DaeguBukseongroLight_ttfSize);
+        static const auto extraBold = juce::Typeface::createSystemTypefaceFor(
+            AyotbiBrandFonts::DaeguBukseongroExtraBold_ttf, AyotbiBrandFonts::DaeguBukseongroExtraBold_ttfSize);
+        const auto& selected = font.isBold() ? extraBold : light;
+
+        if (selected != nullptr)
+            return selected;
+    }
+
+    return juce::LookAndFeel_V4::getTypefaceForFont(font);
+}
+
 AyotbiLook::AyotbiLook()
 {
-    static const bool hasDesignTypeface = juce::Font::findAllTypefaceNames().contains("Noto Sans KR");
-    if (hasDesignTypeface)
-        setDefaultSansSerifTypefaceName("Noto Sans KR");
-
     setColourScheme({ surface, background, surface, separator, text, raised, accentText, accent, text });
 
     setColour(juce::ResizableWindow::backgroundColourId, background);
@@ -51,7 +73,11 @@ AyotbiLook::AyotbiLook()
     setColour(juce::Slider::textBoxTextColourId, text);
     setColour(juce::Slider::textBoxBackgroundColourId, raised);
     setColour(juce::Slider::textBoxOutlineColourId, separator);
+#if JUCE_MAC
+    setColour(juce::PopupMenu::backgroundColourId, surface.withAlpha(0.72f));
+#else
     setColour(juce::PopupMenu::backgroundColourId, surface);
+#endif
     setColour(juce::PopupMenu::textColourId, text);
     setColour(juce::PopupMenu::headerTextColourId, secondary);
     setColour(juce::PopupMenu::highlightedBackgroundColourId, selectionFill);
@@ -131,10 +157,37 @@ void AyotbiLook::drawMenuBarBackground(juce::Graphics& g, int, int, bool, juce::
 
 void AyotbiLook::drawPopupMenuBackground(juce::Graphics& g, int width, int height)
 {
-    g.fillAll(findColour(juce::PopupMenu::backgroundColourId));
+    g.fillAll(findColour(juce::PopupMenu::backgroundColourId).withAlpha(1.0f));
     g.setColour(separator);
     g.drawRect(0, 0, width, height);
 }
+
+#if JUCE_MAC
+void AyotbiLook::preparePopupMenuWindow(juce::Component& menu)
+{
+    if (menu.isOnDesktop() && juce::Desktop::canUseSemiTransparentWindows())
+        styleMacPopupMenuBackdrop(menu, popupCornerRadius);
+}
+
+void AyotbiLook::drawPopupMenuBackgroundWithOptions(juce::Graphics& g, int width, int height,
+    const juce::PopupMenu::Options& options)
+{
+    if (options.getParentComponent() != nullptr || !juce::Desktop::canUseSemiTransparentWindows()
+        || !isMacPopupMenuTransparencyEnabled()) {
+        drawPopupMenuBackground(g, width, height);
+        return;
+    }
+
+    const auto bounds = juce::Rectangle<int>(width, height).toFloat().reduced(0.5f);
+
+    g.setColour(findColour(juce::PopupMenu::backgroundColourId));
+    g.fillRoundedRectangle(bounds, popupCornerRadius);
+
+    g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.30f), 0.0f, bounds.getY(),
+        juce::Colours::white.withAlpha(0.12f), 0.0f, bounds.getBottom(), false));
+    g.drawRoundedRectangle(bounds, popupCornerRadius, 1.0f);
+}
+#endif
 
 void AyotbiLook::drawScrollbar(juce::Graphics& g, juce::ScrollBar& bar, int x, int y, int width, int height, bool vertical,
     int thumbStart, int thumbSize, bool mouseOver, bool down)

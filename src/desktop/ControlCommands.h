@@ -12,6 +12,7 @@ public:
     ControlCommands(DesktopController&, Timeline&);
 
     nlohmann::json dispatch(std::string_view method, const nlohmann::json&);
+    [[nodiscard]] nlohmann::json assistantContext() const;
 
 private:
     struct PreparedEdit {

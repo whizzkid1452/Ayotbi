@@ -70,9 +70,8 @@ inline constexpr float titleSize = 15.0f;
 
 [[nodiscard]] inline juce::FontOptions numericFont(float size, int style = juce::Font::plain)
 {
-    static const auto family = juce::Font::findAllTypefaceNames().contains("IBM Plex Mono")
-        ? juce::String("IBM Plex Mono") : juce::Font::getDefaultMonospacedFontName();
-    return juce::FontOptions(family, size, style);
+    // Timecodes retain fixed-width digits; Daegu Bukseongro uses proportional digits.
+    return juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), size, style);
 }
 
 // Spacing follows a 4 px grid.

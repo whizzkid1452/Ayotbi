@@ -2,6 +2,12 @@
 
 macOS와 Windows용 Release 빌드는 CMake 프리셋을 사용한다. 설치 구성에는 데스크톱 앱, 오디오·플러그인 진단, Sine VST3, 렌더 작업자와 헤드리스 프로젝트·Git 도구가 들어간다. Git과 Git LFS는 각 PC에 설치하고 패키지 검사에서 실행 경로를 확인한다.
 
+## main 자동 패키징
+
+`main`에 커밋이 반영되면 GitHub Actions의 `Desktop release candidate`가 헤드리스 테스트 후 macOS arm64와 Windows x64 Release 후보를 빌드하고 설치 파일·SHA-256·검증 결과를 공개하지 않은 GitHub Release 초안에 남긴다. 중복 실행은 이전 실행을 취소하고, 저장소가 공개되어도 후보 설치 파일을 일반 이용자에게 노출하지 않는다. 각 초안은 실행 ID 및 커밋에 연결된다.
+
+후보는 배포 서명 및 공증이 적용되지 않은 내부 검증용 파일이다. 공개 릴리스·Sparkle 업데이트 피드 게시를 자동화하지 않으며, 배포 권한·인증서·공증 등 출시 조건을 먼저 충족해야 한다. 공개 저장소의 표준 GitHub-hosted runner는 무료다. 기존 계정 예산 상한은 변경하지 않으며 실행 완료와 양쪽 패키지 검사를 확인한 뒤에만 후보를 사용할 수 있다.
+
 ## macOS arm64
 
 ```bash
@@ -10,7 +16,7 @@ cmake --build --preset macos-release
 packaging/package-macos.sh build/macos-release .local/ayotbi-macos-candidate
 ```
 
-스크립트는 설치 트리와 DMG를 만들고 앱 내부 코드 서명, Sine 검색, Git·LFS, DMG 및 SHA-256을 검사한다. 기본 실행은 로컬 확인용 임시 서명을 쓴다. Node.js 22 이상을 사용해 AI 편집 실행 파일과 런타임 패키지도 설치 트리에 넣는다.
+스크립트는 설치 트리와 DMG를 만들고 앱 내부 코드 서명, Sine 검색, Git·LFS, DMG 및 SHA-256을 검사한다. 기본 실행은 로컬 확인용 임시 서명을 쓴다. Node.js 22.13 이상을 사용해 AI 편집 스크립트를 빌드한다. 설치 트리에는 체크섬을 확인한 Node.js 실행 파일과 AI 편집 의존성을 넣는다. 운영 Qwen을 사용할 릴리스에는 협업 서버의 공개 HTTPS 출처를 `AYOTBI_COLLABORATION_ORIGIN`으로 지정한다. [릴리스 Mac 인수인계](qwen-release-mac-handoff.md)
 
 배포 서명은 `--sign`과 `AYOTBI_MAC_SIGN_IDENTITY`의 Developer ID Application 인증서를 사용한다. 플러그인을 불러오는 앱과 작업자에는 Hardened Runtime과 플러그인 호스트용 권한을 적용한다. `--notarize`는 `AYOTBI_NOTARY_PROFILE`의 키체인 프로필로 DMG를 공증하고 티켓을 붙인 뒤 Gatekeeper로 확인한다. 인증서나 공증 프로필은 저장소에 기록하지 않는다. [Apple macOS 공증](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 

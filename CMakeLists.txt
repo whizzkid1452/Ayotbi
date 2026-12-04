@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Ayotbi VERSION 0.1.2 LANGUAGES C CXX)
+project(Ayotbi VERSION 0.1.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,6 +11,10 @@ if(MSVC)
 endif()
 
 option(AYOTBI_BUILD_DESKTOP "Build the JUCE desktop application" ON)
+set(AYOTBI_COLLABORATION_ORIGIN "" CACHE STRING "Default HTTPS origin for Ayotbi accounts and hosted AI")
+if(AYOTBI_COLLABORATION_ORIGIN AND NOT AYOTBI_COLLABORATION_ORIGIN MATCHES "^https://[A-Za-z0-9.-]+(:[0-9]+)?$")
+    message(FATAL_ERROR "AYOTBI_COLLABORATION_ORIGIN must be an HTTPS origin without a path")
+endif()
 
 include(CTest)
 include(cmake/Dependencies.cmake)
@@ -115,6 +119,7 @@ if(AYOTBI_BUILD_DESKTOP)
         COMPANY_NAME "Ayotbi"
         BUNDLE_ID "com.ayotbi.desktop"
         VERSION "${PROJECT_VERSION}"
+        ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/app-icon.png"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "오디오 녹음과 사용자가 켠 입력 모니터링에 마이크를 사용합니다."
         PLIST_TO_MERGE "${ayotbi_mac_update_plist}"
@@ -122,6 +127,8 @@ if(AYOTBI_BUILD_DESKTOP)
     if(APPLE)
         ayotbi_add_mac_updates(Ayotbi)
     endif()
+    include(cmake/BrandFonts.cmake)
+    ayotbi_add_brand_fonts(Ayotbi)
     add_library(ayotbi_control_wire STATIC src/control/ControlWire.cpp)
     target_include_directories(ayotbi_control_wire PUBLIC src)
     target_compile_definitions(ayotbi_control_wire PRIVATE JUCE_USE_CURL=0)
@@ -137,6 +144,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_link_libraries(ayotbi-control PRIVATE ayotbi_control_wire)
 
     target_sources(Ayotbi PRIVATE src/desktop/Main.cpp src/desktop/AudioImport.cpp
+        src/desktop/AudioClipPeak.cpp
         src/desktop/AssistantPanel.cpp src/desktop/ControlServer.cpp src/desktop/ControlCommands.cpp src/control/EditCommands.cpp
         src/desktop/DesktopController.cpp
         src/desktop/TransportController.cpp src/desktop/Timeline.cpp src/desktop/MarkerPanel.cpp src/desktop/TakePanel.cpp src/desktop/TakeLanes.cpp src/desktop/Workspace.cpp src/desktop/ShortcutSettings.cpp src/desktop/ProjectTemplates.cpp src/desktop/WorkspaceLayouts.cpp
@@ -153,7 +161,7 @@ if(AYOTBI_BUILD_DESKTOP)
     target_sources(Ayotbi PRIVATE src/desktop/GitHubReviews.cpp src/desktop/CollaborationPanel.cpp src/desktop/RemoteSyncPanel.cpp src/desktop/RemoteSyncController.cpp src/desktop/ReviewListPanel.cpp src/desktop/SourceControlPanel.cpp src/collaboration/NativeAccount.cpp src/collaboration/CredentialStore.cpp)
     target_sources(Ayotbi PRIVATE src/desktop/AyotbiLook.cpp src/desktop/ShellParts.cpp src/desktop/BrowserPanel.cpp src/desktop/SampleMetadata.cpp src/desktop/SamplePreview.cpp src/desktop/ControlBar.cpp src/desktop/MeterMenu.cpp src/desktop/ClipDetail.cpp src/desktop/ScmChanges.cpp src/desktop/QuickPick.cpp src/desktop/GitOutputPanel.cpp src/desktop/CompareEditor.cpp)
     if(APPLE)
-        target_sources(Ayotbi PRIVATE src/desktop/SamtdiPublishPanel.cpp)
+        target_sources(Ayotbi PRIVATE src/desktop/MacWindowAppearance.mm src/desktop/SamtdiPublishPanel.cpp)
         find_package(CURL REQUIRED)
         target_link_libraries(Ayotbi PRIVATE "-framework Security" CURL::libcurl)
     elseif(WIN32)

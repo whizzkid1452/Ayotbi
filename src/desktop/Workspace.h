@@ -19,7 +19,7 @@ class ControlCommands;
 class ControlServer;
 
 // The single main window. Fixed regions: menu bar, transport, activity bar and sidebar on the left,
-// the arrangement in the centre with a resizable detail area under it, and a status bar along the bottom.
+// the arrangement in the centre with a resizable detail area under it, an AI panel on the right, and a status bar along the bottom.
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, public juce::MenuBarModel,
     public juce::DragAndDropContainer,
     private juce::Timer {
@@ -40,7 +40,8 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
     void filesDropped(const juce::StringArray&, int, int) override;
     [[nodiscard]] bool canClose() const { return !controller_.busy() && !controller_.inputActive() && !controller_.hasPendingMidiBackup() && controller_.canCloseWithoutSaving(); }
-    void save() { controller_.save(); }
+    void save(DesktopController::SaveCompletion completion = {}) { controller_.requestSave(std::move(completion)); }
+    [[nodiscard]] bool canSave() const { return controller_.canSaveProject() && !controller_.hasPendingMidiBackup(); }
     [[nodiscard]] DesktopController& controller() { return controller_; }
     enum class DetailTab { clip, device, mixer, automation, takes };
     void showSidebar(SidebarView);
@@ -84,10 +85,14 @@ private:
     void layoutTransport(juce::Rectangle<int>);
     void layoutEditActions(juce::Rectangle<int>);
     void layoutDock(juce::Rectangle<int>&);
+    void layoutAssistant(juce::Rectangle<int>);
+    void closeAssistant();
+    void restoreDetailHeight();
     void showTool(std::unique_ptr<juce::Component>, juce::TextButton* tab = nullptr, juce::String title = {});
     void closeTool();
     void chooseOpenProject(bool selectFolder = false, juce::File startingFolder = {});
     void choosePackDestination();
+    void chooseSaveDestination(bool saveAs, DesktopController::SaveCompletion = {});
     void showMissingMedia();
     void showShortcutSettings();
     void showProjectTemplates();
@@ -103,6 +108,8 @@ private:
     void chooseTemplateArchive(bool archive);
     [[nodiscard]] juce::File templateFolder(const juce::String& id) const;
     void runShortcut(ShortcutAction);
+    void movePlayheadByBars(int offset);
+    void bounceSelectedTrack();
     [[nodiscard]] juce::String shortcutLabel(ShortcutAction) const;
     void selectInputTrack(const project::Id&, bool monitor);
     [[nodiscard]] std::vector<project::Id> armedAudioTracks() const;
@@ -113,21 +120,31 @@ private:
     TabLook tabLook_;
     juce::MenuBarComponent menuBar_ { this };
     DesktopController controller_;
+    ShortcutSettings shortcuts_;
     Timeline timeline_;
     std::unique_ptr<ControlCommands> controlCommands_;
-    std::unique_ptr<ControlServer> controlServer_;
+    std::unique_ptr<ControlServer> controlServer_, assistantControl_;
+    juce::File assistantControlDirectory_;
     SourceControlPanel sourceControl_;
     juce::ApplicationProperties preferences_;
-    ShortcutSettings shortcuts_;
     std::unique_ptr<BrowserPanel> browser_;
     std::unique_ptr<juce::Component> emptyProject_;
     ReviewsView reviews_;
     ActivityBar activity_;
     StatusBar statusBar_;
-    ResizeHandle sidebarHandle_ { true }, detailHandle_ { false };
+    juce::Component sidebarContent_, assistantContent_;
+    ResizeHandle sidebarHandle_ { true }, detailHandle_ { false }, assistantHandle_ { true };
+    juce::Label assistantTitle_;
+    IconButton closeAssistant_ { Icon::close, juce::String::fromUTF8("AI 패널 닫기") };
+    juce::TextButton assistantButton_ { juce::String::fromUTF8("AI 채팅") };
+    std::unique_ptr<juce::Component> assistant_;
+    project::Id assistantGeneration_;
     juce::TooltipWindow tooltips_ { this, 800 };
     SidebarView sidebarView_ = SidebarView::browser, lastSidebarView_ = SidebarView::browser;
-    int sidebarWidth_ = minimumSidebarWidth, detailHeight_ = 260, dragOrigin_ = 0;
+    int sidebarWidth_ = minimumSidebarWidth, detailHeight_ = 260, assistantWidth_ = 360;
+    int lastDetailHeight_ = 260, lastAssistantWidth_ = 360;
+    int sidebarDragOrigin_ = 0, sidebarRestoreWidth_ = minimumSidebarWidth;
+    int detailDragOrigin_ = 0, assistantDragOrigin_ = 0;
     juce::File loadedVersionFolder_;
     juce::String remoteLinkRequested_;
     std::string remoteCountsKey_;
@@ -160,6 +177,7 @@ private:
     juce::TextButton takes_ { juce::String::fromUTF8("테이크") };
     juce::Label projectTitle_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<juce::FileChooser> saveChooser_;
     juce::TextButton input_ { juce::String::fromUTF8("입력·녹음") };
 
     juce::TextButton render_ { juce::String::fromUTF8("오디오 내보내기·청취") };

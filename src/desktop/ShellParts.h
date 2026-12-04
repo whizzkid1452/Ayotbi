@@ -30,6 +30,7 @@ private:
 class ResizeHandle final : public juce::Component {
 public:
     explicit ResizeHandle(bool horizontal);
+    void setCollapsed(bool collapsed) { if (collapsed_ != collapsed) { collapsed_ = collapsed; repaint(); } }
     std::function<void()> onDragStart;
     std::function<void(int delta)> onDrag;
     std::function<void()> onDragEnd;
@@ -41,7 +42,7 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
 
 private:
-    bool horizontal_;
+    bool horizontal_, collapsed_ = false;
 };
 
 // Bottom status bar. The left side carries source control items, the centre shows the status or the help text of

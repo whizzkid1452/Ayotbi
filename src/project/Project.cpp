@@ -1,6 +1,8 @@
 #include "Project.h"
 #include "ClipLoop.h"
+#include "RenderPlan.h"
 #include "TakeEdit.h"
+#include "TimeGrid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +132,15 @@ ValidationIssues validateProject(const Project& project)
         check(meter.numerator > 0 && meter.denominator > 0
                   && (meter.denominator & (meter.denominator - 1)) == 0,
               "timeSignatures/" + meter.id, "invalid_meter", "Numerator must be positive and denominator a power of two");
+
+    if (project.barOne.value != 0 && issues.empty()) {
+        const auto first = barAt(project, project.barOne);
+        const auto seconds = first ? secondsAtTicks(project, project.barOne) : 0.0;
+        check(first && first->start == project.barOne && std::isfinite(seconds) && seconds <= 86400,
+            "barOneTick", "invalid_bar_origin", "Bar 1 must be at a bar boundary within the arrangement");
+    }
+    check(project.barOne.value == 0 || project.schemaVersion >= barOriginProjectSchema,
+        "barOneTick", "unsupported_bar_origin", "An offset first bar requires project schema 15 or newer");
 
     check(project.schemaVersion >= 3 || project.markers.empty(), "markers",
           "unsupported_markers", "Timeline markers require project schema 3 or newer");
@@ -279,7 +290,6 @@ ValidationIssues validateProject(const Project& project)
             check(project.schemaVersion >= manualWarpProjectSchema, warpedPath, "unsupported_warp", "Manual warp requires schema 14 or newer");
             check(clip.warp.size() >= 2 && first.source.value == 0 && first.beat.value == 0, warpedPath,
                   "invalid_warp_start", "Warp must map the start and end of the source file");
-            const auto asset = project.assets.find(clip.assetHash);
             if (asset != project.assets.end())
                 check(clip.warp.back().source == asset->second.length, warpedPath, "invalid_warp_end", "Warp must reach the end of the source file");
             for (std::size_t i = 1; i < clip.warp.size(); ++i)

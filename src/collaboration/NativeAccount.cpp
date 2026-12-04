@@ -1,5 +1,7 @@
 #include "NativeAccount.h"
 
+#include "ayotbi/BuildInfo.h"
+
 #include "version/RemoteSync.h"
 
 #include <juce_cryptography/juce_cryptography.h>
@@ -56,7 +58,8 @@ bool tokenFormat(const juce::String& value)
     return value.length() == 43 && value.containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
 }
 
-Json request(const juce::String& origin, const juce::String& path, const juce::String& token, const Json* payload = nullptr, const juce::String& idempotency = {})
+Json request(const juce::String& origin, const juce::String& path, const juce::String& token, const Json* payload = nullptr,
+    const juce::String& idempotency = {}, int timeoutMs = 8000, int* replyStatus = nullptr)
 {
     int status = 0;
     auto url = juce::URL(origin + path);
@@ -71,8 +74,9 @@ Json request(const juce::String& origin, const juce::String& path, const juce::S
 
     const auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
         .withHttpRequestCmd(post ? "POST" : "GET").withExtraHeaders(headers)
-        .withConnectionTimeoutMs(8000).withNumRedirectsToFollow(0).withStatusCode(&status);
+        .withConnectionTimeoutMs(timeoutMs).withNumRedirectsToFollow(0).withStatusCode(&status);
     auto stream = url.createInputStream(options);
+    if (replyStatus) *replyStatus = status;
     if (status == 401)
         throw AccountError("session_rejected");
     if (status == 410 && post)
@@ -178,9 +182,47 @@ void respondToBrowser(juce::StreamingSocket& socket, bool accepted)
 
 }
 
+juce::String configuredOrigin()
+{
+    return juce::SystemStats::getEnvironmentVariable("AYOTBI_COLLABORATION_ORIGIN",
+        juce::String(build::collaborationOrigin.data())).trim();
+}
+
 bool validOrigin(const juce::String& raw)
 {
     return version::validRemoteOrigin(raw.toStdString());
+}
+
+juce::String draftCommitMessage(const Json& changes)
+{
+    const auto origin = configuredOrigin();
+    if (!validOrigin(origin)) throw AccountError("assistant_unconfigured");
+
+    const auto token = readCredential(origin);
+    if (!tokenFormat(token)) throw AccountError("no_session");
+
+    int status = 0;
+    try {
+        // Allow the model to finish within its own deadline before the client gives up.
+        constexpr int assistantTimeoutMs = 50000;
+        const auto reply = request(origin, "/v1/assistant/commit-message", token, &changes, {}, assistantTimeoutMs, &status);
+        const auto& value = reply.at("message").get_ref<const std::string&>();
+        if (value.size() > 72 * 4 || value.find('\0') != std::string::npos)
+            throw AccountError("invalid_response");
+
+        const auto message = juce::String::fromUTF8(value.data(), static_cast<int>(value.size())).trim();
+        if (message.isEmpty() || message.length() > 72 || message.containsAnyOf("\r\n"))
+            throw AccountError("invalid_response");
+
+        return message;
+    } catch (const AccountError&) {
+        if (status == 403) throw AccountError("session_rejected");
+        if (status == 404 || status == 503) throw AccountError("assistant_unavailable");
+        if (status == 429) throw AccountError("assistant_daily_limit");
+        throw;
+    } catch (const Json::exception&) {
+        throw AccountError("invalid_response");
+    }
 }
 
 NativeLogin::NativeLogin(juce::String origin, juce::String invitation)

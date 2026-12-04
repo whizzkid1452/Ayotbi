@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { diagnosticSpan } from "./diagnostics.js";
+import { diagnosticEvent, diagnosticSpan } from "./diagnostics.js";
 import { createOpenAiInterpreter, editInstructions, intentSchema, modelResponseSchema, requestText,
   type InterpretEdit } from "./edit-intent.js";
 
@@ -10,6 +10,7 @@ export type ModelChoice = z.infer<typeof modelChoice>;
 const hostedSession = z.object({ origin: z.url(), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
 const hostedIntent = z.object({ intent: intentSchema });
 const qwenTimeoutMs = 20_000;
+const hostedTimeoutMs = 23_000;
 
 export async function createInterpreter(model: ModelChoice, readHostedSession?: () => Promise<unknown>): Promise<InterpretEdit> {
   if (model === "gpt") {
@@ -89,20 +90,32 @@ function createHostedInterpreter(readSession: () => Promise<unknown>): Interpret
 
     let response: Response;
     try {
-      response = await fetch(new URL("/v1/assistant/interpret", url), {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ text }),
-        redirect: "error",
-        signal: AbortSignal.timeout(23_000),
+      response = await diagnosticSpan({
+        stage: "model_request", fields: { provider: "hosted", timeout_ms: hostedTimeoutMs },
+        run: () => fetch(new URL("/v1/assistant/interpret", url), {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ text }),
+          redirect: "error",
+          signal: AbortSignal.timeout(hostedTimeoutMs),
+        }),
+        summarize: (result) => ({ http_status: result.status }),
       });
     } catch {
       throw new Error("AI 편집 서버에 연결할 수 없습니다. 잠시 후 다시 시도해주세요.");
     }
 
+    const requestId = response.headers.get("x-request-id");
+    const serverRequestId = requestId && /^[A-Za-z0-9_-]{43}$/.test(requestId) ? requestId : undefined;
+    diagnosticEvent("hosted_response", { http_status: response.status, server_request_id: serverRequestId },
+      response.ok ? "ok" : "error");
     switch (response.status) {
       case 200:
-        return hostedIntent.parse(await response.json()).intent;
+        return diagnosticSpan({
+          stage: "model_validation",
+          run: async () => hostedIntent.parse(await response.json()).intent,
+          summarize: (intent) => ({ result_kind: intent.kind }),
+        });
       case 401:
       case 403:
         throw new Error("AI 편집을 사용하려면 도구 → 협업 계정에서 다시 로그인해주세요.");

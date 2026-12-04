@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -72,6 +74,13 @@ func newQwenClient(config AssistantConfig, allowLoopback bool) (*qwenClient, err
 		endpoint: strings.TrimRight(endpoint.String(), "/") + "/chat/completions", model: model, http: client}, nil
 }
 
+type assistantProviderError struct {
+	code   string
+	status int
+}
+
+func (failure *assistantProviderError) Error() string { return failure.code }
+
 func (client *qwenClient) complete(ctx context.Context, prompt, input string, maxTokens int) (json.RawMessage, error) {
 	type message struct {
 		Role    string `json:"role"`
@@ -101,7 +110,7 @@ func (client *qwenClient) complete(ctx context.Context, prompt, input string, ma
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("Qwen request rejected")
+		return nil, &assistantProviderError{code: "http_error", status: response.StatusCode}
 	}
 	var completion struct {
 		Choices []struct {
@@ -110,13 +119,31 @@ func (client *qwenClient) complete(ctx context.Context, prompt, input string, ma
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
 	if err := decoder.Decode(&completion); err != nil || len(completion.Choices) != 1 {
-		return nil, errors.New("invalid Qwen completion")
+		return nil, &assistantProviderError{code: "invalid_completion", status: response.StatusCode}
 	}
 	content := strings.TrimSpace(completion.Choices[0].Message.Content)
 	if !strings.HasPrefix(content, "{") || !json.Valid([]byte(content)) {
-		return nil, errors.New("invalid Qwen JSON")
+		return nil, &assistantProviderError{code: "invalid_intent", status: response.StatusCode}
 	}
 	return json.RawMessage(content), nil
+}
+
+func assistantProviderOutcome(err error) (string, int) {
+	if err == nil {
+		return "ok", http.StatusOK
+	}
+	var response *assistantProviderError
+	var network net.Error
+	switch {
+	case errors.As(err, &response):
+		return response.code, response.status
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &network) && network.Timeout()):
+		return "timeout", 0
+	case errors.Is(err, context.Canceled):
+		return "cancelled", 0
+	default:
+		return "provider_failed", 0
+	}
 }
 
 func (s *Server) requireAssistantSession(w http.ResponseWriter, session Session) bool {
@@ -151,7 +178,11 @@ func (s *Server) interpretAssistant(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 
+	started := time.Now()
 	intent, err := s.qwen.complete(r.Context(), assistantPrompt, text, 1500)
+	outcome, status := assistantProviderOutcome(err)
+	slog.Info("assistant provider response", "request_id", w.Header().Get("X-Request-ID"),
+		"outcome", outcome, "http_status", status, "duration_ms", time.Since(started).Milliseconds())
 	if err != nil {
 		problem(w, http.StatusBadGateway, "assistant_provider_unavailable")
 		return

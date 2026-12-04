@@ -204,7 +204,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/auth/callback", s.completeLogin)
 	s.mux.HandleFunc("GET /v1/native/authorize", s.beginLogin)
 	s.mux.HandleFunc("POST /v1/native/token", s.exchangeNativeCode)
-	s.mux.HandleFunc("POST /v1/assistant/interpret", s.withSession(s.interpretAssistant))
+	s.mux.HandleFunc(assistantInterpretRoute, s.withSession(s.interpretAssistant))
 	s.mux.HandleFunc("POST /v1/assistant/commit-message", s.withSession(s.draftCommitMessage))
 	s.mux.HandleFunc("GET /v1/me", s.withSession(s.me))
 	s.mux.HandleFunc("POST /v1/auth/logout", s.withSession(s.logout))

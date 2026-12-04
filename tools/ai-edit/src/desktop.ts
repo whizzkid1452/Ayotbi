@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
+import { diagnosticEvent, withDiagnostics } from "./diagnostics.js";
 import { type ControlCall, withControl } from "./control-client.js";
 import { createInterpreter } from "./edit-model.js";
 import { describeEditError } from "./edit-approval.js";
@@ -12,6 +13,7 @@ async function main() {
   delete process.env.LANGSMITH_TRACING;
   delete process.env.LANGCHAIN_TRACING_V2;
 
+  diagnosticEvent("worker_ready");
   const { values } = parseArgs({
     options: { control: { type: "string" }, session: { type: "string" }, "task-db": { type: "string" } },
   });
@@ -37,8 +39,24 @@ async function main() {
     }
   });
   console.log(JSON.stringify(response));
+  diagnosticEvent("worker_response", { result_kind: response.kind });
 }
 
-main().catch((error: unknown) => {
-  console.log(JSON.stringify({ kind: "error", message: describeEditError(error) }));
-});
+async function run() {
+  try {
+    await main();
+  } catch (error: unknown) {
+    diagnosticEvent("worker_response", { result_kind: "error" }, "error");
+    console.log(JSON.stringify({ kind: "error", message: describeEditError(error) }));
+  }
+}
+
+if (process.env.AYOTBI_ASSIST_DIAGNOSTICS === "1") {
+  process.stderr.on("error", () => {});
+  void withDiagnostics((record) => {
+    const line = JSON.stringify(record);
+    if (line.length <= 2048) process.stderr.write("ayotbi-diagnostic " + line + "\n");
+  }, run);
+} else {
+  void run();
+}

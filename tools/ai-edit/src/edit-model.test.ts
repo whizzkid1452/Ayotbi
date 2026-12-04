@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 
+import { withDiagnostics } from "./diagnostics.js";
 import { createInterpreter } from "./edit-model.js";
 
 test("Auto sends the Qwen JSON request and validates the returned intent", async () => {
   let received: unknown;
+  let responseContent: string | undefined;
   const provider = createServer(async (request, response) => {
     const frames: Buffer[] = [];
     for await (const frame of request) frames.push(frame as Buffer);
@@ -13,7 +15,7 @@ test("Auto sends the Qwen JSON request and validates the returned intent", async
 
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ id: "test", object: "chat.completion", created: 1, model: "qwen-test",
-      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify({
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: responseContent ?? JSON.stringify({
         kind: "operations", message: "", operations: [{
           action: "adjust_gain", target: "track", reference: "selected", name: null, value: -3,
         }],
@@ -32,8 +34,19 @@ test("Auto sends the Qwen JSON request and validates the returned intent", async
   try {
     const interpret = await createInterpreter("auto");
     const text = "선택한 트랙을 3dB 낮춰줘";
-    const result = await interpret(text);
+    const events: object[] = [];
+    const result = await withDiagnostics((event) => events.push(event), () => interpret(text));
     assert.equal(result.operations[0]?.value, -3);
+    assert.ok(events.some((event) => "stage" in event && event.stage === "model_request"
+      && "outcome" in event && event.outcome === "ok"));
+    assert.ok(events.some((event) => "stage" in event && event.stage === "model_validation"
+      && "outcome" in event && event.outcome === "ok"));
+
+    responseContent = "invalid response body that must stay private";
+    await assert.rejects(() => withDiagnostics((event) => events.push(event), () => interpret(text)), SyntaxError);
+    assert.ok(events.some((event) => "error_code" in event && event.error_code === "invalid_json"));
+    assert.ok(!JSON.stringify(events).includes(responseContent));
+    assert.ok(!JSON.stringify(events).includes(text));
     assert.partialDeepStrictEqual(received, { url: "/v1/chat/completions", payload: {
       model: "qwen-test", response_format: { type: "json_object" }, enable_thinking: false,
     } });

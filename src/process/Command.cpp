@@ -36,10 +36,16 @@ bool requestStop(const Command& command, CommandResult& result)
     catch (...) { result.controlFailed = true; }
     return result.cancelled || result.controlFailed || result.outputLimited;
 }
-void append(const Command& command, CommandResult& result, std::string& target, const char* bytes, std::size_t count)
+void append(const Command& command, CommandResult& result, std::string& target, const char* bytes, std::size_t count,
+    const std::function<void(std::string_view)>& observeStderr)
 {
     const auto available = command.outputLimitBytes - result.output.size() - result.error.size();
-    target.append(bytes, std::min(count, available));
+    const auto accepted = std::min(count, available);
+    target.append(bytes, accepted);
+    if (&target == &result.error && observeStderr && accepted != 0) {
+        try { observeStderr({ bytes, accepted }); }
+        catch (...) {} // Observation must not change the subprocess result.
+    }
     if (count > available) result.outputLimited = true;
 }
 #ifdef _WIN32
@@ -110,6 +116,11 @@ Environment currentEnvironment()
 
 CommandResult run(const Command& command)
 {
+    return run(command, {});
+}
+
+CommandResult run(const Command& command, const std::function<void(std::string_view)>& observeStderr)
+{
     if (command.arguments.empty() || command.timeoutMs <= 0 || command.outputLimitBytes == 0
         || command.outputLimitBytes > 64 * 1024 * 1024 || !std::filesystem::is_directory(command.workingDirectory))
         throw std::invalid_argument("Invalid process command or working directory");
@@ -172,7 +183,7 @@ CommandResult run(const Command& command)
         std::array<char, pipeBufferBytes> bytes; DWORD available = 0, count = 0;
         if (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && available
             && ReadFile(pipe, bytes.data(), std::min<DWORD>(available, static_cast<DWORD>(bytes.size())), &count, nullptr))
-            append(command, result, target, bytes.data(), count);
+            append(command, result, target, bytes.data(), count, observeStderr);
         return count > 0;
     };
     for (;;) {
@@ -228,7 +239,7 @@ CommandResult run(const Command& command)
     const auto drain = [&](Descriptor& descriptor, std::string& target) {
         if (descriptor.value < 0) return;
         std::array<char, 65536> bytes; const auto count = ::read(descriptor.value, bytes.data(), bytes.size());
-        if (count > 0) append(command, result, target, bytes.data(), static_cast<std::size_t>(count));
+        if (count > 0) append(command, result, target, bytes.data(), static_cast<std::size_t>(count), observeStderr);
         else if (count == 0) descriptor.close();
         else if (errno != EAGAIN && errno != EINTR) { result.controlFailed = true; descriptor.close(); }
     };

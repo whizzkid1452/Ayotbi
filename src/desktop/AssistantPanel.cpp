@@ -1,5 +1,7 @@
 #include "AssistantPanel.h"
 
+#include "AssistantDiagnostics.h"
+
 #include "control/ControlWire.h"
 #include "process/Command.h"
 #include "storage/JuceFilePath.h"
@@ -77,8 +79,19 @@ bool isAssistantResponse(const Json& response)
         || kind == "conflict" || kind == "updating";
 }
 
-Json runAssistant(const AssistantLaunch& launch, const Json& request, const std::atomic_bool& cancelled)
+const char* processFailure(const process::CommandResult& result)
 {
+    if (!result.started) return "worker_start_failed";
+    if (result.timedOut) return "worker_timeout";
+    if (result.outputLimited) return "worker_output_limit";
+    if (result.controlFailed) return "worker_control_failed";
+    return "worker_exit_failed";
+}
+
+Json runAssistant(const AssistantLaunch& launch, const Json& request, const std::atomic_bool& cancelled, const AssistantTrace& trace)
+{
+    const auto started = AssistantClock::now();
+    trace.record("worker_process", "start");
     try {
         juce::TemporaryFile input(".json");
         control::writePrivateJson(input.getFile(), request);
@@ -87,6 +100,7 @@ Json runAssistant(const AssistantLaunch& launch, const Json& request, const std:
             "--control", launch.control.getFullPathName().toStdString(), "--session", launch.session,
             "--task-db", launch.taskDb.getFullPathName().toStdString() };
         command.environment = process::currentEnvironment();
+        command.environment["AYOTBI_ASSIST_DIAGNOSTICS"] = "1";
         if (launch.controlDirectory != juce::File())
             command.environment["AYOTBI_CONTROL_DIR"] = launch.controlDirectory.getFullPathName().toStdString();
         command.workingDirectory = storage::filePath(launch.entry.getParentDirectory());
@@ -96,18 +110,50 @@ Json runAssistant(const AssistantLaunch& launch, const Json& request, const std:
         command.outputLimitBytes = 1024 * 1024;
         command.cancelled = [&cancelled] { return cancelled.load(); };
 
-        const auto result = process::run(command);
-        if (result.cancelled) return { { "kind", "cancelled" }, { "message", "요청을 취소했습니다." } };
-        if (!result.succeeded()) return assistantError("편집 보조 프로세스의 응답을 받지 못했습니다. 곡의 현재 상태와 실행 설정을 확인해주세요.");
+        std::string line;
+        bool oversize = false;
+        const auto observeStderr = [&](std::string_view chunk) {
+            while (!chunk.empty()) {
+                const auto end = chunk.find('\n');
+                const auto size = end == std::string_view::npos ? chunk.size() : end;
+                if (!oversize && line.size() + size <= 2080) line.append(chunk.substr(0, size));
+                else oversize = true;
+                if (end == std::string_view::npos) return;
+                if (!oversize) trace.receive(line);
+                line.clear();
+                oversize = false;
+                chunk.remove_prefix(size + 1);
+            }
+        };
 
-        const auto response = Json::parse(result.output);
-        if (!isAssistantResponse(response))
+        const auto result = process::run(command, observeStderr);
+        if (result.cancelled) {
+            trace.record("worker_process", "end", "cancelled", {}, started);
+            return { { "kind", "cancelled" }, { "message", "요청을 취소했습니다." } };
+        }
+        if (!result.succeeded()) {
+            trace.record("worker_process", "end", "error", processFailure(result), started);
+            return assistantError("편집 보조 프로세스의 응답을 받지 못했습니다. 곡의 현재 상태와 실행 설정을 확인해주세요.");
+        }
+
+        const auto response = Json::parse(result.output, nullptr, false);
+        if (!isAssistantResponse(response)) {
+            trace.record("worker_process", "end", "error", "worker_invalid_response", started);
             return assistantError("편집 보조의 응답을 읽을 수 없습니다.");
+        }
 
+        trace.withTask(response).record("worker_process", "end", "ok", {}, started);
         return response;
     } catch (const std::exception&) {
+        trace.record("worker_process", "end", "error", "worker_failed", started);
         return assistantError("편집 보조 요청을 처리할 수 없습니다. 실행 설정을 확인해주세요.");
     }
+}
+
+std::string_view assistantOutcome(std::string_view kind)
+{
+    if (kind == "cancelled" || kind == "unknown" || kind == "error") return kind;
+    return "ok";
 }
 
 class AssistantPanel final : public juce::Component, private juce::Timer {
@@ -316,6 +362,9 @@ private:
 
         stopTimer();
         const auto action = request.at("action").get<std::string>();
+        const auto started = AssistantClock::now();
+        const AssistantTrace trace(request);
+        trace.record("action", "start");
         cancellable_ = action == "inspect" || action == "choose" || action == "refresh" || action == "model" || action == "resolve";
         cancelRequested_ = false;
         const auto launch = *launch_;
@@ -326,23 +375,39 @@ private:
         refresh();
 
         const auto safe = juce::Component::SafePointer(this);
-        if (juce::Thread::launch([safe, launch, request = std::move(request), cancelled] {
-            auto response = runAssistant(launch, request, *cancelled);
-            juce::MessageManager::callAsync([safe, response = std::move(response)]() mutable {
-                if (!safe) return;
+        if (juce::Thread::launch([safe, launch, workerRequest = std::move(request), cancelled, trace, started] {
+            auto response = runAssistant(launch, workerRequest, *cancelled, trace);
+            const auto finishedTrace = trace.withTask(response);
+            const auto dispatched = AssistantClock::now();
+            finishedTrace.record("ui_dispatch", "start");
+            if (!juce::MessageManager::callAsync([safe, workerResponse = std::move(response), finishedTrace, started, dispatched]() mutable {
+                if (!safe) {
+                    finishedTrace.record("ui_dispatch", "end", "cancelled", "panel_closed", dispatched);
+                    finishedTrace.record("action", "end", "cancelled", "panel_closed", started);
+                    return;
+                }
 
                 safe->operation_.reset();
                 if (safe->cancelRequested_ && !safe->taskId_.empty()) {
+                    finishedTrace.record("ui_dispatch", "end", "cancelled", {}, dispatched);
+                    finishedTrace.record("action", "end", "cancelled", {}, started);
                     safe->start({ { "action", "cancel" }, { "taskId", safe->taskId_ } });
                     return;
                 }
 
-                safe->show(std::move(response));
-            });
+                const auto kind = workerResponse.at("kind").get<std::string>();
+                safe->show(std::move(workerResponse));
+                finishedTrace.record("ui_dispatch", "end", "ok", {}, dispatched);
+                finishedTrace.record("action", "end", assistantOutcome(kind), {}, started, kind);
+            })) {
+                finishedTrace.record("ui_dispatch", "end", "error", "ui_dispatch_failed", dispatched);
+                finishedTrace.record("action", "end", "error", "ui_dispatch_failed", started);
+            }
         })) return;
 
         operation_.reset();
         show(assistantError("편집 보조 작업을 시작할 수 없습니다."));
+        trace.record("action", "end", "error", "worker_thread_failed", started);
     }
 
     void show(Json response)

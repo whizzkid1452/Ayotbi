@@ -1,0 +1,338 @@
+#include "AssistantDiagnostics.h"
+
+#include "ayotbi/BuildInfo.h"
+#include "storage/JuceFilePath.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdio>
+#include <ctime>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace ayotbi::desktop {
+namespace {
+
+using control::Json;
+namespace fs = std::filesystem;
+
+constexpr std::size_t segmentBytes = 1'000'000, retainedBytes = 50'000'000, queueLimit = 512;
+constexpr auto retainedFor = std::chrono::hours(24 * 7);
+constexpr std::string_view workerPrefix = "ayotbi-diagnostic ";
+
+bool among(std::string_view value, std::initializer_list<std::string_view> allowed)
+{
+    return std::ranges::find(allowed, value) != allowed.end();
+}
+
+bool uuid(std::string_view text)
+{
+    if (text.size() != 36) return false;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        const auto expectedDash = index == 8 || index == 13 || index == 18 || index == 23;
+        const auto ch = text[index];
+        if (expectedDash ? ch != '-' : !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+    }
+    return true;
+}
+
+std::string taskId(const Json& event, const char* key)
+{
+    const auto field = event.find(key);
+    if (field == event.end() || !field->is_string()) return {};
+    const auto& value = field->get_ref<const std::string&>();
+    return uuid(value) ? value : std::string();
+}
+
+std::string timestamp()
+{
+    const auto ms = juce::Time::currentTimeMillis();
+    auto seconds = static_cast<std::time_t>(ms / 1000);
+    std::tm utc {};
+#ifdef _WIN32
+    gmtime_s(&utc, &seconds);
+#else
+    gmtime_r(&seconds, &utc);
+#endif
+    char date[24] {}, fraction[8] {};
+    std::strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S", &utc);
+    std::snprintf(fraction, sizeof fraction, ".%03dZ", static_cast<int>(ms % 1000));
+    return std::string(date) + fraction;
+}
+
+bool modelIdentifier(std::string_view name)
+{
+    return !name.empty() && name.size() <= 72 && std::ranges::all_of(name, [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+            || ch == '.' || ch == ':' || ch == '-' || ch == '_' || ch == '/';
+    });
+}
+
+Json workerEvent(const Json& raw)
+{
+    if (!raw.is_object()) return {};
+    const auto stage = raw.value("stage", std::string());
+    const auto phase = raw.value("phase", std::string());
+    if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation" })
+        || !among(phase, { "start", "end" })) return {};
+
+    const auto span = taskId(raw, "span_id");
+    if (span.empty()) return {};
+    Json output = { { "stage", stage }, { "phase", phase }, { "span_id", span } };
+    if (const auto parent = taskId(raw, "parent_span_id"); !parent.empty()) output["parent_span_id"] = parent;
+    if (const auto task = taskId(raw, "task_id"); !task.empty()) output["task_id"] = task;
+
+    const auto text = [&](const char* name, std::initializer_list<std::string_view> values) {
+        const auto value = raw.value(name, std::string());
+        if (among(value, values)) output[name] = value;
+    };
+    text("outcome", { "ok", "error", "cancelled", "unknown" });
+    text("error_code", { "timeout", "aborted", "http_error", "invalid_json", "invalid_schema", "connection_failed", "operation_failed" });
+    text("provider", { "ollama", "qwen", "openai", "anthropic", "hosted" });
+    text("result_kind", { "preview", "choice", "conflict", "reading", "clarify", "unsupported", "operations",
+        "updating", "applied", "no_change", "undone", "error", "idle", "cancelled", "unknown" });
+    text("finish_reason", { "stop", "length", "tool_calls", "content_filter" });
+    for (const auto key : { "duration_ms", "timeout_ms", "http_status", "input_tokens", "output_tokens" }) {
+        if (const auto value = raw.find(key); value != raw.end() && value->is_number()) {
+            const auto amount = value->get<double>();
+            if (amount >= 0 && amount <= 1'000'000'000) output[key] = amount;
+        }
+    }
+    const auto model = raw.value("model", std::string());
+    if (modelIdentifier(model)) output["model"] = model;
+
+    return output;
+}
+
+bool logSegment(const fs::directory_entry& entry)
+{
+    const auto name = entry.path().filename().string();
+    return name.starts_with("assistant-") && name.ends_with(".jsonl") && fs::is_regular_file(entry.symlink_status());
+}
+
+void pruneSegments(const fs::path& directory)
+{
+    std::vector<std::pair<fs::file_time_type, fs::path>> files;
+    std::uintmax_t total = 0;
+    const auto expiration = fs::file_time_type::clock::now() - retainedFor;
+
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        if (!logSegment(entry)) continue;
+        const auto modified = entry.last_write_time();
+        if (modified <= expiration) {
+            fs::remove(entry.path());
+            continue;
+        }
+        total += entry.file_size();
+        files.emplace_back(modified, entry.path());
+    }
+    std::ranges::sort(files);
+    for (const auto& [modified, path] : files) {
+        if (total + segmentBytes <= retainedBytes) break;
+        const auto bytes = fs::file_size(path);
+        if (fs::remove(path)) total -= bytes;
+    }
+}
+
+void prepareDirectory(const fs::path& directory)
+{
+    fs::create_directories(directory);
+    if (!fs::is_directory(fs::symlink_status(directory))) throw std::runtime_error("Invalid diagnostics directory");
+#ifndef _WIN32
+    fs::permissions(directory, fs::perms::owner_all);
+#endif
+}
+
+void createSegment(const fs::path& path)
+{
+#ifndef _WIN32
+    const auto fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    if (fd < 0) throw std::runtime_error("Cannot create diagnostics segment");
+    ::close(fd);
+#else
+    std::ofstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("Cannot create diagnostics segment");
+#endif
+}
+
+}
+
+class AssistantDiagnostics {
+public:
+    AssistantDiagnostics() : writer_([this] { writeQueued(); }) {}
+    ~AssistantDiagnostics()
+    {
+        {
+            const std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        changed_.notify_one();
+        writer_.join();
+    }
+
+    void push(std::string event)
+    {
+        {
+            const std::lock_guard lock(mutex_);
+            if (queue_.size() == queueLimit) {
+                ++dropped_;
+                return;
+            }
+            queue_.push_back(std::move(event));
+        }
+        changed_.notify_one();
+    }
+
+private:
+    void writeQueued()
+    {
+        std::ofstream stream;
+        std::size_t size = 0, failedWrites = 0;
+        std::int64_t segmentDay = -1;
+        bool failureReported = false;
+
+        for (;;) {
+            std::string event;
+            std::size_t dropped = 0;
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+                if (queue_.empty()) return;
+                event = std::move(queue_.front());
+                queue_.pop_front();
+                std::swap(dropped, dropped_);
+            }
+
+            try {
+                const auto now = juce::Time::currentTimeMillis();
+                const auto day = now / 86'400'000;
+                if (!stream || !stream.is_open() || size + event.size() + 512 > segmentBytes || day != segmentDay) {
+                    stream.close();
+                    stream.clear();
+                    const auto directory = storage::filePath(assistantDiagnosticsDirectory());
+                    prepareDirectory(directory);
+                    pruneSegments(directory);
+                    const auto path = directory / ("assistant-" + std::to_string(now) + "-" + juce::Uuid().toDashedString().toStdString() + ".jsonl");
+                    createSegment(path);
+                    stream.open(path, std::ios::out | std::ios::binary | std::ios::app);
+                    size = 0;
+                    segmentDay = day;
+                }
+                if (dropped + failedWrites != 0) {
+                    const auto summary = Json { { "schema_version", 1 }, { "ts", timestamp() },
+                        { "event_id", juce::Uuid().toDashedString().toStdString() }, { "component", "desktop" },
+                        { "stage", "log_dropped" }, { "phase", "end" }, { "outcome", "error" },
+                        { "dropped_events", dropped + failedWrites } }.dump() + "\n";
+                    stream << summary;
+                    size += summary.size();
+                }
+                stream << event << '\n' << std::flush;
+                if (!stream) throw std::runtime_error("Cannot write diagnostics event");
+
+                size += event.size() + 1;
+                failedWrites = 0;
+                failureReported = false;
+            } catch (const std::exception&) {
+                failedWrites += dropped + 1;
+                stream.close();
+                if (!failureReported) juce::Logger::outputDebugString("Ayotbi cannot write AI diagnostics");
+                failureReported = true;
+            }
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::deque<std::string> queue_;
+    bool stopping_ = false;
+    std::size_t dropped_ = 0;
+    std::thread writer_;
+};
+
+juce::File assistantDiagnosticsDirectory()
+{
+    const auto configured = juce::SystemStats::getEnvironmentVariable("AYOTBI_ASSIST_LOG_DIR", {});
+    if (juce::File::isAbsolutePath(configured)) return juce::File(configured);
+#if JUCE_MAC
+    return juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Library/Logs/Ayotbi/assistant");
+#else
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Ayotbi/Logs/assistant");
+#endif
+}
+
+AssistantTrace::AssistantTrace(const Json& request)
+    : traceId_(juce::Uuid().toDashedString().toStdString()), workerSpanId_(juce::Uuid().toDashedString().toStdString()),
+      uiSpanId_(juce::Uuid().toDashedString().toStdString()), taskId_(taskId(request, "taskId")),
+      action_(request.at("action").get<std::string>())
+{
+    try {
+        static const auto logger = std::make_shared<AssistantDiagnostics>();
+        diagnostics_ = logger;
+    } catch (const std::exception&) {
+        juce::Logger::outputDebugString("Ayotbi cannot start AI diagnostics");
+    }
+}
+
+void AssistantTrace::enqueue(Json event, const char* component) const
+{
+    if (!diagnostics_) return;
+    event["schema_version"] = 1;
+    event["event_id"] = juce::Uuid().toDashedString().toStdString();
+    event["ts"] = timestamp();
+    event["component"] = component;
+    event["app_version"] = build::version;
+    event["trace_id"] = traceId_;
+    event["action"] = action_;
+    if (!event.contains("task_id") && !taskId_.empty()) event["task_id"] = taskId_;
+    if (!event.contains("span_id")) event["span_id"] = traceId_;
+    if (!event.contains("parent_span_id") && event["span_id"] != traceId_)
+        event["parent_span_id"] = std::string_view(component) == "worker" ? workerSpanId_ : traceId_;
+
+    diagnostics_->push(event.dump());
+}
+
+void AssistantTrace::record(const char* stage, const char* phase, std::string_view outcome, std::string_view reason,
+    std::optional<AssistantClock::time_point> started, std::string_view resultKind) const noexcept
+{
+    try {
+        Json event = { { "stage", stage }, { "phase", phase } };
+        if (std::string_view(stage) == "worker_process") event["span_id"] = workerSpanId_;
+        if (std::string_view(stage) == "ui_dispatch") event["span_id"] = uiSpanId_;
+        if (!outcome.empty()) event["outcome"] = outcome;
+        if (!reason.empty()) event["error_code"] = reason;
+        if (!resultKind.empty()) event["result_kind"] = resultKind;
+        if (started) event["duration_ms"] = std::chrono::duration<double, std::milli>(AssistantClock::now() - *started).count();
+        enqueue(std::move(event), "desktop");
+    } catch (const std::exception&) {
+        juce::Logger::outputDebugString("Ayotbi cannot queue AI diagnostics");
+    }
+}
+
+void AssistantTrace::receive(std::string_view line) const noexcept
+{
+    if (!line.starts_with(workerPrefix) || line.size() > 2048 + workerPrefix.size()) return;
+    try {
+        const auto event = workerEvent(Json::parse(line.substr(workerPrefix.size()), nullptr, false));
+        if (!event.is_null()) enqueue(event, "worker");
+    } catch (const std::exception&) {
+        juce::Logger::outputDebugString("Ayotbi rejected an invalid AI diagnostic event");
+    }
+}
+
+AssistantTrace AssistantTrace::withTask(const Json& response) const
+{
+    auto trace = *this;
+    if (const auto id = taskId(response, "taskId"); !id.empty()) trace.taskId_ = id;
+    return trace;
+}
+
+}

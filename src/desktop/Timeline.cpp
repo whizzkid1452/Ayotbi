@@ -291,7 +291,6 @@ Timeline::Timeline(DesktopController& controller, const ShortcutSettings& shortc
     setWantsKeyboardFocus(true);
     setMouseClickGrabsKeyboardFocus(false);
     setAccessible(true);
-    setHasFocusOutline(true);
     setTitle(juce::String::fromUTF8("오디오·미디 타임라인"));
     setDescription(juce::String::fromUTF8("위아래 화살표로 트랙, 좌우 화살표로 클립을 선택합니다. Shift와 좌우 화살표로 클립을 옮기고 Enter로 MIDI 노트를 편집합니다. 곡 시작 표시를 왼쪽으로 끌어 곡 앞에 마디를 추가합니다. 눈금 위쪽을 드래그해 루프와 내보내기 범위를 정합니다."));
 }

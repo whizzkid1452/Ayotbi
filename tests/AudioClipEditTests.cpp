@@ -369,10 +369,66 @@ void run()
     require(!ticksAtSeconds(tempo, 1e300), "Time conversion must reject overflow");
     require(std::isnan(secondsAtTicks(tempo, { -1 })), "Negative ticks must not become a valid time");
 }
+
+void testDropClips()
+{
+    auto original = fixture();
+    original.tracks.emplace("midi", Track { "Keys", TrackKind::midi });
+    original.trackOrder.push_back("midi");
+    original.routes.emplace("midi-out", Route { "midi", {} });
+    original.patterns.emplace("pattern", Pattern { { 960 }, { { "note", { { 0 }, { 240 }, 64, 90 } } } });
+    original.midiClips.emplace("keys", MidiClip { "midi", "pattern", { 1920 }, {}, { 960 } });
+
+    const std::vector<ClipMove> moves { { "clip", "audio-a", { 2880 } }, { "keys", "midi", { 3840 } } };
+    int id = 0;
+    const auto newId = [&] { return "drop-" + std::to_string(++id); };
+
+    auto drop = std::get<DroppedClips>(planDropClips(original, moves, ClipTrackInsertion {}, false, newId));
+    Editor editor(original, "drop");
+    require(editor.execute({ "apply", "drop", 0, drop.edit }).accepted, "A mixed selection must move in one edit");
+    const auto moved = editor.snapshot().project;
+    const auto& audio = moved->audioClips.at("clip");
+    const auto& midi = moved->midiClips.at("keys");
+    require(audio.trackId == moved->trackOrder.at(3) && midi.trackId == moved->trackOrder.at(4)
+        && moved->tracks.at(midi.trackId).kind == TrackKind::midi, "New tracks must keep source kind and order");
+    auto expectedAudio = original.audioClips.at("clip");
+    expectedAudio.trackId = audio.trackId;
+    expectedAudio.position = { 2880 };
+    require(audio == expectedAudio && midi.patternId == "pattern" && midi.position == Ticks { 3840 },
+        "Moving must preserve clip contents and pattern references");
+    require(moved->routes.size() == 5 && editor.execute({ "undo", "drop", 1, Undo {} }).accepted
+        && *editor.snapshot().project == original, "One Undo must restore the original tracks, routes and clips");
+    require(editor.execute({ "redo", "drop", 2, Redo {} }).accepted && *editor.snapshot().project == *moved,
+        "Redo must retain the new IDs and positions");
+    require(std::get<Project>(readProjectJson(std::get<std::string>(writeProjectJson(*moved)))) == *moved,
+        "New tracks and placements must survive a project round trip");
+
+    auto copy = std::get<DroppedClips>(planDropClips(original, moves, ClipTrackInsertion { "audio-b", {} }, true, newId));
+    Editor copied(original, "copy");
+    require(copied.execute({ "apply", "copy", 0, copy.edit }).accepted, "The selection must copy onto new inserted tracks");
+    const auto duplicated = copied.snapshot().project;
+    const auto& copiedAudio = duplicated->audioClips.at(copy.copies.at("clip"));
+    const auto& copiedMidi = duplicated->midiClips.at(copy.copies.at("keys"));
+    require(duplicated->trackOrder.at(1) == copiedAudio.trackId && duplicated->trackOrder.at(2) == copiedMidi.trackId
+        && duplicated->audioClips.at("clip") == original.audioClips.at("clip")
+        && copiedAudio.assetHash == audio.assetHash, "Audio copy must share media and keep the source");
+    require(copiedMidi.patternId != "pattern" && duplicated->patterns.at(copiedMidi.patternId).notes.begin()->first != "note"
+        && duplicated->patterns.at(copiedMidi.patternId).notes.begin()->second == original.patterns.at("pattern").notes.at("note"),
+        "A copied MIDI clip must have independent pattern and event identifiers");
+
+    auto invalid = moves;
+    invalid[1].trackId = "audio-a";
+    require(std::holds_alternative<ValidationIssues>(planDropClips(original, invalid, {}, false, newId)),
+        "Mixed incompatible destinations must reject the whole selection");
+    const std::vector<ClipMove> unchanged { { "clip", "audio-a", { 960 } } };
+    require(std::get<DroppedClips>(planDropClips(original, unchanged, {}, false, newId)).edit.commands.empty(),
+        "An unchanged placement must not emit an edit");
 }
+}
+
 
 int main()
 {
-    try { run(); testSlipClip(); testManualWarp(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testSlipClip(); testManualWarp(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); testDropClips(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

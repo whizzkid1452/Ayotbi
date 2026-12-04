@@ -46,6 +46,15 @@ build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi \
   --demo --workspace /absolute/path/to/demo-project
 ```
 
+## Splice 샘플 가져오기
+
+1. 왼쪽 소리 탐색에서 **Splice**를 선택하고 계정을 연결한다.
+2. 찾는 소리를 입력하고 **검색**을 누른다. 후보를 고른 뒤 **유사 검색**으로 이어서 검색하거나 **Splice 열기**로 원본을 미리 듣는다.
+3. **다운로드 및 추가**를 선택하고 비용 안내를 확인한다. 새 샘플에는 크레딧 1개가 사용될 수 있다. 받은 파일은 선택한 오디오 트랙의 재생 위치에 추가되며, 다운로드 중 다른 프로젝트를 열면 **타임라인에 추가**를 다시 선택할 수 있다.
+4. AI 채팅에서 **Splice 추천**을 선택하면 입력 문장, 재생 위치의 BPM, 설정한 곡 조성을 함께 사용해 샘플을 검색한다.
+
+검색은 무료 계정으로 사용할 수 있다. 다운로드에는 지원하는 구독이 필요하다. [Splice 공식 안내](https://support.splice.com/en/articles/14442749-getting-started-with-the-splice-mcp-server-beta)
+
 ## 책임과 데이터 흐름
 
 화면은 `DesktopController`의 편집·재생 API만 호출한다. 컨트롤러는 세션에 모델 명령을 전달하고, 저장소의 파일 작업을 한 개의 I/O 작업 스레드에 보낸다. `Timeline`은 읽기 전용 스냅샷과 재생 위치를 조회하고, JUCE 파형 캐시에 실제 파일 읽기를 맡긴다.

@@ -89,7 +89,7 @@ private:
 
 BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& settings)
     : controller_(controller), settings_(settings), sampleLibrary_(readSampleLibrary(settings)),
-      searches_(readSampleSearches(settings)), placesModel_(std::make_unique<Places>(*this)), places_(tr("장소"), placesModel_.get())
+      searches_(readSampleSearches(settings)), placesModel_(std::make_unique<Places>(*this)), places_(tr("장소"), placesModel_.get()), splice_(controller)
 {
     favourites_.addLines(settings_.getValue("favouriteSounds"));
     recent_.addLines(settings_.getValue("recentSounds"));
@@ -100,6 +100,12 @@ BrowserPanel::BrowserPanel(DesktopController& controller, juce::PropertiesFile& 
     for (auto* component : std::initializer_list<juce::Component*> { &title_, &placesTitle_, &places_, &addFolder_, &import_,
              &soundSearch_, &savedSearches_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &matchPreview_, &soundEmpty_ })
         addAndMakeVisible(component);
+
+    addAndMakeVisible(switchSource_);
+    addChildComponent(splice_);
+    switchSource_.setComponentID("splice-source-toggle");
+    switchSource_.onClick = [this] { if (spliceMode_) setSpliceMode(false); else openSplice(); };
+    splice_.targetTrack = [this] { return targetTrack ? targetTrack() : project::Id {}; };
 
     for (auto* label : { &title_, &placesTitle_ }) {
         label->setFont(strongFont(captionSize));
@@ -180,9 +186,41 @@ void BrowserPanel::visibilityChanged()
     if (!isVisible()) controller_.stopPreview();
 }
 
+void BrowserPanel::focusSearch()
+{
+    if (spliceMode_) splice_.focusSearch();
+    else soundSearch_.grabKeyboardFocus();
+}
+
+void BrowserPanel::openSplice(const juce::String& prompt)
+{
+    setSpliceMode(true);
+    splice_.open(prompt);
+}
+
+void BrowserPanel::setSpliceMode(bool active)
+{
+    if (spliceMode_ == active) return;
+
+    spliceMode_ = active;
+    controller_.stopPreview();
+    switchSource_.setButtonText(active ? tr("로컬 파일") : "Splice");
+    title_.setText(active ? "Splice" : tr("소리 탐색"), juce::dontSendNotification);
+    for (auto* child : std::initializer_list<juce::Component*> { &placesTitle_, &places_, &addFolder_, &import_,
+        &soundSearch_, &savedSearches_, &filter_, &editMetadata_, &soundList_, &audition_, &favourite_, &autoPreview_, &matchPreview_, &soundEmpty_ })
+        child->setVisible(!active);
+
+    splice_.setVisible(active);
+    if (!active) refreshState();
+    resized();
+    repaint();
+}
+
 void BrowserPanel::paint(juce::Graphics& g)
 {
     g.fillAll(sidebar);
+    if (spliceMode_) return;
+
     g.setColour(separator);
     g.fillRect(12, places_.getBottom() + 5, getWidth() - 24, 1);
 }
@@ -190,7 +228,14 @@ void BrowserPanel::paint(juce::Graphics& g)
 void BrowserPanel::resized()
 {
     auto area = getLocalBounds().reduced(12, 8);
-    title_.setBounds(area.removeFromTop(26));
+    auto header = area.removeFromTop(26);
+    switchSource_.setBounds(header.removeFromRight(76));
+    title_.setBounds(header);
+    if (spliceMode_) {
+        area.removeFromTop(6);
+        splice_.setBounds(area);
+        return;
+    }
     auto placesHeader = area.removeFromTop(22);
     addFolder_.setBounds(placesHeader.removeFromRight(22));
     placesTitle_.setBounds(placesHeader);
@@ -225,6 +270,8 @@ void BrowserPanel::resized()
 
 void BrowserPanel::timerCallback()
 {
+    if (spliceMode_) return;
+
     audition_.setButtonText(controller_.previewing() ? tr("듣기 정지") : tr("미리 듣기"));
     const bool soundSelected = soundList_.getSelectedRow() >= 0;
     audition_.setEnabled(soundSelected || controller_.previewing());
@@ -487,7 +534,7 @@ void BrowserPanel::refreshSounds()
 
 void BrowserPanel::refreshState()
 {
-    soundEmpty_.setVisible(soundResults_.empty());
+    soundEmpty_.setVisible(!spliceMode_ && soundResults_.empty());
     if (!soundResults_.empty()) return;
 
     const auto source = sourceOf(place_);

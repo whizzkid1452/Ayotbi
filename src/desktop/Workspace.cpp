@@ -211,7 +211,6 @@ Workspace::Workspace(juce::File folder, bool demo, bool isolated)
     addAndMakeVisible(assistantButton_);
     assistantButton_.setComponentID("toggle-assistant");
     assistantButton_.setTooltip(tr("AI 채팅 열기·닫기"));
-    assistantButton_.setEnabled(assistantRuntimeAvailable());
     assistantButton_.onClick = [this] {
         if (assistant_ && assistantWidth_ > 0) closeAssistant();
         else showAssistant();
@@ -407,7 +406,6 @@ void Workspace::startControl()
 
         return safe->controlCommands_->dispatch(method, params);
     });
-    assistantButton_.setEnabled(true);
 }
 
 Workspace::~Workspace()
@@ -847,7 +845,35 @@ void Workspace::showAssistant()
     if (!assistant_ || assistantGeneration_ != source.generation) {
         const auto workspaceKey = controller_.folder().getFullPathName() + "\n" + juce::String(source.project->id);
         assistant_ = makeAssistantPanel(assistantControl_->instanceId(), assistantControlDirectory_, workspaceKey, source.revision,
-            [this] { return controlCommands_->assistantContext(); });
+            [this] { return controlCommands_->assistantContext(); },
+            [this](const juce::String& request) {
+                auto query = request;
+                const auto current = controller_.snapshot();
+                const auto& project = *current.project;
+                const auto tick = project::ticksAtSeconds(project, std::max(0.0, controller_.positionSeconds()));
+                if (tick && !project.tempoMap.empty()) {
+                    const auto next = std::ranges::upper_bound(project.tempoMap, *tick, {}, &project::TempoPoint::position);
+                    const auto tempo = next == project.tempoMap.begin() ? next : std::prev(next);
+                    query += ". Project tempo: " + juce::String(tempo->bpm, 1) + " BPM";
+                }
+                if (const auto& key = project.musicalKey) {
+                    query += ". Project key: " + juce::MidiMessage::getMidiNoteName(static_cast<int>(key->root), true, false, 3);
+                    switch (key->scale) {
+                        case project::Scale::major: query += " major"; break;
+                        case project::Scale::naturalMinor: query += " natural minor"; break;
+                        case project::Scale::harmonicMinor: query += " harmonic minor"; break;
+                        case project::Scale::dorian: query += " dorian"; break;
+                        case project::Scale::mixolydian: query += " mixolydian"; break;
+                        case project::Scale::majorPentatonic: query += " major pentatonic"; break;
+                        case project::Scale::minorPentatonic: query += " minor pentatonic"; break;
+                    }
+                }
+
+                const auto selected = browser_->selectedSpliceSampleContext();
+                if (selected.isNotEmpty()) query += ". Selected sample for reference: " + selected;
+                showSidebar(SidebarView::browser);
+                browser_->openSplice(query);
+            });
         assistantGeneration_ = source.generation;
         assistantContent_.addAndMakeVisible(*assistant_);
     }
@@ -1391,8 +1417,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
         case 5:
             add(menuLabel(tr("명령 팔레트"), ShortcutAction::commandPalette), [](Workspace& w) { w.openCommandPalette(); });
             addCommand("단축키 설정", ShortcutAction::shortcutSettings);
-            if (assistantButton_.isEnabled())
-                addCommand("AI 편집", ShortcutAction::assistant, true, assistant_ && assistantWidth_ > 0);
+            addCommand("AI 편집", ShortcutAction::assistant, true, assistant_ && assistantWidth_ > 0);
             add(tr("AI 편집 진단 내보내기…"), [](Workspace& w) { w.chooseAssistantDiagnosticTask(); });
             add(tr("협업 계정…"), [](Workspace& w) {
                 w.showTool(createCollaborationPanel(), nullptr, tr("협업 계정"));

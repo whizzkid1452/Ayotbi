@@ -50,6 +50,16 @@ public:
           folder_(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ayotbi-ui-snapshot-" + juce::Uuid().toString()))
     {
         output_.createDirectory();
+        if (juce::SystemStats::getEnvironmentVariable("AYOTBI_REGION_DROP_SNAPSHOT", {}) == "1") {
+            Workspace::settingsFolder = "Ayotbi Region Drop Snapshot";
+            workspace_ = std::make_unique<Workspace>(folder_);
+            workspace_->setSize(1360, 820);
+            workspace_->setVisible(true);
+            workspace_->controller().createDemo();
+            startTimer(100);
+            return;
+        }
+
         Workspace::settingsFolder = "Ayotbi UI Snapshot";
         juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support/Ayotbi UI Snapshot").deleteRecursively();
         seedSampleLibrary();
@@ -130,6 +140,10 @@ private:
 
         auto& controller = workspace_->controller();
         if (phase_ != Phase::capturing && controller.busy()) return;
+        if (shots_.empty()) {
+            captureRegionDrop();
+            return;
+        }
 
         switch (phase_) {
             case Phase::startup:
@@ -936,6 +950,50 @@ private:
                 capture();
                 return;
         }
+    }
+
+    void captureRegionDrop()
+    {
+        auto& timeline = workspace_->timeline();
+        const auto source = workspace_->controller().snapshot();
+        if (source.project->audioClips.empty()) return;
+
+        const auto clipOnFirstTrack = std::ranges::find_if(source.project->audioClips, [&](const auto& entry) {
+            return entry.second.trackId == source.project->trackOrder.front();
+        });
+        if (clipOnFirstTrack == source.project->audioClips.end()) return;
+
+        const auto& clip = clipOnFirstTrack->second;
+        const auto beginX = static_cast<float>(Timeline::headerWidth + timeline.zoom()
+            * project::secondsAtTicks(*source.project, clip.position) + 24);
+        const auto beginY = static_cast<float>(timeline.trackTop(0) + timeline.trackHeightAt(0) / 2);
+        const juce::Point<float> begin { beginX, beginY };
+        const juce::Point<float> end { beginX + 144,
+            static_cast<float>(timeline.trackTop(source.project->trackOrder.size()) + 36) };
+        const auto now = juce::Time::getCurrentTime();
+        const auto event = [&](juce::Point<float> point) {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline, now, begin, now, 1, point != begin);
+        };
+        if (waitTicks_ == 0) {
+            timeline.mouseDown(event(begin));
+            timeline.mouseDrag(event(end));
+            (void)workspace_->createComponentSnapshot(workspace_->getLocalBounds());
+        }
+
+        // Give the thumbnail cache time to repaint the fixture's waveforms.
+        if (++waitTicks_ <= 5) return;
+
+        const auto save = [&](const char* name) {
+            const auto image = workspace_->createComponentSnapshot(workspace_->getLocalBounds());
+            const auto file = output_.getChildFile(name);
+            file.deleteFile();
+            juce::FileOutputStream stream(file);
+            return stream.openedOk() && juce::PNGImageFormat().writeImageToStream(image, stream);
+        };
+        const bool previewSaved = save("region-drop-preview.png");
+        timeline.mouseUp(event(end));
+        finish(previewSaved && save("region-drop-result.png"), "Saved region drop preview and result");
     }
 
     void captureAssistant()

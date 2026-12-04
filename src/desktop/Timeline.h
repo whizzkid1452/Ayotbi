@@ -45,10 +45,11 @@ public:
     [[nodiscard]] const project::Id& selectedTrack() const { return selectedTrack_; }
     [[nodiscard]] const std::set<project::Id>& selectedClips() const { return selected_; }
     std::function<void()> onSelection;
-    std::function<void(project::Id)> onMidiEdit;
+    std::function<void(project::Id)> onMidiEdit, onMidiTrackEdit;
     std::function<bool(const juce::KeyPress&)> onPerformanceKey;
     std::function<void(const project::Id&, bool monitor)> onTrackInput;
     std::function<void()> onBounceTrack;
+    std::function<void(const juce::String&)> onDropStatus;
     [[nodiscard]] double zoom() const { return controller_.timelineZoom(); }
     [[nodiscard]] int trackTop(std::size_t index) const { return rowTop(index); }
     [[nodiscard]] int trackHeightAt(std::size_t index) const { return rowHeight(index); }
@@ -93,6 +94,7 @@ private:
     void paste(const project::ClipClipboard&, project::Ticks, const project::ProjectSnapshot&,
         project::MidiPasteMode = project::MidiPasteMode::copyPattern);
     void editClipRepetitions();
+    void moveSelectionToNewTracks();
     void showEditMenu(juce::Point<int> screenPosition);
     void showTimeMenu(const juce::MouseEvent&, const project::ProjectSnapshot&);
     [[nodiscard]] juce::PopupMenu songFormMenu(project::Ticks atBar, const project::ProjectSnapshot&);
@@ -139,17 +141,28 @@ private:
 
     using TimelineClip = std::variant<project::AudioClip, project::MidiClip>;
     enum class DragMode { move, trimLeft, trimRight, fadeIn, fadeOut };
+    struct ClipDrop {
+        std::vector<project::ClipMove> moves;
+        std::optional<project::ClipTrackInsertion> insertion;
+        std::vector<project::Id> newTracks;
+        project::Ticks start;
+        std::size_t targetRow = 0;
+        bool copy = false;
+        juce::String error;
+    };
     struct Gesture {
         project::ProjectSnapshot source;
         project::Id clipId;
         TimelineClip original;
         DragMode mode;
-        float originX;
+        juce::Point<float> origin;
         project::GridDivision gridDivision;
         std::set<project::Id> moving;
         std::map<project::Id, TimelineClip> moved;
         bool keepTrack = false;
         project::Apply edgeChange;
+        std::optional<ClipDrop> drop {};
+        juce::Point<int> originalSize {};
     };
     struct LoopGesture {
         project::ProjectSnapshot source;
@@ -163,7 +176,15 @@ private:
     [[nodiscard]] std::optional<project::Ticks> tempoPointAtRuler(
         const project::Project&, project::Ticks cursor, float x) const;
     void paintPlaybackLoop(juce::Graphics&, const project::Project&) const;
-    void previewMove(Gesture&, const juce::MouseEvent&, double delta);
+    [[nodiscard]] ClipDrop previewMove(const Gesture&, juce::Point<float>, bool copy) const;
+    static void paintClipSurface(juce::Graphics&, juce::Rectangle<int>, juce::Colour, bool selected);
+    void paintClipDrop(juce::Graphics&, const project::Project&, juce::Rectangle<int> visible);
+    bool commitDrop(const ClipDrop&, const project::ProjectSnapshot&, const project::Id& primary);
+    [[nodiscard]] bool canDropClips() const;
+    [[nodiscard]] juce::Point<float> scrollClipDrag(const juce::MouseEvent&);
+    void cancelClipGesture();
+    void focusLost(FocusChangeType) override;
+    void visibilityChanged() override;
     int rowTop(std::size_t index) const;
     int rowHeight(std::size_t index) const;
     std::map<project::Id, int> trackHeights_;

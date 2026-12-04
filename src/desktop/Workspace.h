@@ -69,6 +69,8 @@ private:
     void storeLayoutPreferences();
     void refreshSourceControlStatus();
     void showStatus(const juce::String&);
+    void chooseAssistantDiagnosticTask();
+    void saveAssistantDiagnosticTask(std::string task);
     void revealObject(const project::MusicObject&);
     void openCompare(std::optional<project::MusicObject>, bool startComparison);
     void showEditor(bool compare);

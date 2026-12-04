@@ -10,7 +10,9 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #ifndef _WIN32
@@ -53,9 +55,9 @@ std::string taskId(const Json& event, const char* key)
     return uuid(value) ? value : std::string();
 }
 
-std::string timestamp()
+std::string timestamp(juce::Time time = juce::Time::getCurrentTime())
 {
-    const auto ms = juce::Time::currentTimeMillis();
+    const auto ms = time.toMilliseconds();
     auto seconds = static_cast<std::time_t>(ms / 1000);
     std::tm utc {};
 #ifdef _WIN32
@@ -77,14 +79,15 @@ bool modelIdentifier(std::string_view name)
     });
 }
 
-Json workerEvent(const Json& raw)
+Json sanitizedEvent(const Json& raw, bool includeDesktop = false)
 {
     if (!raw.is_object()) return {};
     const auto stage = raw.value("stage", std::string());
     const auto phase = raw.value("phase", std::string());
-    if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation", "model_setup", "control_rpc",
+    const bool desktopStage = includeDesktop && among(stage, { "action", "worker_process", "ui_dispatch" });
+    if ((!desktopStage && !among(stage, { "worker_ready", "worker_response", "model_request", "model_validation", "model_setup", "control_rpc",
         "checkpoint_open", "checkpoint_read", "checkpoint_write", "task_link", "edit_gain", "edit_apply", "edit_undo",
-        "edit_review", "edit_reconcile", "edit_outcome", "hosted_response" })
+        "edit_review", "edit_reconcile", "edit_outcome", "hosted_response" }))
         || !among(phase, { "start", "end" })) return {};
 
     const auto span = taskId(raw, "span_id");
@@ -101,7 +104,9 @@ Json workerEvent(const Json& raw)
     text("error_code", { "timeout", "aborted", "http_error", "invalid_json", "invalid_schema", "connection_failed", "operation_failed",
         "session_unavailable", "connection_lost", "invalid_response", "edit_rejected", "task_busy", "task_changed",
         "wrong_generation", "stale_revision", "preview_required", "outcome_unknown", "unknown_request",
-        "request_id_conflict", "invalid_target", "no_change" });
+        "request_id_conflict", "invalid_target", "no_change", "worker_start_failed", "worker_timeout", "worker_output_limit",
+        "worker_control_failed", "worker_exit_failed", "worker_invalid_response", "worker_failed", "worker_thread_failed",
+        "panel_closed", "ui_dispatch_failed" });
     text("provider", { "ollama", "qwen", "openai", "anthropic", "hosted" });
     text("result_kind", { "preview", "choice", "conflict", "reading", "clarify", "unsupported", "operations",
         "updating", "applied", "no_change", "undone", "error", "idle", "cancelled", "unknown" });
@@ -290,6 +295,135 @@ juce::File assistantDiagnosticsDirectory()
 #endif
 }
 
+namespace {
+
+using ReadEvent = std::function<void(const Json&, juce::Time)>;
+
+void visitAssistantLogs(const ReadEvent& visit)
+{
+    const auto directory = storage::filePath(assistantDiagnosticsDirectory());
+    if (!fs::exists(directory)) return;
+    if (!fs::is_directory(fs::symlink_status(directory))) throw std::runtime_error("Invalid diagnostics directory");
+
+    std::vector<fs::path> files;
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        if (logSegment(entry)) files.push_back(entry.path());
+    }
+    std::ranges::sort(files);
+
+    for (const auto& path : files) {
+        std::ifstream file(path, std::ios::binary);
+        if (!file) {
+            if (!fs::exists(path)) continue; // The writer may have just rotated this segment.
+            throw std::runtime_error("Cannot read diagnostics segment");
+        }
+
+        std::string line;
+        while (std::getline(file, line)) {
+            if (line.size() > 4096) continue;
+            const auto raw = Json::parse(line, nullptr, false);
+            if (!raw.is_object()) continue;
+            Json event;
+            juce::Time time;
+            try {
+                if (raw.value("schema_version", 0) != 1) continue;
+                event = sanitizedEvent(raw, true);
+                if (event.is_null()) continue;
+
+                const auto trace = taskId(raw, "trace_id");
+                const auto id = taskId(raw, "event_id");
+                const auto action = raw.value("action", std::string());
+                const auto component = raw.value("component", std::string());
+                const auto version = raw.value("app_version", std::string());
+                const auto logTime = raw.value("ts", std::string());
+                time = juce::Time::fromISO8601(juce::String::fromUTF8(logTime.c_str()));
+                if (id.empty() || trace.empty() || time.toMilliseconds() <= 0
+                    || !among(action, { "inspect", "apply", "undo", "cancel", "refresh", "restore", "model", "choose", "resolve" })
+                    || !among(component, { "desktop", "worker" })) continue;
+
+                event["schema_version"] = 1;
+                event["event_id"] = id;
+                event["ts"] = timestamp(time);
+                event["trace_id"] = trace;
+                event["action"] = action;
+                event["component"] = component;
+                if (version.size() <= 32 && !version.empty() && version.find_first_not_of("0123456789.") == std::string::npos)
+                    event["app_version"] = version;
+            } catch (const Json::exception&) {
+                continue;
+            }
+            visit(event, time);
+        }
+    }
+}
+
+}
+
+std::vector<AssistantDiagnosticTask> recentAssistantDiagnosticTasks()
+{
+    const auto since = juce::Time::getCurrentTime() - juce::RelativeTime::days(1);
+    std::map<std::string, std::string> tasksByTrace;
+    std::map<std::string, AssistantDiagnosticTask> byTrace;
+
+    visitAssistantLogs([&](const Json& event, juce::Time time) {
+        if (time < since) return;
+        const auto trace = event.at("trace_id").get<std::string>();
+        if (const auto id = taskId(event, "task_id"); !id.empty()) tasksByTrace[trace] = id;
+
+        if (event.at("stage") != "action") return;
+        const auto previous = byTrace.find(trace);
+        if (previous != byTrace.end() && previous->second.time > time) return;
+        const auto outcome = event.value("outcome", std::string());
+        byTrace[trace] = { {}, event.at("action").get<std::string>(), outcome, event.value("result_kind", std::string()), time };
+    });
+
+    std::map<std::string, AssistantDiagnosticTask> recentByTask;
+    for (auto& [trace, summary] : byTrace) {
+        const auto id = tasksByTrace.find(trace);
+        if (id == tasksByTrace.end()) continue;
+
+        auto previous = recentByTask.find(id->second);
+        if (previous != recentByTask.end() && previous->second.time > summary.time) continue;
+        summary.id = id->second;
+        recentByTask[id->second] = std::move(summary);
+    }
+
+    std::vector<AssistantDiagnosticTask> tasks;
+    for (auto& [id, summary] : recentByTask) tasks.push_back(std::move(summary));
+    std::ranges::sort(tasks, [](const auto& left, const auto& right) { return left.time > right.time; });
+    return tasks;
+}
+
+bool exportAssistantDiagnostics(std::string_view task, const juce::File& destination)
+{
+    if (!uuid(task)) return false;
+    const auto since = juce::Time::getCurrentTime() - juce::RelativeTime::days(7);
+    std::set<std::string> traces;
+    visitAssistantLogs([&](const Json& event, juce::Time time) {
+        if (time >= since && taskId(event, "task_id") == task) traces.insert(event.at("trace_id").get<std::string>());
+    });
+    if (traces.empty()) return false;
+
+    juce::TemporaryFile temporary(destination);
+    bool wroteEvent = false;
+    {
+        juce::FileOutputStream output(temporary.getFile());
+        if (output.failedToOpen()) throw std::runtime_error("Cannot open diagnostic export");
+
+        visitAssistantLogs([&](const Json& event, juce::Time time) {
+            if (time < since || !traces.contains(event.at("trace_id").get_ref<const std::string&>())) return;
+            const auto row = event.dump() + "\n";
+            if (!output.write(row.data(), row.size())) throw std::runtime_error("Cannot write diagnostic export");
+            wroteEvent = true;
+        });
+        output.flush();
+        if (output.getStatus().failed()) throw std::runtime_error("Cannot flush diagnostic export");
+    }
+    if (!wroteEvent) return false;
+    if (!temporary.overwriteTargetFileWithTemporary()) throw std::runtime_error("Cannot save diagnostic export");
+    return true;
+}
+
 AssistantTrace::AssistantTrace(const Json& request)
     : traceId_(juce::Uuid().toDashedString().toStdString()), workerSpanId_(juce::Uuid().toDashedString().toStdString()),
       uiSpanId_(juce::Uuid().toDashedString().toStdString()), taskId_(taskId(request, "taskId")),
@@ -342,7 +476,7 @@ void AssistantTrace::receive(std::string_view line) const noexcept
 {
     if (!line.starts_with(workerPrefix) || line.size() > 2048 + workerPrefix.size()) return;
     try {
-        const auto event = workerEvent(Json::parse(line.substr(workerPrefix.size()), nullptr, false));
+        const auto event = sanitizedEvent(Json::parse(line.substr(workerPrefix.size()), nullptr, false));
         if (!event.is_null()) enqueue(event, "worker");
     } catch (const std::exception&) {
         juce::Logger::outputDebugString("Ayotbi rejected an invalid AI diagnostic event");

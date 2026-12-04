@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace ayotbi::desktop {
 
@@ -28,6 +29,13 @@ private:
     std::string traceId_, workerSpanId_, uiSpanId_, taskId_, action_;
 };
 
+struct AssistantDiagnosticTask {
+    std::string id, action, outcome, resultKind;
+    juce::Time time;
+};
+
 [[nodiscard]] juce::File assistantDiagnosticsDirectory();
+[[nodiscard]] std::vector<AssistantDiagnosticTask> recentAssistantDiagnosticTasks();
+[[nodiscard]] bool exportAssistantDiagnostics(std::string_view task, const juce::File& destination);
 
 }

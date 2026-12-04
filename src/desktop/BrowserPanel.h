@@ -3,6 +3,7 @@
 #include "DesktopController.h"
 #include "Icons.h"
 #include "SampleMetadata.h"
+#include "SplicePanel.h"
 
 namespace ayotbi::desktop {
 
@@ -23,7 +24,9 @@ public:
     void resized() override;
     void visibilityChanged() override;
     void chooseAudio();
-    void focusSearch() { soundSearch_.grabKeyboardFocus(); }
+    void focusSearch();
+    void openSplice(const juce::String& prompt = {});
+    [[nodiscard]] juce::String selectedSpliceSampleContext() const { return splice_.selectedSampleContext(); }
     [[nodiscard]] juce::PopupMenu savedSearchMenu();
     // Records a file that reached the project so it appears under recent imports.
     void noteImported(const juce::File&);
@@ -33,6 +36,7 @@ private:
     enum class Source { favourites, recent, folder };
 
     void timerCallback() override;
+    void setSpliceMode(bool);
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
     int getNumRows() override;
     void paintListBoxItem(int row, juce::Graphics&, int width, int height, bool selected) override;
@@ -70,6 +74,9 @@ private:
     juce::Label title_, placesTitle_, soundEmpty_;
     IconButton addFolder_ { Icon::plus, juce::String::fromUTF8("폴더 추가") };
     juce::TextEditor soundSearch_;
+    juce::TextButton switchSource_ { "Splice" };
+    SplicePanel splice_;
+    bool spliceMode_ = false;
     juce::TextButton savedSearches_ { juce::String::fromUTF8("저장된 검색") };
     juce::TextButton filter_ { juce::String::fromUTF8("필터…") };
     juce::TextButton editMetadata_ { juce::String::fromUTF8("태그·BPM·키…") };

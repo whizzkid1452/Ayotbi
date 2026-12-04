@@ -7,6 +7,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <regex>
@@ -141,7 +142,7 @@ juce::String readHeaders(juce::StreamingSocket& socket, const std::atomic_bool& 
     return {};
 }
 
-juce::String readCode(const juce::String& headers, const juce::String& redirect, const juce::String& state)
+juce::String readCode(const juce::String& headers, const juce::String& redirect, const juce::String& state, bool nativeCode)
 {
     const auto lines = juce::StringArray::fromLines(headers);
     const auto requestLine = lines[0];
@@ -162,11 +163,17 @@ juce::String readCode(const juce::String& headers, const juce::String& redirect,
     const juce::URL url("http://" + address + requestLine.substring(4, requestLine.length() - 9));
     const auto& names = url.getParameterNames();
     const auto& values = url.getParameterValues();
-    if (names.size() != 2 || names.indexOf("code") < 0 || names.indexOf("state") < 0 ||
-        values[names.indexOf("state")] != state || !tokenFormat(values[names.indexOf("code")]))
-        return {};
+    if (names.indexOf("state") < 0 || values[names.indexOf("state")] != state ||
+        std::count(names.begin(), names.end(), "state") != 1) return {};
+    if (!nativeCode && names.indexOf("error") >= 0 && names.indexOf("code") < 0)
+        throw AccountError("login_cancelled");
 
-    return values[names.indexOf("code")];
+    const auto index = names.indexOf("code");
+    if (index < 0 || std::count(names.begin(), names.end(), "code") != 1) return {};
+
+    const auto code = values[index];
+    if (nativeCode && (names.size() != 2 || !tokenFormat(code))) return {};
+    return code;
 }
 
 void respondToBrowser(juce::StreamingSocket& socket, bool accepted)
@@ -225,11 +232,8 @@ juce::String draftCommitMessage(const Json& changes)
     }
 }
 
-NativeLogin::NativeLogin(juce::String origin, juce::String invitation)
-    : origin_(std::move(origin)), verifier_(secureToken()), state_(secureToken()), invitation_(std::move(invitation))
+LoopbackOAuth::LoopbackOAuth() : verifier_(secureToken()), state_(secureToken())
 {
-    if (!validOrigin(origin_) || (invitation_.isNotEmpty() && !tokenFormat(invitation_)))
-        throw AccountError("invalid_login_settings");
     if (!listener_.createListener(0, "127.0.0.1") || listener_.getBoundPort() <= 0)
         throw AccountError("callback_unavailable");
 
@@ -238,18 +242,15 @@ NativeLogin::NativeLogin(juce::String origin, juce::String invitation)
     challenge_ = base64url(hash.getData(), hash.getSize());
 }
 
-juce::URL NativeLogin::browserUrl() const
+juce::URL LoopbackOAuth::addProof(juce::URL url) const
 {
-    auto url = juce::URL(origin_ + "/v1/native/authorize").withParameter("redirect_uri", redirect_)
-        .withParameter("state", state_).withParameter("code_challenge", challenge_)
-        .withParameter("code_challenge_method", "S256");
-    return invitation_.isEmpty() ? url : url.withParameter("invite", invitation_);
+    return url.withParameter("redirect_uri", redirect_).withParameter("state", state_)
+        .withParameter("code_challenge", challenge_).withParameter("code_challenge_method", "S256");
 }
 
-RemoteAccount NativeLogin::finish(const std::atomic_bool& cancelled)
+juce::String LoopbackOAuth::waitForCode(const std::atomic_bool& cancelled, bool nativeCode)
 {
     const auto deadline = Clock::now() + loginLifetime;
-    juce::String code;
     while (!cancelled && Clock::now() < deadline) {
         const auto ready = listener_.waitUntilReady(true, 100);
         if (ready == 0) continue;
@@ -258,17 +259,42 @@ RemoteAccount NativeLogin::finish(const std::atomic_bool& cancelled)
         const std::unique_ptr<juce::StreamingSocket> connection(listener_.waitForNextConnection());
         if (!connection) throw AccountError("callback_unavailable");
 
-        code = readCode(readHeaders(*connection, cancelled), redirect_, state_);
+        juce::String code;
+        try {
+            code = readCode(readHeaders(*connection, cancelled), redirect_, state_, nativeCode);
+        } catch (const AccountError&) {
+            respondToBrowser(*connection, false);
+            throw;
+        }
         respondToBrowser(*connection, code.isNotEmpty());
-        if (code.isNotEmpty()) break;
+        if (code.isNotEmpty()) {
+            listener_.close();
+            return code;
+        }
     }
 
     listener_.close();
-    if (cancelled) throw AccountError("login_cancelled");
-    if (code.isEmpty()) throw AccountError("login_expired");
+    throw AccountError(cancelled ? "login_cancelled" : "login_expired");
+}
 
-    const Json exchange { { "code", code.toStdString() }, { "redirect_uri", redirect_.toStdString() },
-        { "code_verifier", verifier_.toStdString() } };
+NativeLogin::NativeLogin(juce::String origin, juce::String invitation)
+    : origin_(std::move(origin)), invitation_(std::move(invitation))
+{
+    if (!validOrigin(origin_) || (invitation_.isNotEmpty() && !tokenFormat(invitation_)))
+        throw AccountError("invalid_login_settings");
+}
+
+juce::URL NativeLogin::browserUrl() const
+{
+    auto url = oauth_.addProof(juce::URL(origin_ + "/v1/native/authorize"));
+    return invitation_.isEmpty() ? url : url.withParameter("invite", invitation_);
+}
+
+RemoteAccount NativeLogin::finish(const std::atomic_bool& cancelled)
+{
+    const auto code = oauth_.waitForCode(cancelled, true);
+    const Json exchange { { "code", code.toStdString() }, { "redirect_uri", oauth_.redirect().toStdString() },
+        { "code_verifier", oauth_.verifier().toStdString() } };
     const auto response = request(origin_, "/v1/native/token", {}, &exchange);
     juce::String token;
     try {

@@ -179,6 +179,56 @@ private:
                     captureAssistant();
                     return;
                 }
+                if (juce::SystemStats::getEnvironmentVariable("AYOTBI_SPLICE_SNAPSHOT", {}) == "1") {
+                    shots_ = { { "sample-browser-local", [](Workspace& w) { w.showSidebar(SidebarView::browser); } } };
+                    const auto sample = juce::SystemStats::getEnvironmentVariable("AYOTBI_SPLICE_TEST_AUDIO", {});
+                    if (sample.isNotEmpty()) {
+                        const auto before = controller.snapshot();
+                        const auto track = std::ranges::find_if(before.project->trackOrder, [&](const auto& id) {
+                            return before.project->tracks.at(id).kind == project::TrackKind::audio;
+                        });
+                        if (!juce::File(sample).existsAsFile() || track == before.project->trackOrder.end()) {
+                            finish(false, "Cannot open the Splice sample fixture");
+                            return;
+                        }
+
+                        const DesktopController::ImportPlacement placement { *track, { 3840 } };
+                        shots_.push_back({ "sample-browser-imported", [file = juce::File(sample), placement](Workspace& w) {
+                            w.controller().importFile(file, placement);
+                        }, [before, placement](Workspace& w) {
+                            auto& controller = w.controller();
+                            const auto after = controller.snapshot();
+                            if (after.project->audioClips.size() != before.project->audioClips.size() + 1) return false;
+
+                            const auto clip = std::ranges::find_if(after.project->audioClips, [&](const auto& entry) {
+                                return !before.project->audioClips.contains(entry.first) && entry.second.trackId == placement.track
+                                    && entry.second.position == placement.position;
+                            });
+                            if (clip == after.project->audioClips.end() || !controller.execute(project::Undo {})) return false;
+                            if (controller.snapshot().project->audioClips.contains(clip->first)) return false;
+                            return controller.execute(project::Redo {});
+                        } });
+                    }
+                    shots_.push_back(
+                        { "sample-browser-splice", [](Workspace& w) {
+                            if (auto* button = findButton(w, "Splice"); button && button->onClick) button->onClick();
+                        }, [](Workspace& w) {
+                            return findButton(w, tr("로컬 파일")) != nullptr;
+                        } });
+                    shots_.push_back({ "sample-browser-recommendation", [](Workspace& w) {
+                        if (auto* button = findButton(w, tr("AI 채팅")); button && button->onClick) button->onClick();
+                        if (auto* input = findTextEditor(w, "ai-edit-input")) input->setText(tr("이 곡에 어울리는 셰이커 루프"));
+                        if (auto* recommend = findButton(w, tr("Splice 추천")); recommend && recommend->onClick) recommend->onClick();
+                    }, [](Workspace& w) {
+                        const auto* query = findTextEditor(w, "splice-sample-query");
+                        return query && query->getText().contains("120.0 BPM");
+                    } });
+                    phase_ = Phase::capturing;
+                    shot_ = 0;
+                    size_ = 0;
+                    prepared_ = false;
+                    return;
+                }
                 shots_ = {
                     { "sample-drop-target", [this](Workspace& w) {
                         w.showSidebar(SidebarView::browser);

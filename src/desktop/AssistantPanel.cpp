@@ -158,22 +158,24 @@ std::string_view assistantOutcome(std::string_view kind)
 
 class AssistantPanel final : public juce::Component, private juce::Timer {
 public:
-    AssistantPanel(std::optional<AssistantLaunch> launch, std::uint64_t revision, std::function<Json()> readContext)
-        : launch_(std::move(launch)), readContext_(std::move(readContext)), currentRevision_(std::to_string(revision))
+    AssistantPanel(std::optional<AssistantLaunch> launch, std::uint64_t revision, std::function<Json()> readContext,
+        std::function<void(const juce::String&)> searchSplice)
+        : launch_(std::move(launch)), readContext_(std::move(readContext)), searchSplice_(std::move(searchSplice)), currentRevision_(std::to_string(revision))
     {
         setTitle(tr("AI 편집"));
         setComponentID("ai-chat-panel");
         getProperties().set("detailFlexible", true);
         setSize(620, 285);
         for (juce::Component* child : std::initializer_list<juce::Component*> {
-                &guidance_, &input_, &model_, &inspect_, &options_, &output_, &apply_, &cancel_, &undo_ })
+                &guidance_, &input_, &model_, &splice_, &inspect_, &options_, &output_, &apply_, &cancel_, &undo_ })
             addAndMakeVisible(child);
 
-        guidance_.setText(tr("요청 문장을 선택한 모델에 보냅니다. 곡 읽기와 편집은 이 기기에서 처리합니다."), juce::dontSendNotification);
+        guidance_.setText(launch_ ? tr("요청 문장을 선택한 모델에 보냅니다. 곡 읽기와 편집은 이 기기에서 처리합니다.")
+            : tr("Splice 추천은 요청 문장과 곡의 BPM·조성을 Splice에 보냅니다."), juce::dontSendNotification);
         input_.setTitle(tr("한국어 편집 요청"));
         input_.setComponentID("ai-edit-input");
         input_.setInputRestrictions(1000);
-        input_.setTextToShowWhenEmpty(tr("선택한 트랙을 3dB 내려줘"), juce::Colour(0xffa2a7b5));
+        input_.setTextToShowWhenEmpty(launch_ ? tr("선택한 트랙을 3dB 내려줘") : tr("예: 이 곡에 어울리는 셰이커 루프"), juce::Colour(0xffa2a7b5));
         input_.onReturnKey = [this] { inspect(); };
         input_.onTextChange = [this] {
             if (liveTask()) {
@@ -203,6 +205,8 @@ public:
             if (liveTask() || recoverableError) start({ { "action", "model" }, { "taskId", taskId_ }, { "model", selectedModel() } });
         };
 
+        splice_.setTooltip(tr("곡의 템포와 조성을 함께 보내 Splice 샘플을 검색합니다."));
+        splice_.onClick = [this] { if (searchSplice_) searchSplice_(input_.getText().trim()); };
         inspect_.onClick = [this] { inspect(); };
         apply_.onClick = [this] {
             if (kind() == "conflict") resolveConflict(true);
@@ -224,7 +228,7 @@ public:
         };
 
         output_.setText(launch_ ? tr("트랙이나 오디오 클립의 게인을 조회하거나 편집을 미리 보세요.")
-            : tr("AI 편집 실행 경로를 설정한 뒤 앱을 다시 열어주세요. tools/ai-edit/README.md에서 설정을 확인할 수 있습니다."), false);
+            : tr("Splice 추천을 사용할 수 있습니다. 트랙이나 클립을 편집하려면 AI 편집 실행 환경을 설정한 뒤 앱을 다시 열어주세요."), false);
         refresh();
         if (launch_) start({ { "action", "restore" } });
     }
@@ -254,6 +258,10 @@ public:
         auto requestActions = area.removeFromBottom(30);
         inspect_.setBounds(requestActions.removeFromRight(100));
         requestActions.removeFromRight(6);
+        if (searchSplice_) {
+            splice_.setBounds(requestActions.removeFromRight(104));
+            requestActions.removeFromRight(6);
+        }
         model_.setBounds(requestActions);
         area.removeFromBottom(6);
         input_.setBounds(area.removeFromBottom(30));
@@ -340,7 +348,9 @@ private:
         const auto fresh = view_.value("revision", std::string()) == currentRevision_;
         const auto previewing = state == "preview" && view_.contains("changes") && !view_.at("changes").empty();
         const auto idle = launch_.has_value() && !operation_;
-        input_.setEnabled(idle);
+        splice_.setVisible(static_cast<bool>(searchSplice_));
+        splice_.setEnabled(!operation_ && input_.getText().trim().isNotEmpty());
+        input_.setEnabled(!operation_ && (launch_.has_value() || searchSplice_));
         model_.setEnabled(idle);
         inspect_.setButtonText(choosing ? tr("대상 확인") : tr("미리보기"));
         inspect_.setEnabled(idle && (choosing ? fresh && options_.getSelectedId() != 0 : input_.getText().trim().isNotEmpty()));
@@ -431,6 +441,7 @@ private:
 
     std::optional<AssistantLaunch> launch_;
     std::function<Json()> readContext_;
+    std::function<void(const juce::String&)> searchSplice_;
     std::shared_ptr<std::atomic_bool> operation_;
     bool cancellable_ = false, cancelRequested_ = false, editingRequest_ = false;
     std::string currentRevision_, taskId_;
@@ -438,20 +449,16 @@ private:
     juce::Label guidance_;
     juce::TextEditor input_, output_;
     juce::ComboBox model_, options_;
+    juce::TextButton splice_ { tr("Splice 추천") };
     juce::TextButton inspect_ { tr("미리보기") }, apply_ { tr("적용") }, cancel_ { tr("취소") }, undo_ { tr("실행 취소") };
 };
 
 }
 
-bool assistantRuntimeAvailable()
-{
-    return assistantLaunch({}, {}, {}).has_value();
-}
-
 std::unique_ptr<juce::Component> makeAssistantPanel(std::string session, const juce::File& controlDirectory, const juce::String& workspaceKey,
-    std::uint64_t revision, std::function<Json()> readContext)
+    std::uint64_t revision, std::function<Json()> readContext, std::function<void(const juce::String&)> searchSplice)
 {
-    return std::make_unique<AssistantPanel>(assistantLaunch(std::move(session), controlDirectory, workspaceKey), revision, std::move(readContext));
+    return std::make_unique<AssistantPanel>(assistantLaunch(std::move(session), controlDirectory, workspaceKey), revision, std::move(readContext), std::move(searchSplice));
 }
 
 void assistantProjectChanged(juce::Component* panel, std::uint64_t revision)

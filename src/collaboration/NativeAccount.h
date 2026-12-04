@@ -1,6 +1,6 @@
 #pragma once
 
-#include <juce_core/juce_core.h>
+#include "LoopbackOAuth.h"
 #include <nlohmann/json_fwd.hpp>
 
 #include <atomic>
@@ -36,15 +36,17 @@ public:
     [[nodiscard]] RemoteAccount finish(const std::atomic_bool& cancelled);
 
 private:
-    juce::String origin_, redirect_, verifier_, state_, challenge_, invitation_;
-    juce::StreamingSocket listener_;
+    juce::String origin_, invitation_;
+    LoopbackOAuth oauth_;
 };
 
 [[nodiscard]] juce::String configuredOrigin();
 [[nodiscard]] bool validOrigin(const juce::String&);
-[[nodiscard]] juce::String readCredential(const juce::String& origin);
-void writeCredential(const juce::String& origin, const juce::String& token);
-void eraseCredential(const juce::String& origin);
+enum class CredentialService { collaboration, splice };
+
+[[nodiscard]] juce::String readCredential(const juce::String& origin, CredentialService = CredentialService::collaboration);
+void writeCredential(const juce::String& origin, const juce::String& token, CredentialService = CredentialService::collaboration);
+void eraseCredential(const juce::String& origin, CredentialService = CredentialService::collaboration);
 
 [[nodiscard]] RemoteAccount readAccount(const juce::String& origin);
 void revokeAccount(const juce::String& origin);

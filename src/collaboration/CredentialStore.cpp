@@ -14,28 +14,28 @@ namespace {
 using CFHandle = std::unique_ptr<const void, decltype(&CFRelease)>;
 using CFQuery = std::unique_ptr<std::remove_pointer_t<CFMutableDictionaryRef>, decltype(&CFRelease)>;
 
-CFQuery credentialQuery(const juce::String& origin)
+CFQuery credentialQuery(const juce::String& origin, CredentialService service)
 {
     const CFHandle account(CFStringCreateWithCString(kCFAllocatorDefault, origin.toRawUTF8(), kCFStringEncodingUTF8), CFRelease);
     auto query = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query, kSecAttrService, CFSTR("com.ayotbi.desktop.collaboration"));
+    CFDictionarySetValue(query, kSecAttrService, service == CredentialService::splice ? CFSTR("com.ayotbi.desktop.splice") : CFSTR("com.ayotbi.desktop.collaboration"));
     CFDictionarySetValue(query, kSecAttrAccount, account.get());
     return CFQuery(query, CFRelease);
 }
 #elif JUCE_WINDOWS
-juce::String credentialTarget(const juce::String& origin)
+juce::String credentialTarget(const juce::String& origin, CredentialService service)
 {
-    return "Ayotbi/Collaboration/" + origin;
+    return juce::String(service == CredentialService::splice ? "Ayotbi/Splice/" : "Ayotbi/Collaboration/") + origin;
 }
 #endif
 
 }
 
-juce::String readCredential(const juce::String& origin)
+juce::String readCredential(const juce::String& origin, CredentialService service)
 {
 #if JUCE_MAC
-    const auto query = credentialQuery(origin);
+    const auto query = credentialQuery(origin, service);
     CFDictionarySetValue(query.get(), kSecReturnData, kCFBooleanTrue);
     CFTypeRef result = nullptr;
     const auto status = SecItemCopyMatching(query.get(), &result);
@@ -46,9 +46,10 @@ juce::String readCredential(const juce::String& origin)
 
     const auto data = static_cast<CFDataRef>(value.get());
     const auto size = CFDataGetLength(data);
-    return size == 43 ? juce::String::fromUTF8(reinterpret_cast<const char*>(CFDataGetBytePtr(data)), 43) : juce::String();
+    return (service == CredentialService::splice || size == 43)
+        ? juce::String::fromUTF8(reinterpret_cast<const char*>(CFDataGetBytePtr(data)), static_cast<int>(size)) : juce::String();
 #elif JUCE_WINDOWS
-    const auto target = credentialTarget(origin);
+    const auto target = credentialTarget(origin, service);
     PCREDENTIALW result = nullptr;
     if (!CredReadW(target.toWideCharPointer(), CRED_TYPE_GENERIC, 0, &result)) {
         if (GetLastError() == ERROR_NOT_FOUND) return {};
@@ -56,15 +57,15 @@ juce::String readCredential(const juce::String& origin)
     }
 
     const std::unique_ptr<CREDENTIALW, decltype(&CredFree)> value(result, CredFree);
-    return value->CredentialBlobSize == 43
-        ? juce::String::fromUTF8(reinterpret_cast<const char*>(value->CredentialBlob), 43) : juce::String();
+    return (service == CredentialService::splice || value->CredentialBlobSize == 43)
+        ? juce::String::fromUTF8(reinterpret_cast<const char*>(value->CredentialBlob), static_cast<int>(value->CredentialBlobSize)) : juce::String();
 #endif
 }
 
-void writeCredential(const juce::String& origin, const juce::String& token)
+void writeCredential(const juce::String& origin, const juce::String& token, CredentialService service)
 {
 #if JUCE_MAC
-    const auto query = credentialQuery(origin);
+    const auto query = credentialQuery(origin, service);
     const CFHandle secret(CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(token.toRawUTF8()),
         static_cast<CFIndex>(token.getNumBytesAsUTF8())), CFRelease);
     const void* attribute = kSecValueData;
@@ -79,7 +80,7 @@ void writeCredential(const juce::String& origin, const juce::String& token)
     if (status != errSecSuccess)
         throw AccountError("credential_store_unavailable");
 #elif JUCE_WINDOWS
-    const auto name = credentialTarget(origin);
+    const auto name = credentialTarget(origin, service);
     std::wstring target(name.toWideCharPointer());
     const auto bytes = token.toStdString();
     CREDENTIALW credential {};
@@ -93,15 +94,15 @@ void writeCredential(const juce::String& origin, const juce::String& token)
 #endif
 }
 
-void eraseCredential(const juce::String& origin)
+void eraseCredential(const juce::String& origin, CredentialService service)
 {
 #if JUCE_MAC
-    const auto query = credentialQuery(origin);
+    const auto query = credentialQuery(origin, service);
     const auto status = SecItemDelete(query.get());
     if (status != errSecSuccess && status != errSecItemNotFound)
         throw AccountError("credential_store_unavailable");
 #elif JUCE_WINDOWS
-    const auto target = credentialTarget(origin);
+    const auto target = credentialTarget(origin, service);
     if (!CredDeleteW(target.toWideCharPointer(), CRED_TYPE_GENERIC, 0) && GetLastError() != ERROR_NOT_FOUND)
         throw AccountError("credential_store_unavailable");
 #endif

@@ -1,0 +1,160 @@
+{
+  "uid": "ayotbi-ai-failures",
+  "title": "어엿비 AI 편집 - 실패와 요청 상세",
+  "schemaVersion": 41,
+  "tags": [
+    "ayotbi",
+    "assistant"
+  ],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "최근 실패",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | outcome=~\"error|unknown\"",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "",
+      "options": {
+        "showLabels": false,
+        "showTime": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 2,
+      "title": "요청 단계",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | trace_id=\"${trace_id:raw}\" | trace_id!=\"\"",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "실패 로그의 요청 ID를 누르면 해당 요청만 표시됩니다. action 시작만 있으면 요청이 완료되기 전에 종료된 경우입니다.",
+      "options": {
+        "showLabels": false,
+        "showTime": true,
+        "enableLogDetails": true,
+        "sortOrder": "Ascending"
+      }
+    },
+    {
+      "id": 3,
+      "title": "작업 결과",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | task_id=\"${task_id:raw}\" | task_id!=\"\" | stage=~\"action|edit_gain|edit_outcome\"",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "미리보기, 적용, 실행 취소의 게인과 결과를 작업 ID로 조회합니다.",
+      "options": {
+        "showLabels": false,
+        "showTime": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "trace_id",
+        "label": "요청 ID",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      },
+      {
+        "name": "task_id",
+        "label": "작업 ID",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "어엿비 AI 편집 - 응답 속도",
+      "url": "/d/ayotbi-ai-speed",
+      "keepTime": true
+    },
+    {
+      "type": "link",
+      "title": "어엿비 AI 편집 - 수집 상태",
+      "url": "/d/ayotbi-ai-collector",
+      "keepTime": true
+    }
+  ]
+}

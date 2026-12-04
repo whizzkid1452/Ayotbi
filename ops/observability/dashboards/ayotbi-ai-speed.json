@@ -1,0 +1,188 @@
+{
+  "uid": "ayotbi-ai-speed",
+  "title": "어엿비 AI 편집 - 응답 속도",
+  "schemaVersion": 41,
+  "tags": [
+    "ayotbi",
+    "assistant"
+  ],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "미리보기 전체와 모델 대기의 중앙값",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.5, {service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"action\" | action=\"inspect\" | result_kind=\"preview\" | unwrap duration_ms | __error__=\"\" [5m]) by ()",
+          "queryType": "range",
+          "legendFormat": "미리보기 전체"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.5, {service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"model_request\" | outcome=\"ok\" | unwrap duration_ms | __error__=\"\" [5m]) by ()",
+          "queryType": "range",
+          "legendFormat": "모델 왕복"
+        }
+      ],
+      "description": "최근 5분 성공 표본의 중앙값입니다. 준비, 검증, 화면 반영 시간은 요청 상세에서 확인합니다.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "표본 수",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"action\" | action=\"inspect\" [5m]))",
+          "queryType": "range",
+          "legendFormat": "미리보기 요청 수"
+        }
+      ],
+      "description": "표본이 적은 구간은 개별 요청으로 확인합니다."
+    },
+    {
+      "id": 3,
+      "title": "미리보기 최대 지연과 p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "max(max_over_time({service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"action\" | action=\"inspect\" | unwrap duration_ms | __error__=\"\" [5m]))",
+          "queryType": "range",
+          "legendFormat": "최대"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "quantile_over_time(0.95, {service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"action\" | action=\"inspect\" | unwrap duration_ms | __error__=\"\" [5m]) by () and (sum(count_over_time({service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"action\" | action=\"inspect\" [5m])) >= 20)",
+          "queryType": "range",
+          "legendFormat": "p95 (20건 이상)"
+        }
+      ],
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Ollama 모델 로딩과 HTTP 상태",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "ayotbi-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "ayotbi-loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"ayotbi\",environment=\"local\",component=\"ollama\"} | json",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "실행기 시작 시점을 대조합니다. Ollama 서버 로그에는 요청 ID가 없으므로 개별 요청의 모델 상태는 미확인으로 둡니다.",
+      "options": {
+        "showLabels": false,
+        "showTime": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "어엿비 AI 편집 - 실패와 요청 상세",
+      "url": "/d/ayotbi-ai-failures",
+      "keepTime": true
+    },
+    {
+      "type": "link",
+      "title": "어엿비 AI 편집 - 수집 상태",
+      "url": "/d/ayotbi-ai-collector",
+      "keepTime": true
+    }
+  ]
+}

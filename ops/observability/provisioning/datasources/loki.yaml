@@ -8,3 +8,13 @@ datasources:
     url: http://127.0.0.1:3100
     isDefault: true
     editable: false
+    jsonData:
+      derivedFields:
+        - name: 요청 상세
+          matcherRegex: '"trace_id":"([a-f0-9-]{36})"'
+          url: '/d/ayotbi-ai-failures?var-trace_id=$${__value.raw}'
+          urlDisplayLabel: 요청 상세
+        - name: 작업 결과
+          matcherRegex: '"task_id":"([a-f0-9-]{36})"'
+          url: '/d/ayotbi-ai-failures?var-task_id=$${__value.raw}'
+          urlDisplayLabel: 작업 결과

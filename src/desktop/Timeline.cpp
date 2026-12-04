@@ -183,7 +183,7 @@ private:
             const auto state = button.getToggleState();
             const auto id = state ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId;
             g.setColour(button.findColour(id).withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.45f));
-            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.setFont(strongFont(captionSize));
             g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred);
         }
     };
@@ -1277,7 +1277,7 @@ void Timeline::paint(juce::Graphics& g)
 
     paintPlaybackLoop(g, project);
     paintSongRange(g, project);
-    g.setFont(juce::FontOptions(12.0f));
+    g.setFont(bodyFont());
     g.setColour(secondary);
     g.drawText(juce::String::fromUTF8("트랙"), 20, 0, headerWidth - 28, barLabelHeight, juce::Justification::centredLeft);
     paintTimeGrid(g, project);
@@ -1324,7 +1324,7 @@ void Timeline::paint(juce::Graphics& g)
             juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(bounds);
             paintClipSurface(g, bounds, colour, selected_.contains(id));
             g.setColour(background);
-            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.setFont(strongFont(captionSize));
             const auto& notes = project.patterns.at(clip.patternId).notes;
             auto label = juce::String::fromUTF8(comp ? "컴프 · " : "MIDI · ") + juce::String(static_cast<int>(notes.size()))
                 + juce::String::fromUTF8(" 노트");
@@ -1369,7 +1369,7 @@ void Timeline::paint(juce::Graphics& g)
             if (!bounds.intersects(visible)) return;
             paintClipSurface(g, bounds, colour, selected_.contains(id));
             g.setColour(background);
-            g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.setFont(strongFont(captionSize));
             auto label = comp ? juce::String::fromUTF8("컴프") : juce::String(track.name);
             if (clip.loop) label += juce::String::fromUTF8(" · 반복");
             if (clip.sourceBpm) label += juce::String::fromUTF8(" · ") + juce::String(*clip.sourceBpm) + " BPM";
@@ -1464,7 +1464,7 @@ void Timeline::paint(juce::Graphics& g)
     if (automationTrack_) {
         const auto y = rowTop(*automationTrack_) + rowHeight(*automationTrack_);
         g.setColour(workspaceColours::secondary);
-        g.setFont(juce::FontOptions(12.0f));
+        g.setFont(bodyFont());
         g.drawText(juce::String::fromUTF8("자동화 레인"), 25, y, headerWidth - 35, automationHeight, juce::Justification::centredLeft);
         g.setColour(grid);
         g.drawHorizontalLine(y + automationHeight, 0, static_cast<float>(getWidth()));

@@ -86,7 +86,7 @@ public:
         addAndMakeVisible(latency_); latency_.setColour(juce::Label::textColourId, workspaceColours::secondary);
         addChildComponent(mapping_);
         mapping_.setColour(juce::Label::textColourId, workspaceColours::accent);
-        status_.setFont(juce::Font(juce::FontOptions(13.0f)));
+        status_.setFont(juce::Font(workspaceColours::labelFont()));
         target_.onChange = [this] {
             const auto index = target_.getSelectedItemIndex();
             if (selection_.select && index >= 0 && index < static_cast<int>(targets_.size()))

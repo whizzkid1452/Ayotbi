@@ -116,6 +116,8 @@ open build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app
 build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app/Contents/MacOS/Ayotbi --demo
 ```
 
+macOS에서 배포된 사맛디 API를 사용하는 개발 앱은 `cmake --build --preset macos-debug --target dev-staging`으로 실행합니다.
+
 GUI·오디오 장치 없이 프로젝트 코어만 빌드하거나 Windows에서 빌드하려면 [플랫폼별 빌드 안내](docs/building.md)를 참고하세요. 개발 빌드의 AI 도구에는 Node.js 22.13 이상이 필요합니다. macOS 설치본의 Auto (Qwen) 사용 조건과 GPT·Claude 설정은 [AI 편집 보조 사용법](tools/ai-edit/README.md)을 참고하세요.
 
 ## 검증 현황

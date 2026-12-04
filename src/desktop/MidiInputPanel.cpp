@@ -170,7 +170,7 @@ public:
     {
         g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("미디 입력과 악기 녹음"), 24, 14, 650, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(13.0f));
+        g.setFont(workspaceColours::labelFont());
         const juce::String labels[] { juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("MIDI 트랙"), juce::String::fromUTF8("검사된 악기") };
         for (int index = 0; index < 3; ++index) g.drawText(labels[index], 24, 68 + index * 44, 110, 30, juce::Justification::centredLeft);
         g.setColour(workspaceColours::secondary);

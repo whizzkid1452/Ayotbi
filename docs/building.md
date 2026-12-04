@@ -28,6 +28,14 @@ ctest --preset macos-debug
 open build/macos-debug/Ayotbi_artefacts/Debug/Ayotbi.app
 ```
 
+배포된 사맛디 API를 사용하려면 `macos-debug`를 구성한 뒤 저장소 루트에서 아래 타깃을 실행한다.
+
+```sh
+cmake --build --preset macos-debug --target dev-staging
+```
+
+이 타깃은 어엿비를 빌드하고 `https://samat.studio`에 연결하도록 실행한다. `도구 → 협업 계정…`에서 사맛디 계정으로 로그인한다. 렌더 게시와 프로젝트 푸시는 사맛디 운영 서버에 반영된다.
+
 ## Windows
 
 x64 Native Tools Command Prompt에서 저장소 루트로 이동한 뒤 실행한다.

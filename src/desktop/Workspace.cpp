@@ -1392,7 +1392,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&)
             addCommand("단축키 설정", ShortcutAction::shortcutSettings);
             if (assistantButton_.isEnabled())
                 addCommand("AI 편집", ShortcutAction::assistant, true, assistant_ && assistantWidth_ > 0);
-            if (assistantButton_.isEnabled()) add(tr("협업 계정…"), [](Workspace& w) {
+            add(tr("협업 계정…"), [](Workspace& w) {
                 w.showTool(createCollaborationPanel(), nullptr, tr("협업 계정"));
             });
             menu.addSeparator();

@@ -232,6 +232,13 @@ if(AYOTBI_BUILD_DESKTOP)
         nlohmann_json::nlohmann_json juce::juce_recommended_config_flags)
     add_dependencies(Ayotbi AyotbiPluginProbe AyotbiSine_VST3 AyotbiRenderWorker)
 
+    add_custom_target(dev-staging
+        COMMAND "${CMAKE_COMMAND}" -E env "AYOTBI_COLLABORATION_ORIGIN=https://samat.studio" "$<TARGET_FILE:Ayotbi>"
+        DEPENDS Ayotbi
+        USES_TERMINAL
+        VERBATIM
+    )
+
     set(ayotbi_package_tools ayotbi-project ayotbi-version ayotbi-build-info ayotbi-control)
     set(ayotbi_sine_package "${CMAKE_CURRENT_BINARY_DIR}/AyotbiSine_artefacts/$<CONFIG>/VST3/Ayotbi Sine.vst3")
     if(APPLE)

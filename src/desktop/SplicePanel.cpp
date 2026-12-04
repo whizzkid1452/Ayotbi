@@ -72,7 +72,10 @@ SplicePanel::~SplicePanel()
 
 void SplicePanel::open(const juce::String& prompt)
 {
-    if (prompt.isNotEmpty()) query_.setText(prompt, false);
+    if (prompt.isNotEmpty()) {
+        query_.setText(prompt, false);
+        query_.setCaretPosition(0);
+    }
     if (!loaded_ && !active_) {
         start(tr("Splice 연결 확인 중…"), [](const auto&) -> Outcome {
             const bool connected = splice::hasAccount();

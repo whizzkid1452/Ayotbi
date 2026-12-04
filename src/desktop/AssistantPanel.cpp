@@ -170,7 +170,8 @@ public:
                 &guidance_, &input_, &model_, &splice_, &inspect_, &options_, &output_, &apply_, &cancel_, &undo_ })
             addAndMakeVisible(child);
 
-        guidance_.setText(tr("요청 문장을 선택한 모델에 보냅니다. 곡 읽기와 편집은 이 기기에서 처리합니다."), juce::dontSendNotification);
+        guidance_.setText(launch_ ? tr("요청 문장을 선택한 모델에 보냅니다. 곡 읽기와 편집은 이 기기에서 처리합니다.")
+            : tr("Splice 추천은 요청 문장과 곡의 BPM·조성을 Splice에 보냅니다."), juce::dontSendNotification);
         input_.setTitle(tr("한국어 편집 요청"));
         input_.setComponentID("ai-edit-input");
         input_.setInputRestrictions(1000);

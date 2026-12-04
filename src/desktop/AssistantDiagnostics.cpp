@@ -82,7 +82,9 @@ Json workerEvent(const Json& raw)
     if (!raw.is_object()) return {};
     const auto stage = raw.value("stage", std::string());
     const auto phase = raw.value("phase", std::string());
-    if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation", "hosted_response" })
+    if (!among(stage, { "worker_ready", "worker_response", "model_request", "model_validation", "model_setup", "control_rpc",
+        "checkpoint_open", "checkpoint_read", "checkpoint_write", "task_link", "edit_gain", "edit_apply", "edit_undo",
+        "edit_review", "edit_reconcile", "edit_outcome", "hosted_response" })
         || !among(phase, { "start", "end" })) return {};
 
     const auto span = taskId(raw, "span_id");
@@ -96,17 +98,32 @@ Json workerEvent(const Json& raw)
         if (among(value, values)) output[name] = value;
     };
     text("outcome", { "ok", "error", "cancelled", "unknown" });
-    text("error_code", { "timeout", "aborted", "http_error", "invalid_json", "invalid_schema", "connection_failed", "operation_failed" });
+    text("error_code", { "timeout", "aborted", "http_error", "invalid_json", "invalid_schema", "connection_failed", "operation_failed",
+        "session_unavailable", "connection_lost", "invalid_response", "edit_rejected", "task_busy", "task_changed",
+        "wrong_generation", "stale_revision", "preview_required", "outcome_unknown", "unknown_request",
+        "request_id_conflict", "invalid_target", "no_change" });
     text("provider", { "ollama", "qwen", "openai", "anthropic", "hosted" });
     text("result_kind", { "preview", "choice", "conflict", "reading", "clarify", "unsupported", "operations",
         "updating", "applied", "no_change", "undone", "error", "idle", "cancelled", "unknown" });
     text("finish_reason", { "stop", "length", "tool_calls", "content_filter" });
-    for (const auto key : { "duration_ms", "timeout_ms", "http_status", "input_tokens", "output_tokens" }) {
+    text("method", { "context.get", "assistant.hostedSession", "edit.preview", "edit.apply", "edit.undo", "edit.result" });
+    text("operation", { "assistant", "summary", "tracks", "audioClips" });
+    for (const auto key : { "duration_ms", "timeout_ms", "http_status", "input_tokens", "output_tokens", "attempt" }) {
         if (const auto value = raw.find(key); value != raw.end() && value->is_number()) {
             const auto amount = value->get<double>();
             if (amount >= 0 && amount <= 1'000'000'000) output[key] = amount;
         }
     }
+    for (const auto key : { "gain_before_db", "gain_after_db" }) {
+        if (const auto value = raw.find(key); value != raw.end() && value->is_number()) {
+            const auto amount = value->get<double>();
+            if (amount >= -200 && amount <= 200) output[key] = amount;
+        }
+    }
+    const auto revision = raw.value("revision", std::string());
+    if (!revision.empty() && revision.size() <= 20 && revision.find_first_not_of("0123456789") == std::string::npos)
+        output["revision"] = revision;
+
     const auto serverId = raw.value("server_request_id", std::string());
     if (serverId.size() == 43 && serverId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos)
         output["server_request_id"] = serverId;

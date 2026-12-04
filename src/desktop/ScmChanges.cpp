@@ -1,7 +1,10 @@
 #include "ScmChanges.h"
 
+#include <nlohmann/json.hpp>
+
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace ayotbi::desktop {
 namespace {
@@ -141,6 +144,33 @@ std::vector<ChangeRow> summariseChanges(const std::vector<project::MusicChange>&
     return result;
 }
 
+nlohmann::json summariseCommitChanges(const std::vector<project::MusicChange>& changes, bool firstCommit)
+{
+    using nlohmann::json;
+    if (firstCommit)
+        return { { "totalChanges", 1 }, { "groups", json::array({ { { "kind", "project" }, { "action", "added" }, { "count", 1 } } }) } };
+
+    std::map<std::tuple<std::string_view, std::string_view, std::string_view>, std::size_t> counts;
+    for (const auto& change : changes) {
+        // The first segment is a schema field. Deeper segments can contain user-defined plugin parameter IDs.
+        const auto relative = std::string_view(change.property).substr(change.property.empty() ? 0 : 1);
+        const auto property = relative.substr(0, relative.find('/'));
+        ++counts[{ project::musicName(change.object.kind), project::musicName(change.kind), property }];
+    }
+
+    constexpr std::size_t maxGroups = 32;
+    auto groups = json::array();
+    for (const auto& [key, count] : counts) {
+        const auto& [kind, action, property] = key;
+        auto group = json { { "kind", kind }, { "action", action }, { "count", count } };
+        if (!property.empty()) group["property"] = property;
+        groups.push_back(std::move(group));
+        if (groups.size() == maxGroups) break;
+    }
+
+    return { { "totalChanges", changes.size() }, { "groups", std::move(groups) } };
+}
+
 namespace {
 
 template <typename T, typename Key>
@@ -205,6 +235,8 @@ project::Apply planDiscard(const project::Project& head, const project::Project&
         case Kind::takeGroup: revert(head.takeGroups, current.takeGroups, id, commands); break;
         case Kind::project:
             commands.push_back(project::SetSettings { head.name, head.ticksPerQuarter, head.sampleRateHz, head.masterGainDb });
+            if (head.barOne != current.barOne)
+                commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures, head.barOne });
             if (head.trackOrder != current.trackOrder) {
                 // Order can only return when the same tracks exist; otherwise the editor rejects it with a reason.
                 commands.push_back(project::SetTrackOrder { head.trackOrder });
@@ -212,7 +244,7 @@ project::Apply planDiscard(const project::Project& head, const project::Project&
             break;
         case Kind::tempoPoint:
         case Kind::timeSignature:
-            commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures });
+            commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures, head.barOne });
             break;
     }
     return { std::move(commands) };
@@ -222,7 +254,7 @@ project::Apply planDiscardAll(const project::Project& head, const project::Proje
 {
     std::vector<project::Command> commands;
     commands.push_back(project::SetSettings { head.name, head.ticksPerQuarter, head.sampleRateHz, head.masterGainDb });
-    commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures });
+    commands.push_back(project::SetTimeMap { head.tempoMap, head.timeSignatures, head.barOne });
     revertAll(head.tracks, current.tracks, commands);
     revertAll(head.assets, current.assets, commands);
     revertAll(head.audioClips, current.audioClips, commands);

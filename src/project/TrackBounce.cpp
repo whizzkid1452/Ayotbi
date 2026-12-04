@@ -41,7 +41,7 @@ TrackRenderPlan planPreFaderRender(const Project& source, const Id& id)
 
     for (const auto& [clipId, clip] : arrangement.audio) {
         (void)clipId;
-        if (clip.trackId == id) extend(clip.position, audioClipSecondsAtSample(source, clip, clip.playbackLength().value));
+        if (clip.trackId == id) extend(clip.position, audioClipSecondsAtSample(source, clip, static_cast<long double>(clip.playbackLength().value)));
     }
     for (const auto& [clipId, clip] : arrangement.midi) {
         (void)clipId;

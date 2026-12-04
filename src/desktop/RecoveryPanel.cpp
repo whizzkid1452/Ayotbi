@@ -28,7 +28,7 @@ public:
         restore_.onClick = [this] { confirmRestore(); };
         recoverWav_.onClick = [this] { chooser_ = chooseInterruptedRecording(*this, controller_); };
         cache_.onClick = [this] { controller_.collectLocalCache(); };
-        projectSave_.onClick = [this] { controller_.save(); }; play_.onClick = [this] { controller_.playPause(); };
+        projectSave_.onClick = [this] { controller_.requestSave(); }; play_.onClick = [this] { controller_.playPause(); };
         exportMidi_.onClick = [this] {
             if (selected_ <= 0) return;
             chooser_ = std::make_unique<juce::FileChooser>(text("미완료 MIDI 원본 내보내기"), juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("recovered-incomplete.mid"), "*.mid");
@@ -105,10 +105,14 @@ private:
     {
         const auto& records = controller_.recoveries().records; if (index < 0 || index >= static_cast<int>(records.size())) return;
         const auto& record = records[static_cast<std::size_t>(index)];
-        g.fillAll((selected ? workspaceColours::selectionFill : workspaceColours::raised)); g.setColour(workspaceColours::text); g.setFont(juce::FontOptions(14.0f));
+        g.fillAll(selected ? workspaceColours::selectionFill : workspaceColours::raised);
+        g.setColour(workspaceColours::text);
+        g.setFont(workspaceColours::labelFont());
         const auto stamp = juce::Time(record.createdMs).formatted("%Y-%m-%d %H:%M:%S");
         g.drawText(stamp + text(" · ") + juce::String(record.source.project->name), 12, 4, width - 24, 26, juce::Justification::centredLeft);
-        g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(12.0f));
+
+        g.setColour(workspaceColours::secondary);
+        g.setFont(workspaceColours::bodyFont());
         g.drawText(kindLabel(record.kind) + text(" · 편집 ") + juce::String(record.source.revision) + (record.contentIssue ? text(" · 연결 파일 누락") : juce::String {}), 12, 32, width - 24, height - 34, juce::Justification::centredLeft);
     }
     void selectedRowsChanged(int row) override

@@ -24,8 +24,17 @@ struct PastedClips {
     std::set<Id> ids;
 };
 
+struct ClipSourceOffset {
+    enum class Unit { samples, ticks };
+    Unit unit;
+    std::int64_t current;
+    std::int64_t maximum;
+};
+[[nodiscard]] std::optional<ClipSourceOffset> clipSourceOffset(const Project&, const Id&);
+
 enum class MidiPasteMode { copyPattern, linkPattern };
 using ClipEditPlan = std::variant<Apply, ValidationIssues>;
+[[nodiscard]] ClipEditPlan planSlipClip(const Project&, const Id&, std::int64_t sourceOffset);
 [[nodiscard]] ClipEditPlan planClipRepetition(const Project&, const Id&, int count);
 [[nodiscard]] ClipEditPlan planMoveClips(const Project&, std::span<const ClipMove>);
 [[nodiscard]] ClipEditPlan planDeleteClips(const Project&, const std::set<Id>&);

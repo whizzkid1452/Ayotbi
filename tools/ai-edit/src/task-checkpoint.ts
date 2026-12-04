@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { deserialize, serialize } from "node:v8";
 import { MemorySaver } from "@langchain/langgraph";
 
+import { diagnosticSpan } from "./diagnostics.js";
 import { ControlError } from "./control-client.js";
 
 // Persist the LangGraph checkpoint and pending writes together. The version check
@@ -71,13 +72,13 @@ export class TaskCheckpoint extends MemorySaver {
 
   override async put(...args: Parameters<MemorySaver["put"]>) {
     const config = await super.put(...args);
-    this.save();
+    await diagnosticSpan({ stage: "checkpoint_write", run: () => this.save() });
     return config;
   }
 
   override async putWrites(...args: Parameters<MemorySaver["putWrites"]>) {
     await super.putWrites(...args);
-    this.save();
+    await diagnosticSpan({ stage: "checkpoint_write", run: () => this.save() });
   }
 
   close() {

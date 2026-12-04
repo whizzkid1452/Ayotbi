@@ -1,0 +1,226 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "Ayotbi AI diagnostics",
+      "folder": "Ayotbi",
+      "interval": "1m",
+      "rules": [
+        {
+          "uid": "ayotbi-model-timeout",
+          "title": "Qwen 시간 초과 10분 내 2건",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "ayotbi-loki",
+              "model": {
+                "refId": "A",
+                "datasource": {
+                  "type": "loki",
+                  "uid": "ayotbi-loki"
+                },
+                "editorMode": "code",
+                "expr": "sum(count_over_time({service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"model_request\" | error_code=\"timeout\" [10m])) or vector(0)",
+                "queryType": "instant",
+                "legendFormat": ""
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "type": "threshold",
+                "refId": "B",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        1
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "NoData",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "Qwen 시간 초과 10분 내 2건"
+          },
+          "labels": {
+            "service": "ayotbi"
+          }
+        },
+        {
+          "uid": "ayotbi-apply-outcome",
+          "title": "AI 편집 적용 결과 불명",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "ayotbi-loki",
+              "model": {
+                "refId": "A",
+                "datasource": {
+                  "type": "loki",
+                  "uid": "ayotbi-loki"
+                },
+                "editorMode": "code",
+                "expr": "sum(count_over_time({service_name=\"ayotbi\",environment=\"local\",component=~\"desktop|worker\"} | json | __error__=\"\" | phase=\"end\" | stage=\"edit_outcome\" | outcome=\"unknown\" [10m])) or vector(0)",
+                "queryType": "instant",
+                "legendFormat": ""
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "type": "threshold",
+                "refId": "B",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "NoData",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "AI 편집 적용 결과 불명"
+          },
+          "labels": {
+            "service": "ayotbi"
+          }
+        },
+        {
+          "uid": "ayotbi-collector-idle",
+          "title": "AI 진단 수집 점검 이벤트 누락",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "ayotbi-loki",
+              "model": {
+                "refId": "A",
+                "datasource": {
+                  "type": "loki",
+                  "uid": "ayotbi-loki"
+                },
+                "editorMode": "code",
+                "expr": "absent_over_time({service_name=\"ayotbi\",environment=\"local\",component=\"collector\"}[3m]) or vector(0)",
+                "queryType": "instant",
+                "legendFormat": ""
+              }
+            },
+            {
+              "refId": "B",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "type": "threshold",
+                "refId": "B",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "conditions": [
+                  {
+                    "type": "query",
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    },
+                    "operator": {
+                      "type": "and"
+                    },
+                    "query": {
+                      "params": [
+                        "B"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "NoData",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "AI 진단 수집 점검 이벤트 누락"
+          },
+          "labels": {
+            "service": "ayotbi"
+          }
+        }
+      ]
+    }
+  ]
+}

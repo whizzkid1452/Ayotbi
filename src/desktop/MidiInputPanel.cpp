@@ -70,7 +70,7 @@ private:
 
 class MidiInputPanel final : public InputPanel, private juce::Timer, private juce::MidiKeyboardState::Listener {
 public:
-    explicit MidiInputPanel(DesktopController& controller, TrackSelection selection = {})
+    MidiInputPanel(DesktopController& controller, TrackSelection selection, const ShortcutSettings& shortcuts)
         : controller_(controller), selection_(std::move(selection)), keyboard_(keys_, juce::MidiKeyboardComponent::horizontalKeyboard)
     {
         setSize(720, 665);
@@ -101,7 +101,7 @@ public:
                     if (safe && chooser.getResult().exists()) safe->controller_.scanInstrument(chooser.getResult());
                 });
         };
-        piano_.onClick = [this] { pianoWindow_ = createPianoRollWindow(controller_); };
+        piano_.onClick = [this, &shortcuts] { pianoWindow_ = createPianoRollWindow(controller_, {}, shortcuts); };
         record_.onClick = [this] { beginInput(true); };
         listen_.onClick = [this] { beginInput(false); };
         recover_.setTooltip(juce::String::fromUTF8("입력 듣기를 끝내고 최근 30초의 연주를 새 MIDI 클립에 복원합니다."));
@@ -170,7 +170,7 @@ public:
     {
         g.fillAll(workspaceColours::surface); g.setColour(workspaceColours::text);
         g.setFont(juce::FontOptions(22.0f)); g.drawText(juce::String::fromUTF8("미디 입력과 악기 녹음"), 24, 14, 650, 36, juce::Justification::centredLeft);
-        g.setFont(juce::FontOptions(13.0f));
+        g.setFont(workspaceColours::labelFont());
         const juce::String labels[] { juce::String::fromUTF8("입력 장치"), juce::String::fromUTF8("MIDI 트랙"), juce::String::fromUTF8("검사된 악기") };
         for (int index = 0; index < 3; ++index) g.drawText(labels[index], 24, 68 + index * 44, 110, 30, juce::Justification::centredLeft);
         g.setColour(workspaceColours::secondary);
@@ -386,9 +386,10 @@ private:
 
 }
 
-std::unique_ptr<juce::Component> createMidiInputPanel(DesktopController& controller, TrackSelection selection)
+std::unique_ptr<juce::Component> createMidiInputPanel(DesktopController& controller, TrackSelection selection,
+    const ShortcutSettings& shortcuts)
 {
-    return std::make_unique<MidiInputPanel>(controller, std::move(selection));
+    return std::make_unique<MidiInputPanel>(controller, std::move(selection), shortcuts);
 }
 
 }

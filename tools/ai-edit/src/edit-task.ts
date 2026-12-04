@@ -1,6 +1,7 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { z } from "zod";
 
+import { diagnosticError, diagnosticEvent, diagnosticSpan } from "./diagnostics.js";
 import { ControlError, type ControlCall } from "./control-client.js";
 import { applyApprovedEdit, describeEditError, receiptSchema, undoApprovedEdit, type EditReceipt } from "./edit-approval.js";
 import { type EditIntent, type EditOperation, type InterpretEdit } from "./edit-intent.js";
@@ -172,6 +173,21 @@ async function reviewTask({ task, call }: { task: Task; call: ControlCall }): Pr
   }
 }
 
+function recordGain(task: Task, resultKind: "preview" | "applied" | "undone", revision?: string) {
+  const review = task.review;
+  if (review?.kind !== "preview") return;
+
+  for (const change of review.changes) {
+    if (change.field !== "gainDb" || typeof change.before !== "number" || typeof change.after !== "number") continue;
+    const undone = resultKind === "undone";
+    diagnosticEvent("edit_gain", {
+      result_kind: resultKind, revision,
+      gain_before_db: undone ? change.after : change.before,
+      gain_after_db: undone ? change.before : change.after,
+    });
+  }
+}
+
 export async function runEditTask({ request, call, lookup, checkpoint, interpreter = createInterpreter }: {
   request: TaskRequest;
   call: ControlCall;
@@ -207,12 +223,15 @@ export async function runEditTask({ request, call, lookup, checkpoint, interpret
     .addEdge("previewEdit", END)
     .compile({ checkpointer: checkpoint });
 
-  if (request.action === "inspect") checkpoint.start(request.taskId);
+  if (request.action === "inspect")
+    await diagnosticSpan({ stage: "checkpoint_write", run: () => checkpoint.start(request.taskId) });
+
   const id = checkpoint.threadId;
   if (!id) return { kind: "idle" as const, message: "트랙이나 오디오 클립의 게인을 조회하거나 편집을 미리 보세요." };
+  diagnosticEvent("task_link", { task_id: id });
   const config = { configurable: { thread_id: id }, durability: "sync" as const };
   const save = (task: Task) => graph.updateState(config, { task }, "previewEdit");
-  const state = await graph.getState(config);
+  const state = await diagnosticSpan({ stage: "checkpoint_read", run: () => graph.getState(config) });
   let task = state.values.task as Task | undefined;
   if (request.action === "inspect") {
     const baseline = request.baseline ?? null;
@@ -229,8 +248,10 @@ export async function runEditTask({ request, call, lookup, checkpoint, interpret
     await save(task);
   }
   if (request.action === "undo" && task.result === "applied" && task.receipt) {
-    await undoApprovedEdit({ call, receipt: task.receipt });
+    const previous = task.receipt;
+    const receipt = await diagnosticSpan({ stage: "edit_undo", run: () => undoApprovedEdit({ call, receipt: previous }) });
     task = { ...task, result: "undone" };
+    recordGain(task, "undone", receipt.revision);
     await save(task);
   }
   if (task.result) return taskResult(task);
@@ -278,8 +299,12 @@ export async function runEditTask({ request, call, lookup, checkpoint, interpret
         const applying = { ...task, pending: preview.approval };
         await save(applying);
         try {
-          const receipt = await applyApprovedEdit({ call, lookup, approval: preview.approval });
+          const receipt = await diagnosticSpan({
+            stage: "edit_apply", run: () => applyApprovedEdit({ call, lookup, approval: preview.approval }),
+            summarize: (value) => ({ revision: value.revision, result_kind: value.changedPaths.length ? "applied" : "no_change" }),
+          });
           task = { ...task, receipt, pending: null, result: receipt.changedPaths.length ? "applied" : "no_change" };
+          if (task.result === "applied") recordGain(task, "applied", receipt.revision);
           await save(task);
           return taskResult(task);
         } catch (error) {
@@ -299,11 +324,15 @@ export async function runEditTask({ request, call, lookup, checkpoint, interpret
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const next = await graph.invoke({ task }, config);
+    const current: Task = task;
+    const next = await diagnosticSpan<{ task: Task }>({
+      stage: "edit_review", fields: { attempt: attempt + 1 }, run: () => graph.invoke({ task: current }, config),
+    });
     task = next.task;
     if (task.review || task.notice !== updating) break;
   }
   const response = taskResult(task);
+  if (response.kind === "preview") recordGain(task, "preview", response.revision);
   if (request.action === "apply" && response.kind === "preview")
     return { ...response, message: "곡 또는 미리보기가 바뀌었습니다. 새 편집안을 확인해주세요.\n" + response.message };
   return response;
@@ -315,11 +344,16 @@ async function reconcileTask(task: Task, lookup: ControlCall): Promise<Task> {
 
   try {
     const { generation, requestId } = pending;
-    const receipt = receiptSchema.parse(await lookup("edit.result", { generation, requestId }));
+    const receipt = await diagnosticSpan({
+      stage: "edit_reconcile", run: async () => receiptSchema.parse(await lookup("edit.result", { generation, requestId })),
+      summarize: (value) => ({ revision: value.revision, result_kind: value.changedPaths.length ? "applied" : "no_change" }),
+    });
+    if (receipt.changedPaths.length) recordGain(task, "applied", receipt.revision);
     return { ...task, receipt, pending: null, result: receipt.changedPaths.length ? "applied" : "no_change" };
   } catch (error) {
     if (error instanceof ControlError && !["outcome_unknown", "wrong_generation", "unknown_request"].includes(error.code))
       throw error;
+    diagnosticEvent("edit_outcome", { result_kind: "unknown" }, "unknown", diagnosticError(error).error_code);
     return { ...task, pending: null, result: "unknown" };
   }
 }

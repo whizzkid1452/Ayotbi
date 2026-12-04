@@ -34,7 +34,7 @@ public:
             else syncWindow_->setVisible(true);
             syncWindow_->toFront(true);
         };
-        save_.onClick = [this] { controller_.save(); };
+        save_.onClick = [this] { controller_.requestSave(); };
         initialise_.onClick = [this] { controller_.initialiseVersions(); };
         commit_.onClick = [this] { controller_.saveAndCommitVersion({ name_.getText().toStdString(), email_.getText().toStdString() }, message_.getText().toStdString()); };
         refresh_.onClick = [this] { controller_.refreshVersions(); };

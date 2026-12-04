@@ -1,6 +1,7 @@
 #include "DesktopWorkflow.h"
 #include "MissingPluginFixture.h"
 #include "desktop/DesktopController.h"
+#include "desktop/AudioClipPeak.h"
 #include "desktop/BrowserPanel.h"
 #include "desktop/ClipDetail.h"
 #include "desktop/MidiFileExchange.h"
@@ -61,6 +62,7 @@ private:
                     verifyClipSelection();
                     verifyLinkedTrackEditing();
                     verifyTakeLaneSwipe();
+                    verifyProjectStart();
                     verifyPlaybackLoop();
                     verifyMixerControls();
                     verifyRoutingControls();
@@ -156,6 +158,30 @@ private:
                 }
                 case 9: {
                     require(!controller_.dirty(), "Cannot save after the sample drop test");
+                    verifyAudioClipPeak();
+                    beforeNormalize_ = current;
+                    const auto& [id, clip] = *current.project->audioClips.begin();
+                    const auto peak = analyzeAudioClipPeak(controller_.audioFile(clip.assetHash), clip,
+                        current.project->assets.at(clip.assetHash), {});
+                    normalizationGain_ = -12.0 - 20.0 * std::log10(std::get<double>(peak));
+                    controller_.normalizeAudioClipPeak(id, -12.0);
+                    require(controller_.busy(), "Peak normalization did not queue file analysis");
+                    ++phase_;
+                    break;
+                }
+                case 10: {
+                    const auto& clip = current.project->audioClips.begin()->second;
+                    auto expected = *beforeNormalize_.project;
+                    expected.audioClips.begin()->second.gainDb = normalizationGain_;
+                    require(std::abs(clip.gainDb - normalizationGain_) < 0.0001 && *current.project == expected,
+                        "Peak normalization changed anything other than the clip gain or missed the target");
+                    require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *beforeNormalize_.project,
+                        "Undo did not restore the original clip after normalization");
+                    controller_.save();
+                    ++phase_;
+                    break;
+                }
+                case 11: {
 
                     foreignSong_ = saveMissingPluginSong(folder_.getChildFile("shared-song"));
                     controller_.onMissingPlugins = [this](const auto& song, const auto& report) {
@@ -167,7 +193,7 @@ private:
                     ++phase_;
                     break;
                 }
-                case 10: {
+                case 12: {
                     const auto read = storage::ProjectStore(storage::filePath(folder_.getChildFile("shared-song"))).load();
                     const auto* stored = std::get_if<storage::StoredProject>(&read);
                     require(missingReported_ && *current.project == foreignSong_.project && !controller_.editingLocked() && stored && stored->project == foreignSong_.project
@@ -182,6 +208,37 @@ private:
         } catch (const std::exception& error) {
             stopTimer(); completion_(false, error.what());
         }
+    }
+
+    void verifyAudioClipPeak()
+    {
+        const auto file = folder_.getChildFile("clip-peak.wav");
+        juce::WavAudioFormat wav;
+        auto output = file.createOutputStream();
+        require(output != nullptr, "Cannot open peak fixture");
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(output.release(), 48000, 2, 24, {}, 0));
+        require(writer != nullptr, "Cannot write peak fixture");
+        juce::AudioBuffer<float> buffer(2, 8);
+        buffer.clear();
+        buffer.setSample(0, 0, 0.9f);
+        buffer.setSample(1, 2, -0.7f);
+        buffer.setSample(0, 4, 0.2f);
+        buffer.setSample(1, 5, -0.4f);
+        require(writer->writeFromAudioSampleBuffer(buffer, 0, 8) && writer->flush(), "Cannot complete peak fixture");
+        writer.reset();
+
+        const project::AudioAsset asset { 48000, 2, { 8 } };
+        project::AudioClip clip { "audio", {}, {}, { 2 }, { 4 } };
+        const auto readPeak = [&] { return analyzeAudioClipPeak(file, clip, asset, {}); };
+        require(std::abs(std::get<double>(readPeak()) - 0.7) < 0.00001, "Trimmed peak included hidden source or lost a channel");
+        clip.loop = project::ClipLoop<project::Samples> { { 2 }, { 2 } };
+        require(std::abs(std::get<double>(readPeak()) - 0.4) < 0.00001, "Partial loop included an unplayed sample");
+        clip.loop->length = { 3 };
+        require(std::abs(std::get<double>(readPeak()) - 0.7) < 0.00001, "Wrapped loop did not include the start of its source window");
+        require(std::holds_alternative<storage::StoreError>(analyzeAudioClipPeak(file, clip, asset, [] { return true; })),
+            "Cancelled normalization returned a peak");
+        clip = project::AudioClip { "audio", {}, {}, { 6 }, { 2 } };
+        require(std::get<storage::StoreError>(readPeak()).code == "audio_peak_silent", "Silent window returned a usable peak");
     }
 
     void verifyAutomationControls()
@@ -784,7 +841,7 @@ private:
         undo();
 
         key('A');
-        key('D');
+        key('R');
         require(controller_.snapshot().project->audioClips.size() == before.project->audioClips.size() * 2
             && controller_.snapshot().project->midiClips.size() == 2, "Duplicate did not copy the entire selection");
         undo();
@@ -803,6 +860,73 @@ private:
         for (int index = 0; index < 3; ++index)
             require(controller_.execute(project::Undo {}), "Clip selection fixture cleanup failed");
         require(*controller_.snapshot().project == *original.project, "Clip selection fixture changed the original song");
+    }
+
+    void verifyProjectStart()
+    {
+        const auto baseline = controller_.snapshot();
+        require(controller_.editTempo(150, baseline, { 960 }), "Could not add a tempo point inside the first bar");
+        const auto source = controller_.snapshot();
+        const auto transport = controller_.transportSettings();
+        require(controller_.setPlaybackLoop({ 960 }, { 3840 }, false), "Could not set loop for project start test");
+        controller_.seek(0.7);
+
+        Timeline timeline(controller_);
+        timeline.refresh(1100, 450);
+        const auto event = [&](juce::Point<float> position, juce::Point<float> down) {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &timeline, &timeline,
+                now, down, now, 1, position != down);
+        };
+
+        const juce::Point<float> marker { Timeline::headerWidth - 7.0f, 9.0f };
+        const auto left = marker.translated(-static_cast<float>(timeline.zoom() * 2) - 15, 0);
+        timeline.mouseDown(event(marker, marker));
+        timeline.mouseDrag(event(left, marker));
+        require(controller_.snapshot().revision == source.revision, "Dragging project start committed before release");
+        timeline.mouseUp(event(left, marker));
+
+        const auto edited = controller_.snapshot();
+        const auto& project = *edited.project;
+        require(edited.revision == source.revision + 1 && project.barOne == project::Ticks { 7680 },
+            "Project start did not add two editable bars with a single edit");
+        require(project::barNumber(project, *project::barAt(project, {})) == -1
+            && project::barNumber(project, *project::barAt(project, { 3840 })) == 0
+            && project::barNumber(project, *project::barAt(project, project.barOne)) == 1,
+            "Project start lost the original bar numbering");
+        require(project.tempoMap.size() == 3 && project.tempoMap.front().bpm == 120
+            && project.tempoMap.back().position == project::Ticks { 8640 },
+            "Empty bars copied tempo changes or changed the original tempo map");
+        for (const auto& [id, original] : source.project->audioClips) {
+            const auto& clip = project.audioClips.at(id);
+            require(clip.position.value == original.position.value + 7680 && clip.playbackLength() == original.playbackLength(),
+                "Adding empty bars changed original audio content");
+        }
+        require(controller_.playbackLoop() == PlaybackLoop { { 8640 }, { 11520 }, false }
+            && std::abs(controller_.positionSeconds() - 4.7) < 0.001, "The loop or playhead moved relative to bar 1");
+
+        const auto json = project::writeProjectJson(project);
+        require(std::holds_alternative<std::string>(json), "Project start could not be saved");
+        const auto reopened = project::readProjectJson(std::get<std::string>(json));
+        require(std::holds_alternative<project::Project>(reopened) && std::get<project::Project>(reopened) == project,
+            "Project start did not survive save and reopen");
+        require(controller_.execute(project::Undo {}) && *controller_.snapshot().project == *source.project
+            && controller_.playbackLoop() == PlaybackLoop { { 960 }, { 3840 }, false }, "Undo did not restore the project and loop");
+
+        timeline.refresh(1100, 450);
+        controller_.seek(0);
+        const juce::Point<float> playhead { Timeline::headerWidth, static_cast<float>(timeline.rulerHeight() - 10) };
+        const auto pulled = playhead.translated(-30, 0);
+        timeline.mouseDown(event(playhead, playhead));
+        timeline.mouseDrag(event(pulled, playhead));
+        timeline.mouseUp(event(pulled, playhead));
+        require(controller_.snapshot().project->barOne == project::Ticks { 3840 }
+            && controller_.positionSeconds() == 0, "Dragging the initial playhead did not place it in the new leading bar");
+
+        require(controller_.execute(project::Undo {}) && controller_.execute(project::Undo {})
+            && *controller_.snapshot().project == *baseline.project, "Project start fixture cleanup failed");
+        controller_.restoreTransportSettings(transport);
     }
 
     void verifyPlaybackLoop()
@@ -849,7 +973,40 @@ private:
         require(settings.actionFor(original) == Action::save, "Default Save shortcut differs");
         require(settings.assign(Action::save, Key('Z', Mod::commandModifier, 0)).isNotEmpty(), "Duplicate shortcut was accepted");
         require(settings.assign(Action::save, Key('C', Mod::commandModifier, 0)).isNotEmpty(), "Timeline copy shortcut was overridden");
-        require(settings.assign(Action::save, Key('A')).isNotEmpty(), "Unmodified computer piano key was overridden");
+        require(settings.assign(Action::save, Key('A')).isNotEmpty(), "Global automation shortcut was overridden");
+        require(settings.actionFor(Key('B')) == Action::browser
+            && settings.actionFor(Key('B', Mod::commandModifier, 0)) == Action::bounce,
+            "Browser and Bounce did not receive their Logic defaults");
+
+        using Scope = ShortcutContext;
+        const Key cut('X', Mod::commandModifier, 0);
+        const Key split('T', Mod::commandModifier, 0);
+        require(settings.actionFor(cut, Scope::timeline) == Action::cut
+            && !settings.actionFor(cut, Scope::pianoRoll)
+            && settings.actionFor(split, Scope::timeline) == Action::splitAtPlayhead,
+            "Editing shortcuts escaped their focus scope");
+        require(settings.actionFor(Key(Key::upKey), Scope::timeline) == Action::previousTrack
+            && !settings.actionFor(Key(Key::upKey), Scope::pianoRoll), "Arrow key did not respect focus");
+        require(settings.assign(Action::transposeUp, cut).isEmpty(), "Disjoint scopes could not share a key");
+        require(settings.actionFor(cut, Scope::pianoRoll) == Action::transposeUp, "Scoped override did not take effect");
+        require(settings.assign(Action::save, cut).isNotEmpty(), "Global override shadowed scoped editing");
+
+        for (int i = 0; i < static_cast<int>(Action::count); ++i) {
+            const auto action = static_cast<Action>(i);
+            const auto& defaults = ShortcutSettings::defaults();
+            const auto key = defaults.keyFor(action);
+            if (!key.isValid()) continue;
+
+            bool reachable = false;
+            for (const auto context : { Scope::workspace, Scope::timeline, Scope::pianoRoll, Scope::automation }) {
+                if (defaults.actionFor(key, context) != action) continue;
+
+                reachable = true;
+                if (context != Scope::workspace)
+                    require(!defaults.actionFor(key), "A global shortcut conflicts with an editor shortcut");
+            }
+            require(reachable, "A default shortcut is shadowed");
+        }
 
         require(settings.assign(Action::save, replacement).isEmpty() && !settings.actionFor(original)
             && settings.actionFor(replacement) == Action::save, "Remapping did not replace the shortcut");
@@ -866,6 +1023,18 @@ private:
         ShortcutSettings restored;
         restored.load(reopened);
         require(restored.actionFor(replacement) == Action::save && !restored.actionFor(Key(Key::spaceKey)), "Shortcut choices did not survive reopen");
+
+        reopened.setValue("shortcut.sidebar", Key('B', Mod::commandModifier, 0).getTextDescription());
+        reopened.setValue("shortcut.browser", "broken shortcut");
+        restored.load(reopened);
+        require(restored.actionFor(Key('B', Mod::commandModifier, 0)) == Action::sidebar
+            && !restored.keyFor(Action::bounce).isValid()
+            && restored.actionFor(replacement) == Action::save
+            && restored.actionFor(Key('B')) == Action::browser,
+            "A legacy override or valid binding was lost during migration");
+        require(restored.assign(Action::sidebar, {}).isEmpty()
+            && restored.actionFor(Key('B', Mod::commandModifier, 0)) == Action::bounce,
+            "Clearing a legacy override did not restore the new default");
 
         restored.reset();
         restored.save(reopened);
@@ -1124,7 +1293,8 @@ private:
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 2 };
     std::unique_ptr<juce::AudioThumbnail> thumbnail_;
-    project::ProjectSnapshot beforeDrop_;
+    project::ProjectSnapshot beforeDrop_, beforeNormalize_;
+    double normalizationGain_ = 0.0;
     project::Id generation_;
     int phase_ = 0;
     storage::StoredProject foreignSong_;

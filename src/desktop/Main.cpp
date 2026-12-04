@@ -66,15 +66,26 @@ public:
         if (workspace_->canClose()) { juce::JUCEApplication::getInstance()->quit(); return; }
         if (closing_) return;
         closing_ = true;
-        juce::AlertWindow::showAsync(juce::MessageBoxOptions {}
+        const bool canSave = workspace_->canSave();
+        auto choices = juce::MessageBoxOptions {}
             .withIconType(juce::MessageBoxIconType::WarningIcon).withTitle(juce::String::fromUTF8("프로젝트 닫기"))
-            .withMessage(juce::String::fromUTF8("저장하지 않은 편집이나 진행 중인 작업이 있습니다."))
-            .withButton(juce::String::fromUTF8("저장하지 않고 닫기")).withButton(juce::String::fromUTF8("돌아가기")),
-            [safe = juce::Component::SafePointer(this)](int button) {
-                if (!safe) return;
-                safe->closing_ = false;
-                if (button == 1) juce::JUCEApplication::getInstance()->quit();
-            });
+            .withMessage(juce::String::fromUTF8("저장하지 않은 편집이나 진행 중인 작업이 있습니다."));
+        if (canSave) choices = choices.withButton(juce::String::fromUTF8("저장"));
+        choices = choices.withButton(juce::String::fromUTF8("저장하지 않고 닫기"))
+            .withButton(juce::String::fromUTF8("돌아가기"));
+
+        juce::AlertWindow::showAsync(choices, [safe = juce::Component::SafePointer(this), canSave](int button) {
+            if (!safe) return;
+
+            safe->closing_ = false;
+            if (canSave && button == 1) {
+                safe->workspace_->save([safe](const storage::SavedProjectSnapshot&) {
+                    if (safe && safe->workspace_->canClose()) juce::JUCEApplication::getInstance()->quit();
+                });
+            } else if (button == (canSave ? 2 : 1)) {
+                juce::JUCEApplication::getInstance()->quit();
+            }
+        });
     }
 private:
     desktop::Workspace* workspace_ = nullptr;

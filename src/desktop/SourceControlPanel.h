@@ -43,6 +43,8 @@ private:
     void timerCallback() override;
     void refreshState();
     void runPrimary();
+    void draftCommitMessage();
+    [[nodiscard]] bool canDraftCommitMessage() const;
     void showCommitMenu();
     void showMoreMenu();
     void showGraphFilter();
@@ -56,6 +58,7 @@ private:
     std::vector<ChangeRow> rows_;
     juce::Label title_, notice_, status_;
     IconButton commitIcon_ { Icon::check, juce::String::fromUTF8("커밋 (⌘Enter)") };
+    IconButton draftCommit_ { Icon::sparkle, juce::String::fromUTF8("AI로 커밋 메시지 작성") };
     IconButton refresh_ { Icon::refresh, juce::String::fromUTF8("새로고침") };
     IconButton more_ { Icon::more, juce::String::fromUTF8("보기 및 기타 작업…") };
     IconButton graphFilter_ { Icon::filter, juce::String::fromUTF8("그래프 브랜치 필터와 커밋 검색") };
@@ -74,6 +77,7 @@ private:
     Primary primaryAction_ = Primary::commit;
     std::uint64_t shownChanges_ = std::numeric_limits<std::uint64_t>::max();
     std::optional<std::string> commitFromHead_;
+    bool commitDraftPending_ = false;
     bool committing_ = false, pushAfterCommit_ = false, syncAfterCommit_ = false;
     std::unique_ptr<juce::AlertWindow> authorDialog_;
     juce::String localStatus_, localStatusBase_;

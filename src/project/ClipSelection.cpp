@@ -3,6 +3,7 @@
 #include "AudioClipEdit.h"
 #include "MidiEdit.h"
 #include "TakeEdit.h"
+#include "TrackFolderEdit.h"
 
 #include <algorithm>
 #include <iterator>
@@ -16,6 +17,47 @@ ValidationIssues failure(const Id& id, const char* code, const char* message)
     return { { "clips/" + id, code, message } };
 }
 
+}
+
+std::optional<ClipSourceOffset> clipSourceOffset(const Project& project, const Id& id)
+{
+    if (linkedClips(project, id).size() > 1) return {};
+
+    if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
+        const auto& clip = audio->second;
+        const auto asset = project.assets.find(clip.assetHash);
+        if (asset == project.assets.end() || !clip.warp.empty()) return {};
+
+        return ClipSourceOffset { ClipSourceOffset::Unit::samples, clip.sourceOffset.value,
+            asset->second.length.value - clip.sourceLength.value };
+    }
+    if (const auto midi = project.midiClips.find(id); midi != project.midiClips.end()) {
+        const auto& clip = midi->second;
+        const auto pattern = project.patterns.find(clip.patternId);
+        if (pattern == project.patterns.end()) return {};
+
+        return ClipSourceOffset { ClipSourceOffset::Unit::ticks, clip.sourceOffset.value,
+            pattern->second.length.value - clip.length.value };
+    }
+
+    return {};
+}
+
+ClipEditPlan planSlipClip(const Project& project, const Id& id, std::int64_t sourceOffset)
+{
+    const auto range = clipSourceOffset(project, id);
+    if (!range) return failure(id, "clip_slip_unavailable", "이 클립은 원본 시작 위치를 옮길 수 없습니다.");
+    if (sourceOffset < 0 || sourceOffset > range->maximum)
+        return failure(id, "invalid_slip_offset", "원본 시작 위치를 허용 범위 안으로 입력해주세요.");
+    if (sourceOffset == range->current) return Apply {};
+
+    if (range->unit == ClipSourceOffset::Unit::samples) {
+        const auto& clip = project.audioClips.at(id);
+        return planAudioClipEdit(project, TrimAudioClip { id, clip.position, { sourceOffset }, clip.sourceLength, clip.loop });
+    }
+
+    const auto& clip = project.midiClips.at(id);
+    return planMidiEdit(project, TrimMidiClip { id, clip.position, { sourceOffset }, clip.length, clip.loop });
 }
 
 ClipEditPlan planClipRepetition(const Project& project, const Id& id, int count)
@@ -101,7 +143,8 @@ std::variant<ClipClipboard, ValidationIssues> copyClips(const ProjectSnapshot& s
     for (const auto& id : ids) {
         if (const auto audio = project.audioClips.find(id); audio != project.audioClips.end()) {
             const auto& clip = audio->second;
-            const auto end = ticksAtSeconds(project, audioClipSecondsAtSample(project, clip, clip.playbackLength().value));
+            const auto length = static_cast<long double>(clip.playbackLength().value);
+            const auto end = ticksAtSeconds(project, audioClipSecondsAtSample(project, clip, length));
             if (!end) return failure(id, "invalid_range", "The audio clip range cannot be expressed in ticks");
 
             result.begin = std::min(result.begin, clip.position);

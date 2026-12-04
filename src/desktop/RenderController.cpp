@@ -443,7 +443,7 @@ void DesktopController::saveAndExportAudio(project::RenderSettings settings, juc
         return;
     }
 
-    save([this, settings = std::move(settings), parent = std::move(parent)](const storage::SavedProjectSnapshot& saved) {
+    requestSave([this, settings = std::move(settings), parent = std::move(parent)](const storage::SavedProjectSnapshot& saved) {
         if (!saved.matches(snapshot()) || dirty()) {
             renderStatus_ = juce::String::fromUTF8("저장 중 새 편집이 생겼습니다. 내보내기를 다시 실행해주세요.");
             changed(renderStatus_);

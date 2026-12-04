@@ -41,6 +41,57 @@ void reject(const Project& project, const AudioClipEdit& edit)
     require(std::holds_alternative<ValidationIssues>(result), "Invalid clip edit was accepted");
 }
 
+void testSlipClip()
+{
+    auto original = fixture();
+    original.schemaVersion = clipLoopProjectSchema;
+    auto& audio = original.audioClips.at("clip");
+    audio.loop = ClipLoop<Samples> { { 200 }, { 50000 } };
+    audio.sourceBpm = 100;
+    auto& keys = original.tracks.emplace("keys", Track { "Keys" }).first->second;
+    keys.kind = TrackKind::midi;
+    original.trackOrder.push_back("keys");
+    original.routes.emplace("keys-out", Route { "keys" });
+    original.patterns.emplace("phrase", Pattern { { 1920 }, { { "note", { { 960 }, { 240 } } } } });
+    original.midiClips.emplace("midi", MidiClip { "keys", "phrase", { 1440 }, { 240 }, { 960 },
+        ClipLoop<Ticks> { { 60 }, { 2400 } } });
+
+    require(validateProject(original).empty(), "Slip fixture must be valid");
+    Editor editor(original, "slip-generation");
+    const auto apply = [&](const char* request, EditAction action) {
+        const auto source = editor.snapshot();
+        require(editor.execute({ request, source.generation, source.revision, std::move(action) }).accepted,
+            "Slip or Undo failed");
+    };
+
+    const auto range = clipSourceOffset(original, "clip");
+    require(range && range->unit == ClipSourceOffset::Unit::samples && range->current == 4410 && range->maximum == 44100,
+        "Audio slip range does not use the source file's sample window");
+    apply("slip-audio", std::get<Apply>(planSlipClip(original, "clip", 44100)));
+    auto expected = original;
+    expected.audioClips.at("clip").sourceOffset = { 44100 };
+    const auto afterAudio = editor.snapshot().project;
+    require(afterAudio->audioClips == expected.audioClips && afterAudio->assets == original.assets,
+        "Audio slip changed an asset, arrangement position, loop or fades");
+    require(std::abs(audioClipSecondsAtSample(*afterAudio, afterAudio->audioClips.at("clip"), audio.playbackLength().value)
+        - audioClipSecondsAtSample(original, audio, audio.playbackLength().value)) < 1e-8, "Audio slip changed the timeline end");
+    apply("slip-midi", std::get<Apply>(planSlipClip(*afterAudio, "midi", 960)));
+    expected.midiClips.at("midi").sourceOffset = { 960 };
+    const auto afterMidi = editor.snapshot().project;
+    require(afterMidi->midiClips == expected.midiClips && afterMidi->patterns == original.patterns,
+        "MIDI slip changed a pattern, arrangement position or loop");
+
+    apply("undo-midi", Undo {});
+    apply("undo-audio", Undo {});
+    require(*editor.snapshot().project == original, "Undo did not restore the original source offsets");
+    require(std::get<Apply>(planSlipClip(original, "clip", 4410)).commands.empty(), "Unchanged offset created edit commands");
+    require(std::holds_alternative<ValidationIssues>(planSlipClip(original, "clip", 44101))
+        && std::holds_alternative<ValidationIssues>(planSlipClip(original, "midi", -1))
+        && std::holds_alternative<ValidationIssues>(planSlipClip(original, "missing", 0)), "Invalid slip offset or ID was accepted");
+    audio.warp = { { {}, {} }, { { 88200 }, { 3840 } } };
+    require(!clipSourceOffset(original, "clip"), "Warped clip offered an operation that can move its timeline end");
+}
+
 void testManualWarp()
 {
     auto original = fixture();
@@ -322,6 +373,6 @@ void run()
 
 int main()
 {
-    try { run(); testManualWarp(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
+    try { run(); testSlipClip(); testManualWarp(); testSampleTiming(); testAudioClipLoop(); testAudioConsolidationPlan(); std::cout << checks << " clip edit checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

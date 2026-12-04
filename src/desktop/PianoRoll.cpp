@@ -77,7 +77,8 @@ std::optional<project::MidiQuantizeOptions> readQuantizeOptions(juce::AlertWindo
 
 }
 
-PianoRoll::PianoRoll(DesktopController& controller) : controller_(controller)
+PianoRoll::PianoRoll(DesktopController& controller, const ShortcutSettings& shortcuts)
+    : controller_(controller), shortcuts_(shortcuts)
 {
     setWantsKeyboardFocus(true);
     setHasFocusOutline(true);
@@ -292,7 +293,7 @@ void PianoRoll::paint(juce::Graphics& g)
     const int first = std::max(0, (visible.getY() - rulerHeight) / rowHeight);
     const int last = std::min(rowCount_ - 1, (visible.getBottom() - rulerHeight) / rowHeight);
     const auto& key = source.project->musicalKey;
-    g.setFont(juce::FontOptions(10.0f));
+    g.setFont(workspaceColours::captionFont());
     for (int row = first; row <= last; ++row) {
         const int pitch = pitchRows_[static_cast<std::size_t>(row)], y = rulerHeight + row * rowHeight;
         const bool black = juce::MidiMessage::isMidiNoteBlack(pitch);
@@ -335,7 +336,8 @@ void PianoRoll::paintRuler(juce::Graphics& g, juce::Rectangle<int> area, int hor
 {
     juce::Graphics::ScopedSaveState scoped(g); g.reduceClipRegion(area);
     g.setColour(workspaceColours::raised); g.fillRect(area);
-    g.setColour(workspaceColours::secondary); g.setFont(juce::FontOptions(11.0f));
+    g.setColour(workspaceColours::secondary);
+    g.setFont(workspaceColours::captionFont());
     const double labelStep = std::max(1.0, std::ceil(40 / pixelsPerQuarter_));
     const double labelPixels = labelStep * pixelsPerQuarter_;
     const auto rulerOrigin = keyWidth + static_cast<double>(activePatternOffset_) * pixelsPerQuarter_
@@ -644,31 +646,56 @@ void PianoRoll::updateAccessibleSelection(bool announce)
 
 bool PianoRoll::keyPressed(const juce::KeyPress& key)
 {
-    const auto code = key.getKeyCode();
-    const bool horizontal = code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey;
-    if (!key.getModifiers().isAnyModifierKeyDown()) {
-        if (horizontal) { navigateNote(code == juce::KeyPress::rightKey ? 1 : -1); return true; }
-        if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) {
-            nudgeNotes(0, code == juce::KeyPress::upKey ? 1 : -1);
-            return true;
+    if (key == juce::KeyPress::escapeKey && gesture_) {
+        gesture_.reset();
+        repaint();
+        return true;
+    }
+
+    using Action = ShortcutAction;
+    const auto action = shortcuts_.actionFor(key, ShortcutContext::pianoRoll);
+    if (action) {
+        switch (*action) {
+            case Action::previousItem: navigateNote(-1); return true;
+            case Action::nextItem: navigateNote(1); return true;
+            case Action::nudgeLeft: nudgeNotes(-1, 0); return true;
+            case Action::nudgeRight: nudgeNotes(1, 0); return true;
+            case Action::transposeUp: nudgeNotes(0, 1); return true;
+            case Action::transposeDown: nudgeNotes(0, -1); return true;
+            case Action::octaveUp: nudgeNotes(0, 12); return true;
+            case Action::octaveDown: nudgeNotes(0, -12); return true;
+            case Action::deleteSelection: deleteSelected(); return true;
+            case Action::selectAll: selectAll(); return true;
+            case Action::deselectAll: selectNotes({}); return true;
+            case Action::invertSelection: {
+                const auto source = controller_.snapshot();
+                std::set<project::Id> inverted;
+                if (const auto* current = pattern(source)) {
+                    for (const auto& [id, note] : current->notes)
+                        if (!selected_.contains(id)) inverted.insert(id);
+                }
+                selectNotes(std::move(inverted));
+                return true;
+            }
+            case Action::quantize: {
+                const auto source = controller_.snapshot();
+                const auto step = snapStep(*source.project);
+                if (!selected_.empty() && step.value > 0) {
+                    controller_.editMidi(project::QuantizeMidiNotes { clipId_, { selected_.begin(), selected_.end() }, step, {} }, source);
+                    refresh();
+                }
+                return true;
+            }
+            default: break;
         }
     }
-    if (horizontal && key.getModifiers() == juce::ModifierKeys::shiftModifier) {
-        nudgeNotes(code == juce::KeyPress::rightKey ? 1 : -1, 0);
-        return true;
-    }
-    if (key == juce::KeyPress::escapeKey && gesture_) { gesture_.reset(); repaint(); return true; }
-    if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
-    if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'A') { selectAll(); return true; }
-    const auto history = controller_.onHistoryShortcut ? controller_.onHistoryShortcut(key)
-        : key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z'
-            ? std::optional(key.getModifiers().isShiftDown()) : std::nullopt;
-    if (history) {
-        gesture_.reset();
-        controller_.execute(*history ? project::EditAction(project::Redo {}) : project::EditAction(project::Undo {}));
-        refresh();
-        return true;
-    }
-    return false;
+
+    const auto history = shortcuts_.actionFor(key);
+    if (history != Action::undo && history != Action::redo) return false;
+
+    gesture_.reset();
+    controller_.execute(history == Action::redo ? project::EditAction(project::Redo {}) : project::EditAction(project::Undo {}));
+    refresh();
+    return true;
 }
 }

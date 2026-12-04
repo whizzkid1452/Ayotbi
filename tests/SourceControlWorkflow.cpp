@@ -9,6 +9,8 @@
 #include "process/Command.h"
 #include "version/RemoteSync.h"
 
+#include <nlohmann/json.hpp>
+
 namespace ayotbi::desktop::testing {
 namespace {
 
@@ -86,6 +88,10 @@ private:
                 const auto rows = summariseChanges(controller_->workingChanges(), *controller_->snapshot().project);
                 require(rows.size() == 1 && rows.front().letter == 'M' && rows.front().label == juce::String::fromUTF8("새 이름")
                     && rows.front().object.kind == project::MusicObjectKind::track, "Change list did not show the renamed track");
+                const auto summary = summariseCommitChanges(controller_->workingChanges(), false);
+                const auto expected = nlohmann::json::parse(R"({"totalChanges":1,"groups":[{"kind":"track","action":"modified","property":"name","count":1}]})");
+                require(summary == expected, "Commit draft did not summarise the edit without object IDs or values");
+
                 panel_->refreshRows();
                 require(panel_->changeCount() == 1, "Source control view did not count the change");
                 panel_->setMessage({});

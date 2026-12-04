@@ -23,6 +23,7 @@ public:
     void resized() override;
     void visibilityChanged() override;
     void chooseAudio();
+    void focusSearch() { soundSearch_.grabKeyboardFocus(); }
     [[nodiscard]] juce::PopupMenu savedSearchMenu();
     // Records a file that reached the project so it appears under recent imports.
     void noteImported(const juce::File&);

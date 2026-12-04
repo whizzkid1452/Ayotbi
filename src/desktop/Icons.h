@@ -6,7 +6,7 @@ namespace ayotbi::desktop {
 
 enum class Icon {
     browser, sourceControl, reviews, branch, check, refresh, more, sync, publish, close, chevronDown, chevronRight,
-    plus, discard, openFile, fetch, pull, push, target, filter, arrowDown, arrowUp, clip, device, mixer, automation
+    plus, discard, openFile, fetch, pull, push, target, filter, arrowDown, arrowUp, clip, device, mixer, automation, sparkle
 };
 
 // Stroked line icons drawn on a 16 x 16 grid and scaled into the target area.
@@ -35,6 +35,13 @@ enum class Icon {
             break;
         case Icon::check:
             p.startNewSubPath(3.0f, 8.5f); p.lineTo(6.5f, 12.0f); p.lineTo(13.0f, 4.5f);
+            break;
+        case Icon::sparkle:
+            p.startNewSubPath(7.0f, 2.5f); p.quadraticTo(7.0f, 7.0f, 12.0f, 8.0f);
+            p.quadraticTo(7.0f, 9.0f, 7.0f, 13.5f); p.quadraticTo(7.0f, 9.0f, 2.0f, 8.0f);
+            p.quadraticTo(7.0f, 7.0f, 7.0f, 2.5f); p.closeSubPath();
+            p.startNewSubPath(12.5f, 2.0f); p.lineTo(12.5f, 5.5f);
+            p.startNewSubPath(10.75f, 3.75f); p.lineTo(14.25f, 3.75f);
             break;
         case Icon::refresh:
             p.addCentredArc(8.0f, 8.0f, 5.0f, 5.0f, 0.0f, 0.6f, 5.6f, true);

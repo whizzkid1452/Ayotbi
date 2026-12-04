@@ -30,7 +30,12 @@ storage::StoreResult<std::unique_ptr<ProjectRuntime>> prepareRuntime(
 }
 
 ProjectSession::ProjectSession(project::Project project, project::Id generation, RuntimeFactory factory)
-    : prepare_(std::move(factory)), editor_(std::make_unique<project::Editor>(std::move(project), std::move(generation)))
+    : ProjectSession(project::Editor(std::move(project), std::move(generation)), std::move(factory))
+{
+}
+
+ProjectSession::ProjectSession(project::Editor editor, RuntimeFactory factory)
+    : prepare_(std::move(factory)), editor_(std::make_unique<project::Editor>(std::move(editor)))
 {
     if (!prepare_) throw std::invalid_argument("Project session requires an engine factory");
     auto prepared = prepareRuntime(prepare_, editor_->snapshot());

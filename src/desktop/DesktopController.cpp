@@ -1093,12 +1093,7 @@ bool DesktopController::moveTrack(const model::Id& id, std::size_t destination, 
 
 void DesktopController::addAudioTrack()
 {
-    const auto current = snapshot();
-    auto order = current.project->trackOrder;
-    const auto id = newId(); order.push_back(id);
-    model::Track track; track.name = "Audio " + std::to_string(order.size());
-    model::Route route; route.sourceTrackId = id;
-    execute(model::Apply { { model::Put<model::Track> { id, track }, model::Put<model::Route> { newId(), route }, model::SetTrackOrder { order } } });
+    execute(project::planAddArrangementTrack(*snapshot().project, project::TrackKind::audio, [] { return newId(); }));
 }
 
 void DesktopController::startInput(engine::AudioDeviceConfiguration configuration, std::vector<model::Id> targets,

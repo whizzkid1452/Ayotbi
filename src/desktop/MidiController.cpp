@@ -50,11 +50,7 @@ bool DesktopController::editMidi(const project::MidiEdit& edit, const project::P
 
 void DesktopController::addMidiTrack()
 {
-    auto order = snapshot().project->trackOrder;
-    const auto id = newId(); order.push_back(id);
-    project::Track track; track.kind = project::TrackKind::midi; track.name = "MIDI " + std::to_string(order.size());
-    project::Route route; route.sourceTrackId = id;
-    execute(project::Apply { { project::Put<project::Track> { id, track }, project::Put<project::Route> { newId(), route }, project::SetTrackOrder { order } } });
+    execute(project::planAddArrangementTrack(*snapshot().project, project::TrackKind::midi, [] { return newId(); }));
 }
 
 void DesktopController::scanInstrument(const juce::File& file, const project::Id& autoConnect)
